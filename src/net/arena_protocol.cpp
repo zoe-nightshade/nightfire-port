@@ -12,7 +12,7 @@
 namespace nf::arena_net {
 namespace {
 
-constexpr uint32_t kProtocol = 0x4e464a07;
+constexpr uint32_t kProtocol = 0x4e464a08;
 constexpr uint32_t kHello = 1;
 constexpr uint32_t kSetup = 2;
 constexpr uint32_t kSetupAck = 3;
@@ -140,8 +140,9 @@ void check_compatibility(const Compatibility& local, const Compatibility& peer) 
 SetupPacket encode_setup(const Setup& setup) {
     const auto& rules = setup.rules;
     validate_rules(rules);
+    if (setup.input_delay_ticks > kMaxInputDelayTicks) throw std::runtime_error("Invalid Arena input delay.");
     SetupWriter out;
-    out.write(kProtocol, kSetup, setup.level, setup.test_duel, rules.scenario, *rules.seed,
+    out.write(kProtocol, kSetup, setup.level, setup.test_duel, setup.input_delay_ticks, rules.scenario, *rules.seed,
               rules.score_limit, rules.duration_minutes, rules.lives);
     for (const auto& player : rules.roster) {
         out.write(player.enabled, player.team, player.skin, player.name_label, player.health);
@@ -168,6 +169,7 @@ Setup decode_setup(const SetupPacket& packet) {
     Setup setup;
     setup.level = in.word();
     setup.test_duel = in.flag();
+    setup.input_delay_ticks = in.bounded(kMaxInputDelayTicks);
     auto& rules = setup.rules;
     rules.scenario = in.word();
     rules.seed = in.word();

@@ -15,33 +15,43 @@ using namespace std::chrono_literals;
 
 constexpr auto kInputTimeout = 15s;
 constexpr auto kLoadTimeout = 45s;
-constexpr uint32_t kLead = 32;
 constexpr uint32_t kHashInterval = 30;
 constexpr size_t kMaxPendingHashes = 8;
+static_assert(kMaxInputDelayTicks < ArenaSession::kMaxInputLeadTicks &&
+              ArenaSession::kMaxInputLeadTicks <= ArenaTickBuffer::kCapacity);
 
 }  // namespace
 
 ArenaSession::ArenaSession(ArenaTransport& transport, int local_slot, unsigned human_slots,
-                           std::chrono::milliseconds test_send_delay)
+                           uint32_t input_delay_ticks, std::chrono::milliseconds test_send_delay)
     : transport_(transport), local_slot_(local_slot), remote_slots_(human_slots & ~slot_bit(local_slot)),
-      test_send_delay_(test_send_delay) {
+      input_delay_ticks_(input_delay_ticks), test_send_delay_(test_send_delay) {
     if (!human_slot(local_slot) || !(human_slots & slot_bit(local_slot)) || (human_slots & ~kHumanMask) ||
         remote_slots_ == 0) {
         throw std::runtime_error("Invalid Arena session roster.");
     }
+    if (input_delay_ticks_ > kMaxInputDelayTicks) throw std::runtime_error("Invalid Arena input delay.");
 }
 
 void ArenaSession::start(uint32_t first_tick, const solo_arena::SimulationHashes& initial, Time now) {
     if (round_ != 0 && !rematch_ready()) throw std::runtime_error("The Arena rematch has not been agreed.");
     ++round_;
-    first_ = next_local_ = next_play_ = first_tick;
+    first_ = next_play_ = first_tick;
+    next_local_ = first_tick + input_delay_ticks_;
     next_hash_ = first_tick + kHashInterval - 1;
     rematch_requested_ = false;
     checkpoints_.clear();
     desync_.reset();
     verified_through_.reset();
     history_count_ = 0;
-    buffer_.reset(first_tick, remote_slots_ | slot_bit(local_slot_));
+    const unsigned human_slots = remote_slots_ | slot_bit(local_slot_);
+    buffer_.reset(first_tick, human_slots);
+    // The shared setup defines a neutral prefix. Only sampled inputs go on the wire.
+    for (uint32_t offset = 0; offset < input_delay_ticks_; ++offset) {
+        for (int slot = 0; slot < kMaxHumans; ++slot) {
+            if (human_slots & slot_bit(slot)) buffer_.submit(first_tick + offset, slot, PlayerTickInput{});
+        }
+    }
     auto& starting_state = checkpoint(first_ - 1);
     starting_state.local = initial;
     for (int slot = 0; slot < kMaxHumans; ++slot) {
@@ -54,7 +64,7 @@ void ArenaSession::start(uint32_t first_tick, const solo_arena::SimulationHashes
         }
         peer.next_round_ready.reset();
         peer.rematch_received = peer.rematch_sent = false;
-        peer.next_input = peer.next_sent = first_tick;
+        peer.next_input = peer.next_sent = next_local_;
         peer.next_hash = next_hash_;
         peer.last_receive = now;
     }
@@ -191,8 +201,11 @@ void ArenaSession::poll(Time now, bool round_finished) {
     verify_checkpoints();
     if (desync_) return;
     if (peer_closed()) {
-        // A peer can leave after sending its final input. Let the buffered tick finish.
-        if (round_finished || !ready(next_play_)) throw std::runtime_error("The other player left the Arena match.");
+        // Let a sampled tick drain after disconnect. The neutral startup prefix
+        // alone is not evidence that a peer has started supplying input.
+        if (round_finished || next_play_ - first_ < input_delay_ticks_ || !ready(next_play_)) {
+            throw std::runtime_error("The other player left the Arena match.");
+        }
         return;
     }
     if (round_finished) return;
@@ -210,7 +223,7 @@ void ArenaSession::poll(Time now, bool round_finished) {
 }
 
 bool ArenaSession::can_submit() const {
-    if (!verified_through_ || rematch_requested_ || desync_ || next_local_ - next_play_ >= kLead) return false;
+    if (!verified_through_ || rematch_requested_ || desync_ || local_input_lead() >= kMaxInputLeadTicks) return false;
     // A faster loader should not begin play with a backlog of input sampled during the wait.
     for (int slot = 0; slot < kMaxHumans; ++slot) {
         if (remote(slot) && (!peers_[slot].ready || peers_[slot].closed)) return false;

@@ -298,7 +298,8 @@ struct TcpArena::State {
     State(bool host, TcpEndpoint endpoint, const Setup& selected, const Compatibility& identity, uint32_t character,
           unsigned delay_ms)
         : setup(host ? transport.host(endpoint, selected, identity, character) : transport.join(endpoint, identity, character)),
-          session(transport, transport.local_slot(), setup.rules.occupied_slots(), std::chrono::milliseconds(delay_ms)) {}
+          session(transport, transport.local_slot(), setup.rules.occupied_slots(), setup.input_delay_ticks,
+                  std::chrono::milliseconds(delay_ms)) {}
 };
 
 const Rules& TcpArena::rules() const { return setup().rules; }

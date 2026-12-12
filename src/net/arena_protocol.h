@@ -10,10 +10,13 @@
 
 namespace nf::arena_net {
 
+inline constexpr uint32_t kMaxInputDelayTicks = 15;
+
 struct Setup {
     uint32_t level = 0;
     solo_arena::Rules rules;
     bool test_duel = false;
+    uint32_t input_delay_ticks = 0;
     bool operator==(const Setup&) const = default;
 };
 

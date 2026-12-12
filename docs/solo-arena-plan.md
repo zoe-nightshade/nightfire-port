@@ -131,6 +131,12 @@ Every player can choose **Play again** on the results screen to replay with the 
 
 The app starts collecting mapped local input once all participants have loaded and verified the same initial state. Input submission and simulation run on a 60 Hz schedule independent of the render cap. The app polls the network and collects input between capped frames. When processing falls behind, each pass can submit up to four inputs and execute up to four ready ticks in order. Each step waits for every participant's input and for the local player's input to be sent. The 32-tick submission limit bounds the input queue. Rendering and simulation still share an application thread, so a blocking frame can briefly postpone both.
 
+The host can add `--arena-input-delay-ticks N` to the usual launch command. The setting is shared by every player and accepts 0 through 15 ticks, with a default of 0. At 60 Hz, 2 ticks give input about 33 ms to arrive and 3 give it 50 ms. During the first N ticks of each round, every peer applies neutral input while sampling and sending input for later ticks. A late input still blocks its tick. Rematches reuse the same delay.
+
+`--arena-delay-ms` is a testing option that delays delivery. It is independent of the host's input buffer. To compare buffer sizes in the desktop checker, run it with `--delay-ms 40 --input-delay-ticks 0`, then with 2 and 3. The logs report the configured delay, the peak local input lead, and opportunities where the next scheduled tick was blocked waiting for input.
+
+In a same-Mac test with 40 ms of artificial delivery delay, the host recorded 1,510 blocked checks with no buffer, 1,488 with 2 ticks, and 17 with 3 ticks across a match and rematch. All three settings produced the same 1,518 simulation ticks.
+
 A bare port uses IPv4 loopback. Mouse sensitivity and bindings are local. The app uses the last simulated aim and zoom for local mouse sampling. The local camera preview currently omits mouse movement already queued for a future tick.
 
 The session in `src/net/arena_session.cpp` accepts complete messages from reliable, ordered logical peer links. It uses the host-assigned human slots and a monotonic timestamp supplied by the caller. The wire codec and TCP adapter handle framing and connection setup. The host verifies that each guest sends only for its assigned slot. In-memory tests cover four human slots, delayed input, blocked sends, timeouts, early rematch readiness, and stale messages from a previous round.

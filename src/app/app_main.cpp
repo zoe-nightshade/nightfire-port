@@ -45,6 +45,7 @@
 //   --solo-arena <hash>   abre uma arena solo do disco com um bot nas fases compatíveis
 //   --arena-host <porta|IP:porta> / --arena-join <porta|IP:porta>: Arena TCP
 //   --arena-players <2|3|4>: total de jogadores definido pelo host (padrão 2)
+//   --arena-input-delay-ticks <0-15>: atraso de entrada em ticks definido pelo host (padrão 0)
 //   --arena-character <id>: escolhe um personagem da Arena sem abrir a tela
 //   --level <hash>        começa direto nessa fase (sem o menu principal); sem ele, o menu principal do jogo
 //                         (07000048: idioma, cartão, "Press START", o menu, os codinomes e o mapa das missões)
@@ -335,6 +336,7 @@ struct Options {
     bool arena_host = false;
     std::optional<int> arena_players;
     std::optional<uint32_t> arena_character;
+    std::optional<uint32_t> arena_input_delay_ticks;
     bool arena_test_duel = false;
     bool arena_test_desync = false;
     bool arena_test_render_stall = false;
@@ -834,6 +836,15 @@ Options parse_args(int argc, wchar_t** argv) {
             }
             o.arena_character = uint32_t(std::stoul(id));
         }
+        else if (a == L"--arena-input-delay-ticks") {
+            const std::wstring value = next();
+            constexpr auto max = nf::arena_net::kMaxInputDelayTicks;
+            if (value.empty() || value.size() > 2 || value.find_first_not_of(L"0123456789") != value.npos ||
+                std::stoul(value) > max) {
+                throw std::runtime_error("Use an Arena input delay between 0 and " + std::to_string(max) + " ticks.");
+            }
+            o.arena_input_delay_ticks = uint32_t(std::stoul(value));
+        }
         else if (a == L"--arena-seed") {
             const std::wstring seed = next();
             size_t consumed = 0;
@@ -1010,6 +1021,9 @@ Options parse_args(int argc, wchar_t** argv) {
             !o.channels.empty() || !o.give_weapons.empty()) {
             throw std::runtime_error("Network Arena uses the shared match configuration. Remove game-state debug options.");
         }
+        if (!o.arena_host && o.arena_input_delay_ticks) {
+            throw std::runtime_error("--arena-input-delay-ticks must be set by the Arena host.");
+        }
         if (!o.arena_host && (o.arena_players || o.solo_arena != 0 || o.arena_seed || o.arena_test_duel ||
                              o.arena_score_limit != nf::solo_arena::kScoreLimit)) {
             throw std::runtime_error("The Arena host chooses the map, seed, and match rules.");
@@ -1017,7 +1031,8 @@ Options parse_args(int argc, wchar_t** argv) {
         o.command_line = true;
         o.can_save_settings = false;
         nf::g_controls_persist = false;
-    } else if (o.arena_players || o.arena_character || o.arena_seed || o.arena_test_duel || o.arena_test_desync ||
+    } else if (o.arena_players || o.arena_character || o.arena_input_delay_ticks || o.arena_seed ||
+               o.arena_test_duel || o.arena_test_desync ||
                o.arena_test_render_stall ||
                o.arena_startup_test != ArenaStartupTest::None ||
                o.arena_delay_ms != 0 ||
@@ -2082,6 +2097,7 @@ int nf_app_main(int argc, wchar_t** argv) {
             nf::arena_net::Setup setup;
             setup.level = opt.solo_arena == 0 ? kTcpArenaSkyrail : opt.solo_arena;
             setup.test_duel = opt.arena_test_duel;
+            setup.input_delay_ticks = opt.arena_input_delay_ticks.value_or(0);
             auto& rules = setup.rules;
             rules.seed = opt.arena_seed.value_or(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()));
             rules.score_limit = opt.arena_test_duel ? 2 : opt.arena_score_limit;
@@ -2149,6 +2165,8 @@ int nf_app_main(int argc, wchar_t** argv) {
             }
             std::printf("Arena player %d of %d.\n", number,
                         std::popcount(network_arena->rules().occupied_slots()));
+            const uint32_t input_delay = network_arena->setup().input_delay_ticks;
+            std::printf("Arena input delay: %u ticks (%.1f ms).\n", input_delay, input_delay * (1000.0 / 60.0));
             for (const int slot : kTcpArenaSlots) {
                 if (!network_arena->rules().occupied(slot)) continue;
                 const auto& player = network_arena->rules().roster[slot];
@@ -2767,6 +2785,7 @@ int nf_app_main(int argc, wchar_t** argv) {
         uint64_t arena_start_frame_count = 0;
         uint32_t arena_extra_ticks = 0;
         uint32_t arena_max_batch = 0;
+        uint32_t arena_peak_input_lead = 0;
         uint32_t arena_wait_vblank = 0;
         bool arena_render_stalled = false;
         std::optional<nf::solo_arena::LocalhostDuel> localhost_duel;
@@ -3271,15 +3290,16 @@ int nf_app_main(int argc, wchar_t** argv) {
                 }
             }
             if (network_arena_playing && !arena_pacing && arena_session->can_submit()) {
-                arena_pacing.emplace(std::chrono::steady_clock::now(), GameState.frame + 1);
+                arena_pacing.emplace(std::chrono::steady_clock::now(), GameState.frame + 1,
+                                     network_arena->setup().input_delay_ticks);
                 arena_start_frame_count = frame_count;
-                arena_extra_ticks = arena_max_batch = 0;
+                arena_extra_ticks = arena_max_batch = arena_peak_input_lead = 0;
                 arena_wait_vblank = VBlankCount - 1;
             }
             if (network_arena_playing && arena_pacing) {
                 const auto scheduled_at = std::chrono::steady_clock::now();
                 const int local = arena_session->local_slot();
-                const uint32_t input_budget = arena_pacing->budget(scheduled_at, arena_session->next_local_tick());
+                const uint32_t input_budget = arena_pacing->input_budget(scheduled_at, arena_session->next_local_tick());
                 try {
                     for (uint32_t n = 0; n < input_budget && arena_session->can_submit(); ++n) {
                         if (localhost_duel) localhost_duel->set_local_keys(arena_session->next_local_tick(), local);
@@ -3294,6 +3314,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                     recover_arena_connection(error);
                     continue;
                 }
+                arena_peak_input_lead = std::max(arena_peak_input_lead, arena_session->local_input_lead());
                 const uint32_t budget = arena_pacing->budget(scheduled_at, GameState.frame + 1);
                 uint32_t ran = 0;
                 for (; ran < budget && !nf::solo_arena::finished(); ++ran) {
@@ -3336,9 +3357,10 @@ int nf_app_main(int argc, wchar_t** argv) {
                         const auto ticks = GameState.frame - arena_pacing->first_tick() + 1;
                         const auto renders = frame_count - arena_start_frame_count;
                         std::printf("localhost_pacing round=%u seconds=%.3f ticks=%u frames=%llu tps=%.2f fps=%.2f "
-                                    "catchup=%u max_batch=%u\n", localhost_round, seconds, ticks,
+                                    "catchup=%u max_batch=%u input_delay=%u peak_lead=%u\n", localhost_round, seconds, ticks,
                                     static_cast<unsigned long long>(renders), ticks / seconds, renders / seconds,
-                                    arena_extra_ticks, arena_max_batch);
+                                    arena_extra_ticks, arena_max_batch, network_arena->setup().input_delay_ticks,
+                                    arena_peak_input_lead);
                     }
                     free_cam = prefer_free_cam || glb_players[presented_player()] == nullptr;
                 }

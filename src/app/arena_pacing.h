@@ -14,7 +14,8 @@ public:
     using TickDuration = std::chrono::duration<int64_t, std::ratio<1, 60>>;
     static constexpr uint32_t kMaxBatch = 4;
 
-    ArenaPacing(Time start, uint32_t first_tick) : start_(start), first_tick_(first_tick) {}
+    ArenaPacing(Time start, uint32_t first_tick, uint32_t input_delay_ticks = 0)
+        : start_(start), first_tick_(first_tick), input_delay_ticks_(input_delay_ticks) {}
 
     uint32_t budget(Time now, uint32_t next_tick) const {
         if (now < start_) return 0;
@@ -23,12 +24,17 @@ public:
         return uint32_t(std::clamp<int64_t>(remaining, 0, kMaxBatch));
     }
 
+    uint32_t input_budget(Time now, uint32_t next_input_tick) const {
+        return budget(now, next_input_tick - input_delay_ticks_);
+    }
+
     Time start() const { return start_; }
     uint32_t first_tick() const { return first_tick_; }
 
 private:
     Time start_;
     uint32_t first_tick_;
+    uint32_t input_delay_ticks_;
 };
 
 }  // namespace nf::solo_arena

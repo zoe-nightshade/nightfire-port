@@ -14,7 +14,7 @@ import time
 
 def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Address | None,
              desync: bool, startup: str | None, players: int, characters: list[int],
-             fps: list[int] | None, render_stall: bool) -> None:
+             fps: list[int] | None, render_stall: bool, input_delay_ticks: int | None) -> None:
     bind_address = str(address) if address else "127.0.0.1"
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind((bind_address, 0))
@@ -37,6 +37,8 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
             args.extend(["--fps-cap", str(cap)])
     if render_stall:
         peers[1][1].append("--arena-test-render-stall")
+    if input_delay_ticks is not None:
+        peers[0][1].extend(["--arena-input-delay-ticks", str(input_delay_ticks)])
     if desync:
         peers[1][1].append("--arena-test-desync")
     if startup:
@@ -100,15 +102,17 @@ def verify_desync(runs: list[str], initial: bool = False) -> None:
         print(f"Both instances detected the participant desync at tick {tick}, recorded inputs, and returned to the main menu.")
 
 
-def verify_pacing(runs: list[str], names: list[str], fps: list[int] | None, render_stall: bool) -> None:
+def verify_pacing(runs: list[str], names: list[str], fps: list[int] | None, render_stall: bool,
+                  input_delay_ticks: int | None) -> None:
     for index, (run, name) in enumerate(zip(runs, names)):
         metrics = re.findall(
-            r"^localhost_pacing round=(\d+) seconds=\S+ ticks=\d+ frames=\d+ tps=(\S+) fps=(\S+) catchup=(\d+) max_batch=(\d+)",
+            r"^localhost_pacing round=(\d+) seconds=\S+ ticks=\d+ frames=\d+ tps=(\S+) fps=(\S+) catchup=(\d+) max_batch=(\d+)"
+            r"(?: input_delay=(\d+) peak_lead=(\d+))?$",
             run, re.MULTILINE,
         )
         if [row[0] for row in metrics] != ["1", "2"]:
             raise RuntimeError(f"Missing pacing metrics for {name}")
-        for round_, ticks, frames, catchup, batch in metrics:
+        for round_, ticks, frames, catchup, batch, configured, peak_lead in metrics:
             if not 57 <= float(ticks) <= 61 or not 1 <= int(batch) <= 4:
                 raise RuntimeError(f"{name} round {round_} ran at {ticks} ticks/s with a batch size of {batch}")
             if fps and not 0 < float(frames) <= fps[index] + 2:
@@ -118,11 +122,16 @@ def verify_pacing(runs: list[str], names: list[str], fps: list[int] | None, rend
                 stall = re.search(r"^localhost_render_stall tick=(\d+) ms=120$", run, re.MULTILINE)
                 if not first or not stall or int(stall[1]) - int(first[1]) < 89 or int(catchup) == 0 or int(batch) < 2:
                     raise RuntimeError("Guest did not catch up after the injected render stall")
-            print(f"{name} round {round_}: {ticks} ticks/s at {frames} FPS, {catchup} catch-up ticks")
+            lead = ""
+            if input_delay_ticks is not None:
+                if configured != str(input_delay_ticks) or not peak_lead or not input_delay_ticks < int(peak_lead) <= 32:
+                    raise RuntimeError(f"{name} round {round_} did not use the shared bounded input delay")
+                lead = f", {peak_lead} ticks peak input lead"
+            print(f"{name} round {round_}: {ticks} ticks/s at {frames} FPS, {catchup} catch-up ticks{lead}")
 
 
 def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, players: int,
-                characters: list[int], fps: list[int] | None, render_stall: bool) -> None:
+                characters: list[int], fps: list[int] | None, render_stall: bool, input_delay_ticks: int | None) -> None:
     names = ["host", "guest"] + [f"guest{i}" for i in range(2, players)]
     runs = [(logs / f"{name}.log").read_text(errors="replace") for name in names]
     if startup in ("build", "assets"):
@@ -183,15 +192,17 @@ def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, pl
     if sorted(seen_slots) != sorted(expected_slots) or seen_slots[0] != 0:
         raise RuntimeError(f"Invalid player assignments {seen_slots}")
     waits = [re.findall(r"localhost_waits (\d+)", run) for run in runs]
-    if any(len(peer) != 2 for peer in waits) or (delay_ms > 0 and any(int(n) == 0 for n in waits[0])):
+    if any(len(peer) != 2 for peer in waits):
+        raise RuntimeError("Missing per-round wait counts")
+    if delay_ms * 60 > (input_delay_ticks or 0) * 1000 and any(int(n) == 0 for n in waits[0]):
         raise RuntimeError("The delayed peer did not exercise the simulation wait")
     print(f"{len(traces[0])} identical ticks across two rounds with {delay_ms} ms guest input delay")
     for i, result in enumerate(results[0]):
         waits_label = ", ".join(f"{name} {wait[i]}" for name, wait in zip(names, waits))
         print(f"Round {i + 1}: {result} (waiting ticks: {waits_label})")
     print(f"All {players} instances returned to the main menu after {'the host' if players == 2 else 'a guest'} left.")
-    if fps or render_stall:
-        verify_pacing(runs, names, fps, render_stall)
+    if fps or render_stall or input_delay_ticks is not None:
+        verify_pacing(runs, names, fps, render_stall, input_delay_ticks)
     if startup == "slow":
         ready = re.search(r"localhost_ready round=1 tick=\d+ waited=(\d+)", runs[0])
         if not ready or int(ready[1]) < 15:
@@ -205,6 +216,7 @@ def main() -> None:
     parser.add_argument("disc", type=Path, nargs="?")
     parser.add_argument("--logs", type=Path, required=True)
     parser.add_argument("--delay-ms", type=int, default=110)
+    parser.add_argument("--input-delay-ticks", type=int, choices=range(16), help="Fixed input delay set by the Arena host")
     parser.add_argument("--address", type=IPv4Address, help="IPv4 address assigned to this machine for a two-process test")
     parser.add_argument("--compare-only", action="store_true", help="Compare existing host.log and guest.log")
     parser.add_argument("--desync", action="store_true", help="Verify detection of a deliberate guest-side state change")
@@ -236,8 +248,9 @@ def main() -> None:
         logs = args.logs.resolve()
         if not args.compare_only:
             run_duel(args.app_executable.resolve(), args.disc.resolve(), logs, args.delay_ms, args.address,
-                     args.desync, args.startup, args.players, characters, args.fps, args.render_stall)
-        verify_logs(logs, args.delay_ms, args.desync, args.startup, args.players, characters, args.fps, args.render_stall)
+                     args.desync, args.startup, args.players, characters, args.fps, args.render_stall, args.input_delay_ticks)
+        verify_logs(logs, args.delay_ms, args.desync, args.startup, args.players, characters, args.fps, args.render_stall,
+                    args.input_delay_ticks)
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"{error}\nLogs are in {args.logs.resolve()}\n")
 

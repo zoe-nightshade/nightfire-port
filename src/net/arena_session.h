@@ -30,9 +30,10 @@ struct RecordedInput {
 class ArenaSession {
 public:
     using Time = std::chrono::steady_clock::time_point;
+    static constexpr uint32_t kMaxInputLeadTicks = 32;
 
     ArenaSession(ArenaTransport& transport, int local_slot, unsigned human_slots,
-                 std::chrono::milliseconds test_send_delay = {});
+                 uint32_t input_delay_ticks = 0, std::chrono::milliseconds test_send_delay = {});
     ArenaSession(const ArenaSession&) = delete;
     ArenaSession& operator=(const ArenaSession&) = delete;
 
@@ -47,6 +48,7 @@ public:
     bool rematch_ready() const;
     bool can_submit() const;
     uint32_t next_local_tick() const { return next_local_; }
+    uint32_t local_input_lead() const { return next_local_ - next_play_; }
     void submit(const PlayerTickInput& input, Time now);
     bool ready(uint32_t tick) const;
     void take(uint32_t tick, TickInputs& inputs);
@@ -93,6 +95,7 @@ private:
     ArenaTransport& transport_;
     const int local_slot_;
     const unsigned remote_slots_;
+    const uint32_t input_delay_ticks_;
     const std::chrono::milliseconds test_send_delay_;
     std::array<Peer, solo_arena::kMaxHumans> peers_{};
     solo_arena::ArenaTickBuffer buffer_;

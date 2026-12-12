@@ -69,11 +69,11 @@ struct Sessions {
     std::array<std::unique_ptr<MemoryTransport>, kMaxHumans> transport{};
     std::array<std::unique_ptr<ArenaSession>, kMaxHumans> participants{};
 
-    explicit Sessions(unsigned slots) {
+    explicit Sessions(unsigned slots, uint32_t input_delay_ticks = 0) {
         for (int slot = 0; slot < kMaxHumans; ++slot) {
             if (!(slots & slot_bit(slot))) continue;
             transport[slot] = std::make_unique<MemoryTransport>(network, slot);
-            participants[slot] = std::make_unique<ArenaSession>(*transport[slot], slot, slots);
+            participants[slot] = std::make_unique<ArenaSession>(*transport[slot], slot, slots, input_delay_ticks);
             for (int peer = 0; peer < kMaxHumans; ++peer) {
                 if (slot != peer && (slots & slot_bit(peer))) {
                     network.deliver(peer, slot, {TransportEvent::Kind::Connected});
@@ -160,6 +160,73 @@ TEST(arena_pacing_keeps_missing_ticks_due_and_bounds_catch_up) {
     CHECK(pacing.budget(sessions.network.now, next_tick) == 0);
 }
 
+TEST(arena_input_delay_primes_neutral_ticks_and_buffers_sampled_inputs) {
+    using nf::solo_arena::ArenaPacing;
+    constexpr uint32_t first = UINT32_MAX - 1;
+    for (const uint32_t delay : {0u, 2u, 3u}) {
+        Sessions sessions(slot_bit(0) | slot_bit(2), delay);
+        sessions.network.links[2][0].input_delay = 40ms;
+        sessions.start(first);
+        CHECK(!sessions[0].ready(first));
+        CHECK(sessions[0].next_local_tick() == first + delay);
+        sessions.pump();
+        sessions.pump();
+        ArenaPacing pacing(sessions.network.now, first, delay);
+        CHECK(pacing.input_budget(sessions.network.now, sessions[0].next_local_tick()) == 1);
+        PlayerTickInput guest;
+        guest.actions[kActFire] = 1.0f;
+        sessions[0].submit({}, sessions.network.now);
+        sessions[2].submit(guest, sessions.network.now);
+        CHECK(pacing.input_budget(sessions.network.now, sessions[0].next_local_tick()) == 0);
+        sessions.pump();
+        for (uint32_t offset = 0; offset < delay; ++offset) {
+            TickInputs inputs;
+            CHECK(sessions[0].ready(first + offset));
+            sessions[0].take(first + offset, inputs);
+            CHECK(inputs == TickInputs{});
+        }
+        const auto due = std::chrono::ceil<ArenaSession::Time::duration>(ArenaPacing::TickDuration(delay));
+        sessions.network.now += due;
+        sessions.pump();
+        CHECK(pacing.budget(sessions.network.now, first + delay) == 1);
+        CHECK(sessions[0].ready(first + delay) == (due >= 40ms));
+        sessions.network.now += 40ms;
+        sessions.pump();
+        TickInputs actual;
+        CHECK(sessions[0].ready(first + delay));
+        sessions[0].take(first + delay, actual);
+        CHECK(actual[2] == guest);
+        CHECK(!sessions[0].ready(first + delay + 1));
+    }
+}
+
+TEST(arena_input_delay_counts_neutral_and_sampled_ticks_against_the_lead_limit) {
+    Sessions sessions(slot_bit(0) | slot_bit(2), kMaxInputDelayTicks);
+    sessions.start(1);
+    sessions.pump();
+    sessions.pump();
+    CHECK(sessions[0].local_input_lead() == kMaxInputDelayTicks);
+    for (uint32_t lead = kMaxInputDelayTicks; lead < ArenaSession::kMaxInputLeadTicks; ++lead) {
+        CHECK(sessions[0].can_submit());
+        sessions[0].submit({}, sessions.network.now);
+    }
+    CHECK(!sessions[0].can_submit());
+    CHECK(sessions[0].local_input_lead() == ArenaSession::kMaxInputLeadTicks);
+    TickInputs inputs;
+    sessions[0].take(1, inputs);
+    CHECK(sessions[0].can_submit());
+}
+
+TEST(arena_input_delay_ends_the_round_if_a_peer_leaves_during_the_neutral_prefix) {
+    Sessions sessions(slot_bit(0) | slot_bit(2), 3);
+    sessions.start(1);
+    sessions.pump();
+    sessions.pump();
+    CHECK(sessions[0].ready(1));
+    sessions.network.deliver(2, 0, {TransportEvent::Kind::Disconnected});
+    CHECK(reports_error([&] { sessions[0].poll(sessions.network.now, false); }, "left the Arena"));
+}
+
 TEST(arena_session_exchanges_four_participants_inputs_with_asymmetric_latency) {
     Sessions sessions(nf::solo_arena::kHumanMask);
     sessions.network.links[3][0].input_delay = 70ms;
@@ -241,7 +308,7 @@ TEST(arena_session_uses_the_supplied_clock_for_startup_and_input_timeouts) {
 }
 
 TEST(arena_session_requires_all_rematch_votes_and_accepts_early_ready) {
-    Sessions sessions(slot_bit(0) | slot_bit(1) | slot_bit(2));
+    Sessions sessions(slot_bit(0) | slot_bit(1) | slot_bit(2), 3);
     sessions.start(2);
     sessions.pump();
     sessions.pump();
@@ -263,10 +330,24 @@ TEST(arena_session_requires_all_rematch_votes_and_accepts_early_ready) {
     sessions[2].start(2, {}, sessions.network.now);
     sessions.pump();
     sessions.pump();
-    for (int i = 0; i < 3; ++i) sessions[i].submit({}, sessions.network.now);
+    PlayerTickInput sampled;
+    sampled.yaw = 0.5f;
+    for (int i = 0; i < 3; ++i) {
+        CHECK(sessions[i].next_local_tick() == 5);
+        sessions[i].submit(sampled, sessions.network.now);
+    }
     for (int i = 0; i < 3; ++i) sessions.pump();
     for (int i = 0; i < 3; ++i) {
-        CHECK(sessions[i].ready(2));
+        for (uint32_t tick = 2; tick < 5; ++tick) {
+            CHECK(sessions[i].ready(tick));
+            TickInputs inputs;
+            sessions[i].take(tick, inputs);
+            CHECK(inputs == TickInputs{});
+        }
+        CHECK(sessions[i].ready(5));
+        TickInputs inputs;
+        sessions[i].take(5, inputs);
+        CHECK(inputs[i] == sampled);
         CHECK(!sessions[i].rematch_pending());
     }
     const Message stale{MessageKind::Input, 1, 2, {}};
@@ -279,10 +360,16 @@ TEST(arena_protocol_round_trips_setup_and_input_and_rejects_invalid_data) {
     setup.rules.seed = 0x12345678;
     setup.rules.score_limit = 2;
     setup.test_duel = true;
+    setup.input_delay_ticks = kMaxInputDelayTicks;
     CHECK(decode_setup(encode_setup(setup)) == setup);
     auto old_setup = encode_setup(setup);
     old_setup[0] ^= 1;
     CHECK(reports_error([&] { decode_setup(old_setup); }, "protocol version"));
+    auto invalid_delay = encode_setup(setup);
+    invalid_delay[16] = uint8_t(kMaxInputDelayTicks + 1);
+    CHECK(reports_error([&] { decode_setup(invalid_delay); }, "match option"));
+    ++setup.input_delay_ticks;
+    CHECK(reports_error([&] { encode_setup(setup); }, "input delay"));
     Message message{MessageKind::Input, 3, UINT32_MAX, {}};
     message.input.actions[kActForward] = -0.625f;
     message.input.yaw = 0.1f;
