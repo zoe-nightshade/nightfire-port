@@ -19,6 +19,7 @@ void update(Round& match, float ticks);
 void drop_disc(int slot, obj_tag* agent);
 int carrier();
 int spawn_index();
+float disc_return_ticks();
 const obj_tag* disc_object();
 const obj_tag* terminal_object(Team team);
 obj_tag* bot_goal(int slot, bool in_combat);

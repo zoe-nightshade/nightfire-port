@@ -16,10 +16,12 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "game/menu_tables.h"
+#include "engine/pc_text.h"
 #include "ui/arena_results.h"
 #include "ui/arena_setup.h"
 #include "ui/modern_end.h"
@@ -80,7 +82,7 @@ public:
     bool arena_leave_active() const { return arena_leave_.open; }
     void open_arena_leave();
     bool take_arena_leave();
-    void arena_connection_lost() { arena_connection_notice_ = true; }
+    void arena_end_notice(PcText reason) { arena_end_notice_ = reason; }
     ui::ArenaResults::Action take_arena_result_action();
     void resume_arena_setup(solo_arena::Launch launch) { arena_setup_resume_ = launch; }
     std::string describe() const;
@@ -114,7 +116,7 @@ private:
     ui::NavState arena_leave_nav_;
     bool arena_leave_requested_ = false;
     bool arena_leave_confirmed_ = false;
-    bool arena_connection_notice_ = false;
+    std::optional<PcText> arena_end_notice_;
     ui::ArenaResults::Action arena_result_action_ = ui::ArenaResults::Action::None;
     solo_arena::Launch arena_setup_resume_;
     std::vector<ArenaMenuEntry> arena_entries_;

@@ -1,5 +1,7 @@
 #include "app/tcp_arena.h"
 
+#include <bit>
+#include <cstdio>
 #include <span>
 #include <stdexcept>
 
@@ -120,5 +122,37 @@ TcpArena::TcpArena(bool host, TcpEndpoint endpoint, const Setup& setup, unsigned
 TcpArena::~TcpArena() = default;
 const Setup& TcpArena::setup() const { return state_->setup; }
 ArenaSession& TcpArena::session() { return state_->session; }
+
+void TcpArena::log_desync(const Desync& mismatch) const {
+    const auto display = [](uint64_t hash) { return static_cast<unsigned long long>(hash); };
+    const auto& config = setup();
+    const unsigned participants = round().participants;
+    std::fprintf(stderr, "arena_desync round=%u tick=%u local=%d peer=%d level=%08x seed=%08x scenario=%08x "
+                         "score_limit=%d slots=%02x local_hash=%016llx peer_hash=%016llx\n",
+                 mismatch.round, mismatch.tick, state_->session.local_slot(), mismatch.peer, config.level, config.seed,
+                 round().scenario, config.score_limit, participants,
+                 display(mismatch.local.combined()), display(mismatch.remote.combined()));
+    for (size_t i = 0; i < kHashPartNames.size(); ++i) {
+        const auto local = mismatch.local.parts[i];
+        const auto peer = mismatch.remote.parts[i];
+        std::fprintf(stderr, "arena_desync_component %s %s local=%016llx peer=%016llx\n",
+                     kHashPartNames[i], local == peer ? "match" : "mismatch", display(local), display(peer));
+    }
+    const auto bits = [](float value) { return std::bit_cast<uint32_t>(value); };
+    for (const auto& record : state_->session.recent_inputs(mismatch.tick)) {
+        for (int slot = 0; slot < kMaxHumans; ++slot) {
+            if (!(participants & slot_bit(slot))) continue;
+            const auto& input = record.inputs[slot];
+            std::fprintf(stderr, "arena_desync_input tick=%u slot=%d yaw=%08x pitch=%08x zoom=%08x pressed=%08x weapon=%d actions=",
+                         record.tick, slot, bits(input.yaw), bits(input.pitch), bits(input.zoom_steps), input.pressed, input.weapon);
+            const char* separator = "";
+            for (float value : input.actions) {
+                std::fprintf(stderr, "%s%08x", separator, bits(value));
+                separator = ",";
+            }
+            std::fputc('\n', stderr);
+        }
+    }
+}
 
 }  // namespace nf::solo_arena

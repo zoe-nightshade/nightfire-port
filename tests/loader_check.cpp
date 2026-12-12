@@ -40,6 +40,7 @@
 #include "engine/arena_assault.h"
 #include "engine/arena_flags.h"
 #include "engine/arena_tick_buffer.h"
+#include "engine/arena_hash.h"
 #include "engine/mini_vehicle.h"
 #include "engine/player_ads.h"
 #include "engine/anim.h"
@@ -341,6 +342,10 @@ void arena_probe_tick(int ticks = 1) {
         GameFlow_Main();
         arena_probe_check(GameState.frame == next && FRAME_RATE_INT == 60, "tick aberto apenas com a entrada completa");
         arena_probe_trace();
+        const auto hashes = simulation_hashes();
+        std::printf("arena_tick %u hashes", next);
+        for (const auto part : hashes.parts) std::printf(" %016llx", static_cast<unsigned long long>(part));
+        std::putchar('\n');
     }
 }
 

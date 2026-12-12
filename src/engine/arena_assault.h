@@ -19,6 +19,13 @@ void apply_damage(obj_tag* object, float amount, const obj_tag* attacker);
 void bullet_hits(obj_tag* object);
 obj_tag* bot_goal(int slot, bool fighting);
 int target_percent();
+struct TargetState {
+    float health;
+    float charge_ticks;
+    int planter;
+    int last_attacker;
+};
+TargetState target_state();
 
 }  // namespace assault
 }  // namespace nf::solo_arena

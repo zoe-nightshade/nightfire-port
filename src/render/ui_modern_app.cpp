@@ -214,9 +214,9 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
     front_.set_art(psi_2d_texture_slot(0x3000074) >= 0);
     front_.set_movie(movie_ && movie_loop_ && renderer_->movie_image() != nullptr);
     follow(front_, MmScreen::Front, [&] { front_.open(s); });
-    if (arena_connection_notice_ && s.page == kMmFeMain && front_.active() && !front_.closing()) {
-        front_.notify(ui::widen(PcText_Utf8(PcText::ArenaConnectionLost)));
-        arena_connection_notice_ = false;
+    if (arena_end_notice_ && s.page == kMmFeMain && front_.active() && !front_.closing()) {
+        front_.notify(ui::widen(PcText_Utf8(*arena_end_notice_)));
+        arena_end_notice_.reset();
     }
     // O aviso de controle desconectado: só desenho, o jogo cuida da volta (a fila não muda).
     if (s.screen == MmScreen::Warning) {

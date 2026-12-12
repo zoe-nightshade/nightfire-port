@@ -4,11 +4,25 @@
 #include <chrono>
 #include <deque>
 #include <optional>
+#include <vector>
 
 #include "engine/arena_tick_buffer.h"
 #include "net/arena_transport.h"
 
 namespace nf::arena_net {
+
+struct Desync {
+    uint32_t round;
+    uint32_t tick;
+    int peer;
+    solo_arena::SimulationHashes local;
+    solo_arena::SimulationHashes remote;
+};
+
+struct RecordedInput {
+    uint32_t tick;
+    TickInputs inputs;
+};
 
 // Drives a host-assigned roster through ready, lockstep play, and unanimous rematch.
 // The caller provides monotonic time and owns the transport and the game.
@@ -35,6 +49,11 @@ public:
     void submit(const PlayerTickInput& input, Time now);
     bool ready(uint32_t tick) const;
     void take(uint32_t tick, TickInputs& inputs);
+    bool should_hash(uint32_t tick) const;
+    void report_hash(uint32_t tick, const solo_arena::SimulationHashes& hashes, Time now);
+    std::optional<uint32_t> verified_through() const { return verified_through_; }
+    const std::optional<Desync>& desync() const { return desync_; }
+    std::vector<RecordedInput> recent_inputs(uint32_t through_tick) const;
 
 private:
     struct Outgoing {
@@ -47,11 +66,18 @@ private:
         std::optional<uint32_t> next_round_ready;
         uint32_t next_input = 0;
         uint32_t next_sent = 0;
+        uint32_t next_hash = 0;
         bool connected = false;
         bool closed = false;
         bool ready = false;
         bool rematch_received = false;
         bool rematch_sent = false;
+    };
+    struct Checkpoint {
+        uint32_t tick;
+        std::optional<solo_arena::SimulationHashes> local;
+        std::array<std::optional<solo_arena::SimulationHashes>, solo_arena::kMaxHumans> from_peer{};
+        unsigned sent = 0;
     };
 
     bool remote(int slot) const { return (remote_slots_ & solo_arena::slot_bit(slot)) != 0; }
@@ -60,6 +86,8 @@ private:
     void receive(int slot, Time now);
     void send(int slot, Time now);
     bool peer_closed() const;
+    Checkpoint& checkpoint(uint32_t tick);
+    void verify_checkpoints();
 
     ArenaTransport& transport_;
     const int local_slot_;
@@ -67,10 +95,17 @@ private:
     const std::chrono::milliseconds test_send_delay_;
     std::array<Peer, solo_arena::kMaxHumans> peers_{};
     solo_arena::ArenaTickBuffer buffer_;
+    std::deque<Checkpoint> checkpoints_;
+    std::optional<Desync> desync_;
+    std::optional<uint32_t> verified_through_;
+    static constexpr uint32_t kHistorySize = 256;
+    std::array<TickInputs, kHistorySize> history_{};
+    uint32_t history_count_ = 0;
     uint32_t round_ = 0;
     uint32_t first_ = 0;
     uint32_t next_local_ = 0;
     uint32_t next_play_ = 0;
+    uint32_t next_hash_ = 0;
     bool rematch_requested_ = false;
 };
 

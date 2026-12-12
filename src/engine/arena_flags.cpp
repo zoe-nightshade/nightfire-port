@@ -157,5 +157,6 @@ void drop_carried_flag(int slot, obj_tag* carrier) {
 
 const obj_tag* flag_object(Team team) { return flag_for(team).model; }
 int flag_carrier(Team team) { return flag_for(team).carrier; }
+float flag_return_ticks(Team team) { return flag_for(team).return_ticks; }
 
 }  // namespace nf::solo_arena::ctf

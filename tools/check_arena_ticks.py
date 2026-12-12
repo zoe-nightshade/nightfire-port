@@ -58,7 +58,13 @@ def main() -> int:
             if difference is None:
                 raise RuntimeError(f"{scenario}: a one-tick input change produced no difference in simulation state")
             different_tick = next(line.split()[1] for line in difference if line.startswith("arena_tick "))
-            print(f"{scenario}: a one-tick input change diverged at tick {different_tick}.")
+            hashes_before = [line for line in secondary if " hashes " in line]
+            hashes_after = [line for line in perturbed if " hashes " in line]
+            hash_difference = first_difference(hashes_before, hashes_after)
+            if not hashes_before or not hashes_after or hash_difference is None:
+                raise RuntimeError(f"{scenario}: state hashes missed the one-tick input change")
+            detected_tick = next(line.split()[1] for line in hash_difference if line.startswith("arena_tick "))
+            print(f"{scenario}: a one-tick input change diverged at tick {different_tick} (hash changed at {detected_tick}).")
             if scenario == "duel":
                 other_seed = run_trace(loader, disc, scenario, 2, "--arena-perturb-seed", arch=args.secondary_arch)
                 if starting_spawns(secondary) == starting_spawns(other_seed):

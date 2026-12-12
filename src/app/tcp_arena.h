@@ -7,7 +7,7 @@
 #include "net/arena_protocol.h"
 #include "platform/tcp_endpoint.h"
 
-namespace nf::arena_net { class ArenaSession; }
+namespace nf::arena_net { class ArenaSession; struct Desync; }
 
 namespace nf::solo_arena {
 
@@ -25,6 +25,7 @@ public:
     const nf::arena_net::Setup& setup() const;
     Rules rules() const;
     nf::arena_net::ArenaSession& session();
+    void log_desync(const nf::arena_net::Desync& mismatch) const;
 
 private:
     struct State;

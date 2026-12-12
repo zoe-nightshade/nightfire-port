@@ -194,6 +194,8 @@ struct Round {
     int assault_round = 1;
 
     bool between_assault_rounds() const { return round_break_ticks_ > 0.0f; }
+    float remaining_ticks() const { return remaining_ticks_; }
+    float assault_break_ticks() const { return round_break_ticks_; }
 
     bool capture_the_flag() const { return scenario == kCaptureTheFlagScenario; }
     bool uplink_game() const { return scenario == kUplinkScenario; }

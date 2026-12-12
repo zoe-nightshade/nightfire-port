@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 
+#include "engine/arena_hash.h"
 #include "engine/input.h"
 
 namespace nf::arena_net {
@@ -15,13 +16,14 @@ struct Setup {
     bool operator==(const Setup&) const = default;
 };
 
-enum class MessageKind : uint32_t { Ready = 1, Input, Rematch };
+enum class MessageKind : uint32_t { Ready = 1, Input, Rematch, Hash };
 
 struct Message {
     MessageKind kind = MessageKind::Ready;
     uint32_t round = 0;
     uint32_t tick = 0;
     PlayerTickInput input;
+    solo_arena::SimulationHashes hashes{};
     bool operator==(const Message&) const = default;
 };
 

@@ -177,6 +177,7 @@ void drop_disc(int slot, obj_tag* agent) {
 
 int carrier() { return holder; }
 int spawn_index() { return current_location; }
+float disc_return_ticks() { return return_ticks; }
 const obj_tag* disc_object() { return disc; }
 const obj_tag* terminal_object(Team team) { return team == Team::None ? nullptr : terminals[int(team)]; }
 

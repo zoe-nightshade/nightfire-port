@@ -154,6 +154,14 @@ For a native two-process test on one machine, add `--address 192.168.1.20` to th
 
 Put both logs in one directory and compare them with `python3 tools/check_localhost_arena.py --compare-only --logs <directory> --delay-ms 110`. A two-machine playtest, a host/join menu, reconnecting to an interrupted match, and broader determinism coverage remain open.
 
+### Runtime desync detection
+
+Network Arena exchanges simulation hashes every 30 completed ticks. Checkpoints are compared in round and tick order while normal input exchange continues. The hash covers selected shared state in ten components, including gameplay RNG, player and bot state, weapons, projectiles, pickups, map objects, objectives, and match timers. Field serialization uses stable participant and object identities and excludes rendering and local preferences.
+
+When a checkpoint disagrees, both apps return to the main menu with an out-of-sync notice. Each instance writes an `arena_desync` diagnostic with the map, seed, round, first mismatching checkpoint, component hashes, and 30 ticks of consumed input per player. The first mismatching checkpoint identifies where a difference was observed, which may be later than its cause. Redirect each app's output to its own file to retain both reports on one Mac.
+
+Add `--desync` to the desktop checker to inject a participant health change on the guest. Both apps should report only the participant component at the first checkpoint, record the same recent inputs, and return to the menu. The disc-backed tick checker also compares hashes across different local views and draw rates and checks that a one-tick input change alters the hash.
+
 ## Objective markers
 
 The map loader reads the objective marker kind from parameter 0 of placement type `0x26`. The PS2 executable filters these records by scenario before creating an object. Arena and Team Arena use none of them. Capture the Flag creates its flags and bases from these records as touch objectives. Both King of the Hill modes use the hill marker's mesh bounds as their scoring zone. Uplink creates three dishes that change team when touched. Industrial Espionage creates two team terminals and activates one disc location at a time.

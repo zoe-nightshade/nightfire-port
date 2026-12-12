@@ -402,6 +402,7 @@ const Entry kTable[] = {
     {"Sair da partida?", "Leave match?"},
     {"Sair encerra a partida para os dois jogadores.", "Leaving ends the match for both players."},
     {"A conexão com o outro jogador foi encerrada.", "The connection to the other player ended."},
+    {"A partida terminou porque os estados dos jogadores divergiram.", "Match ended because the game states went out of sync."},
     {"Menu principal", "Main menu"},
     {"Você", "You"},
     {"Eliminações", "Kills"},

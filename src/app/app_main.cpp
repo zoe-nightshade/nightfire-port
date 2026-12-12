@@ -326,6 +326,7 @@ struct Options {
     std::optional<nf::TcpEndpoint> arena_endpoint;
     bool arena_host = false;
     bool arena_test_duel = false;
+    bool arena_test_desync = false;
     unsigned arena_delay_ms = 0;
     int arena_score_limit = nf::solo_arena::kScoreLimit;
     std::optional<uint32_t> arena_seed;
@@ -834,6 +835,7 @@ Options parse_args(int argc, wchar_t** argv) {
             o.arena_delay_ms = unsigned(value);
         }
         else if (a == L"--arena-test-duel") o.arena_test_duel = true;
+        else if (a == L"--arena-test-desync") o.arena_test_desync = true;
         else if (a == L"--solo-arena") {
             const std::wstring hash = next();
             size_t consumed = 0;
@@ -965,6 +967,7 @@ Options parse_args(int argc, wchar_t** argv) {
     o.config_path = config;
     o.command_line = nf::ui::launcher_command_line(argc, argv);
     if (o.arena_endpoint) {
+        if (o.arena_test_desync && o.arena_host) throw std::runtime_error("--arena-test-desync runs on the test guest.");
         if (!o.level.empty() || o.intro_movie || o.no_env || o.force_lightning || o.debug_menu ||
             o.open_menu_page != 0 || o.has_at || o.has_cam || o.win >= 0.0f || o.use ||
             !o.channels.empty() || !o.give_weapons.empty()) {
@@ -977,7 +980,7 @@ Options parse_args(int argc, wchar_t** argv) {
         o.command_line = true;
         o.can_save_settings = false;
         nf::g_controls_persist = false;
-    } else if (o.arena_seed || o.arena_test_duel || o.arena_delay_ms != 0 ||
+    } else if (o.arena_seed || o.arena_test_duel || o.arena_test_desync || o.arena_delay_ms != 0 ||
                o.arena_score_limit != nf::solo_arena::kScoreLimit) {
         throw std::runtime_error("Arena network options need --arena-host or --arena-join.");
     }
@@ -2045,6 +2048,9 @@ int nf_app_main(int argc, wchar_t** argv) {
         }
         // As capturas e o --bench: só o roteiro de --input, sem som, sem VSync, o cartão em memória.
         const bool test_localhost = network_arena && network_arena->setup().test_duel;
+        if (opt.arena_test_desync && !test_localhost) {
+            throw std::runtime_error("--arena-test-desync requires a host running --arena-test-duel.");
+        }
         const bool scripted = !opt.screenshot.empty() || opt.bench > 0.0f || test_localhost;
 
         Window window(L"Nightfire PC", opt.width, opt.height, opt.window_mode != nf::WindowMode::Windowed);
@@ -2637,6 +2643,9 @@ int nf_app_main(int argc, wchar_t** argv) {
         std::optional<nf::solo_arena::LocalhostDuel> localhost_duel;
         unsigned localhost_waits = 0;
         unsigned localhost_round = 0;
+        std::optional<uint32_t> logged_checkpoint;
+        bool saw_desync = false;
+        bool injected_desync = false;
         bool network_arena_pause_down = false;
         std::chrono::steady_clock::time_point localhost_result_at{};
         const auto stop_network_arena_round = [&] {
@@ -2645,14 +2654,15 @@ int nf_app_main(int argc, wchar_t** argv) {
             network_arena_started = false;
             localhost_duel.reset();
             localhost_waits = 0;
+            logged_checkpoint.reset();
             g_psi_keyboard_mouse.look_dx = g_psi_keyboard_mouse.look_dy = g_psi_keyboard_mouse.wheel = 0.0f;
         };
-        const auto leave_network_arena = [&](bool disconnected) {
+        const auto leave_network_arena = [&](std::optional<PcText> notice) {
             stop_network_arena_round();
             network_arena.reset();
             nf::solo_arena::set_local_human(nf::solo_arena::kDefaultHuman);
             window.release_mouse();
-            if (disconnected) modern.arena_connection_lost();
+            if (notice) modern.arena_end_notice(*notice);
             const auto front = std::find(levels.begin(), levels.end(), "07000048");
             if (front == levels.end()) throw std::runtime_error("The disc does not contain the main menu.");
             GameState.menu_page = kMmFeMain;
@@ -2661,7 +2671,7 @@ int nf_app_main(int argc, wchar_t** argv) {
         };
         const auto recover_arena_connection = [&](const std::runtime_error& error) {
             std::fprintf(stderr, "%s\n", error.what());
-            leave_network_arena(true);
+            leave_network_arena(PcText::ArenaConnectionLost);
         };
 
         while (window.pump()) {
@@ -2683,6 +2693,12 @@ int nf_app_main(int argc, wchar_t** argv) {
             auto* arena_session = network_arena ? &network_arena->session() : nullptr;
             if (test_localhost && !network_arena && loaded && GameState.level_file == 0x07000048 &&
                 modern.front().active() && GameState.ticks - loaded_frame >= 30) {
+                if (saw_desync) {
+                    if (modern.front().toast() != pc_text(PcText::ArenaDesync)) {
+                        throw std::runtime_error("Missing Arena desync notice in the main menu.");
+                    }
+                    std::printf("localhost_desync_notice\n");
+                }
                 std::printf("localhost_main_menu rounds=%u\n", localhost_round);
                 break;
             }
@@ -2706,6 +2722,17 @@ int nf_app_main(int argc, wchar_t** argv) {
                 } catch (const std::runtime_error& error) {
                     recover_arena_connection(error);
                     continue;
+                }
+                if (const auto& mismatch = arena_session->desync()) {
+                    network_arena->log_desync(*mismatch);
+                    saw_desync = true;
+                    leave_network_arena(PcText::ArenaDesync);
+                    continue;
+                }
+                if (const auto verified = arena_session->verified_through();
+                    test_localhost && verified && verified != logged_checkpoint) {
+                    logged_checkpoint = verified;
+                    std::printf("localhost_verified round=%u tick=%u\n", localhost_round, *verified);
                 }
                 if (arena_session->rematch_ready()) {
                     const auto rules = network_arena->rules();
@@ -2745,6 +2772,15 @@ int nf_app_main(int argc, wchar_t** argv) {
                     GS_SetRefreshRate(60 / uint32_t(plan.skip), 60);
                     if (!network_arena_started || network_arena_playing) gameflow_main();
                     if (network_arena_playing && GameState.frame == before_tick) ++localhost_waits;
+                    if (network_arena_playing && arena_session->should_hash(GameState.frame)) {
+                        if (opt.arena_test_desync && !injected_desync) {
+                            auto* victim = nf::solo_arena::live_agent(nf::solo_arena::kDefaultHuman);
+                            if (victim == nullptr) throw std::runtime_error("The test player is missing at the checkpoint.");
+                            bloke_of(victim)->health += 1.0f;
+                            injected_desync = true;
+                        }
+                        arena_session->report_hash(GameState.frame, nf::solo_arena::simulation_hashes(), now);
+                    }
                     if (localhost_duel && GameState.frame != before_tick && localhost_duel->after_tick(GameState.frame)) {
                         std::printf("localhost_waits %u\n", localhost_waits);
                         localhost_result_at = now;
@@ -2985,7 +3021,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                 const bool pause_pressed = !std::exchange(network_arena_pause_down, pause) && pause;
                 if (pause_pressed && !modern.arena_leave_active()) {
                     if (!modern.available() || d3d9 != nullptr) {
-                        leave_network_arena(false);
+                        leave_network_arena(std::nullopt);
                         continue;
                     }
                     if (!nf::solo_arena::finished()) modern.open_arena_leave();
@@ -3037,7 +3073,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                 using ArenaResultAction = nf::ui::ArenaResults::Action;
                 const auto result_action = modern.take_arena_result_action();
                 if (network_arena && (modern.take_arena_leave() || result_action == ArenaResultAction::MainMenu)) {
-                    leave_network_arena(false);
+                    leave_network_arena(std::nullopt);
                     continue;
                 }
                 if (result_action == ArenaResultAction::Replay) {

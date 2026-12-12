@@ -12,7 +12,7 @@ import subprocess
 import time
 
 
-def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Address | None) -> None:
+def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Address | None, desync: bool) -> None:
     bind_address = str(address) if address else "127.0.0.1"
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind((bind_address, 0))
@@ -26,6 +26,8 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
         ("host", ["--arena-host", endpoint, "--arena-test-duel", "--arena-seed", "0x52cb9df2", "--width", "640"]),
         ("guest", ["--arena-join", endpoint, "--arena-delay-ms", str(delay_ms), "--width", "800", "--fov", "72"]),
     ]
+    if desync:
+        peers[1][1].append("--arena-test-desync")
     processes: list[tuple[str, subprocess.Popen]] = []
     try:
         for peer, args in peers:
@@ -51,8 +53,38 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
     print(f"Ran both instances using {bind_address}:{port}")
 
 
-def verify_logs(logs: Path, delay_ms: int) -> None:
+def verify_desync(runs: list[str]) -> None:
+    reported = []
+    histories = []
+    for run in runs:
+        line = re.search(r"arena_desync round=1 tick=(\d+) .*local_hash=(\w+) peer_hash=(\w+)", run)
+        start = re.search(r"localhost_tick (\d+)", run)
+        if not line or not start or int(line[1]) != int(start[1]) + 29:
+            raise RuntimeError("The first state checkpoint did not detect the injected desync")
+        reported.append((line[1], line[2], line[3]))
+        mismatches = re.findall(r"^arena_desync_component (\w+) mismatch", run, re.MULTILINE)
+        if mismatches != ["participants"]:
+            raise RuntimeError(f"Expected only participant state to differ, got {mismatches}")
+        histories.append(re.findall(r"^arena_desync_input .+", run, re.MULTILINE))
+        if len(histories[-1]) != 60:
+            raise RuntimeError("Expected 30 recent inputs for each participant")
+        if "localhost_desync_notice" not in run or "localhost_main_menu rounds=1" not in run:
+            raise RuntimeError("The desync did not return the player to the main menu with a notice")
+        if "localhost_result" in run:
+            raise RuntimeError("A desynced match ran to completion")
+    if histories[0] != histories[1]:
+        raise RuntimeError("The peers logged different input histories")
+    tick, local, peer = reported[0]
+    if local == peer or reported[1] != (tick, peer, local):
+        raise RuntimeError("The peers did not log the same two checkpoint hashes")
+    print(f"Both instances detected the participant desync at tick {tick}, recorded inputs, and returned to the main menu.")
+
+
+def verify_logs(logs: Path, delay_ms: int, desync: bool) -> None:
     runs = [(logs / f"{peer}.log").read_text(errors="replace") for peer in ("host", "guest")]
+    if desync:
+        verify_desync(runs)
+        return
     traces = [re.findall(r"localhost_tick [^\r\n]+", run) for run in runs]
     if not all(traces):
         raise RuntimeError("Missing Arena tick trace")
@@ -63,6 +95,13 @@ def verify_logs(logs: Path, delay_ms: int) -> None:
     if results[0] != results[1] or len(results[0]) != 2:
         raise RuntimeError(f"Expected matching results for two rounds, got {results}")
     for run in runs:
+        checkpoints = re.findall(r"localhost_verified round=(\d+) tick=(\d+)", run)
+        for number, result in enumerate(results[0], start=1):
+            result_tick = int(result.split()[1].split("=")[1])
+            first_tick = int(traces[0][0].split()[1])
+            last_checkpoint = first_tick - 1 + ((result_tick - first_tick + 1) // 30) * 30
+            if (str(number), str(last_checkpoint)) not in checkpoints:
+                raise RuntimeError(f"Round {number} did not verify through tick {last_checkpoint}")
         if re.findall(r"localhost_round (\d+)", run) != ["1", "2"]:
             raise RuntimeError("The rematch did not start exactly one new round")
         if run.count("localhost_rematch_requested round=1") != 1:
@@ -88,19 +127,20 @@ def main() -> None:
     parser.add_argument("--delay-ms", type=int, default=110)
     parser.add_argument("--address", type=IPv4Address, help="IPv4 address assigned to this machine for a two-process test")
     parser.add_argument("--compare-only", action="store_true", help="Compare existing host.log and guest.log")
+    parser.add_argument("--desync", action="store_true", help="Verify detection of a deliberate guest-side state change")
     args = parser.parse_args()
     if not 0 <= args.delay_ms <= 500:
         parser.error("--delay-ms must be between 0 and 500")
     if args.compare_only:
         if args.app_executable or args.disc or args.address:
-            parser.error("--compare-only only needs --logs and --delay-ms")
+            parser.error("--compare-only accepts --logs, --delay-ms and --desync")
     elif not args.app_executable or not args.disc:
         parser.error("Supply the app executable and disc to run a duel")
     try:
         logs = args.logs.resolve()
         if not args.compare_only:
-            run_duel(args.app_executable.resolve(), args.disc.resolve(), logs, args.delay_ms, args.address)
-        verify_logs(logs, args.delay_ms)
+            run_duel(args.app_executable.resolve(), args.disc.resolve(), logs, args.delay_ms, args.address, args.desync)
+        verify_logs(logs, args.delay_ms, args.desync)
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"{error}\nLogs are in {args.logs.resolve()}\n")
 

@@ -238,6 +238,63 @@ TEST(arena_protocol_round_trips_setup_and_input_and_rejects_invalid_data) {
     CHECK(decode_message(encode_message(message)) == message);
     message.input.yaw = std::numeric_limits<float>::infinity();
     CHECK(reports_error([&] { decode_message(encode_message(message)); }, "input value"));
+
+    Message checkpoint{MessageKind::Hash, 9, 60, {}};
+    for (size_t i = 0; i < checkpoint.hashes.parts.size(); ++i) checkpoint.hashes.parts[i] = 0xfedcba9876543210ull - i;
+    CHECK(decode_message(encode_message(checkpoint)) == checkpoint);
+}
+
+TEST(arena_session_compares_the_same_checkpoint_and_keeps_the_consumed_inputs) {
+    using namespace nf::solo_arena;
+    Sessions sessions(slot_bit(0) | slot_bit(2));
+    sessions.start(1);
+    sessions.pump();
+    sessions.pump();
+    SimulationHashes matching;
+    matching.parts[Participants] = 42;
+    SimulationHashes changed = matching;
+    changed.parts[Participants] = 84;
+    for (uint32_t tick = 1; tick <= 60; ++tick) {
+        PlayerTickInput guest;
+        if (tick == 59) guest.actions[kActFire] = 1.0f;
+        sessions[0].submit({}, sessions.network.now);
+        sessions[2].submit(guest, sessions.network.now);
+        sessions.pump();
+        sessions.pump();
+        TickInputs frame;
+        sessions[2].take(tick, frame);
+        if (tick == 60) {
+            CHECK(sessions[2].should_hash(tick));
+            sessions[2].report_hash(tick, changed, sessions.network.now);
+            sessions[2].flush(sessions.network.now);
+            sessions[0].poll(sessions.network.now, false);
+            CHECK(!sessions[0].desync());
+            CHECK(sessions[0].verified_through() == 30);
+        }
+        sessions[0].take(tick, frame);
+        if (tick == 30) {
+            sessions[0].report_hash(tick, matching, sessions.network.now);
+            sessions[2].report_hash(tick, matching, sessions.network.now);
+            sessions.pump();
+            sessions.pump();
+            CHECK(sessions[0].verified_through() == 30);
+            CHECK(sessions[2].verified_through() == 30);
+        }
+    }
+    sessions[0].report_hash(60, matching, sessions.network.now);
+    sessions[0].poll(sessions.network.now, false);
+    CHECK(sessions[0].desync() && sessions[0].desync()->tick == 60);
+    sessions.network.deliver(0, 2, {TransportEvent::Kind::Disconnected});
+    sessions[2].poll(sessions.network.now, false);
+    CHECK(sessions[2].desync() && sessions[2].desync()->tick == 60);
+    CHECK(!sessions[2].can_submit());
+    const auto history = sessions[0].recent_inputs(60);
+    CHECK(history.size() == 30);
+    if (history.size() == 30) {
+        CHECK(history.front().tick == 31);
+        CHECK(history.back().tick == 60);
+        CHECK(history[28].inputs[2].actions[kActFire] == 1.0f);
+    }
 }
 
 TEST(arena_tcp_endpoint_supports_loopback_lan_and_vpn_addresses) {
