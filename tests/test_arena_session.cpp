@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <string_view>
 
+#include "app/arena_pacing.h"
 #include "net/arena_session.h"
 #include "platform/tcp_endpoint.h"
 
@@ -107,6 +108,57 @@ bool reports_error(Action action, std::string_view expected) {
 }
 
 }  // namespace
+
+TEST(arena_pacing_keeps_60_hz_at_different_render_rates) {
+    using nf::solo_arena::ArenaPacing;
+    using Clock = std::chrono::steady_clock;
+    ArenaPacing pacing({}, 100);
+    for (const int fps : {30, 45, 60, 120}) {
+        uint32_t next_tick = 100;
+        for (int frame = 0; frame < fps; ++frame) {
+            const auto time = std::chrono::ceil<Clock::duration>(std::chrono::duration<double>(double(frame) / fps));
+            next_tick += pacing.budget(Clock::time_point{} + time, next_tick);
+        }
+        // The last frame at 30 or 45 Hz can precede the last tick of the second.
+        next_tick += pacing.budget(Clock::time_point{} + 999ms, next_tick);
+        CHECK(next_tick == 160);
+    }
+}
+
+TEST(arena_pacing_keeps_missing_ticks_due_and_bounds_catch_up) {
+    using nf::solo_arena::ArenaPacing;
+    Sessions sessions(slot_bit(0) | slot_bit(2));
+    constexpr uint32_t first = UINT32_MAX - 2;
+    sessions.start(first);
+    sessions.pump();
+    sessions.pump();
+    ArenaPacing pacing(sessions.network.now, first);
+    CHECK(pacing.budget(sessions.network.now, first) == 1);
+    sessions.network.now += 105ms;  // Seven due ticks, with a four-tick work limit.
+    CHECK(pacing.budget(sessions.network.now, first) == ArenaPacing::kMaxBatch);
+    for (uint32_t n = 0; n < 7; ++n) sessions[0].submit({}, sessions.network.now);
+    sessions.pump();
+    CHECK(!sessions[0].ready(first));
+    for (uint32_t n = 0; n < 7; ++n) {
+        PlayerTickInput input{};
+        input.yaw = float(n);
+        sessions[2].submit(input, sessions.network.now);
+    }
+    sessions.pump();
+    sessions.pump();
+    uint32_t next_tick = first;
+    for (const uint32_t expected : {4u, 3u}) {
+        const uint32_t budget = pacing.budget(sessions.network.now, next_tick);
+        CHECK(budget == expected);
+        for (uint32_t n = 0; n < budget; ++n, ++next_tick) {
+            CHECK(sessions[0].ready(next_tick));
+            TickInputs inputs;
+            sessions[0].take(next_tick, inputs);
+            CHECK(inputs[2].yaw == float(next_tick - first));
+        }
+    }
+    CHECK(pacing.budget(sessions.network.now, next_tick) == 0);
+}
 
 TEST(arena_session_exchanges_four_participants_inputs_with_asymmetric_latency) {
     Sessions sessions(nf::solo_arena::kHumanMask);

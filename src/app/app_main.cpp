@@ -197,6 +197,7 @@
 #include <vector>
 
 #include "data/files_bin.h"
+#include "app/arena_pacing.h"
 #include "app/tcp_arena.h"
 #include "app/localhost_duel.h"
 #include "arena_build_id.h"
@@ -336,6 +337,7 @@ struct Options {
     std::optional<uint32_t> arena_character;
     bool arena_test_duel = false;
     bool arena_test_desync = false;
+    bool arena_test_render_stall = false;
     ArenaStartupTest arena_startup_test = ArenaStartupTest::None;
     unsigned arena_delay_ms = 0;
     int arena_score_limit = nf::solo_arena::kScoreLimit;
@@ -860,6 +862,7 @@ Options parse_args(int argc, wchar_t** argv) {
         }
         else if (a == L"--arena-test-duel") o.arena_test_duel = true;
         else if (a == L"--arena-test-desync") o.arena_test_desync = true;
+        else if (a == L"--arena-test-render-stall") o.arena_test_render_stall = true;
         else if (a == L"--arena-test-startup") {
             const auto test = next();
             if (test == L"slow") o.arena_startup_test = ArenaStartupTest::SlowLoad;
@@ -1015,6 +1018,7 @@ Options parse_args(int argc, wchar_t** argv) {
         o.can_save_settings = false;
         nf::g_controls_persist = false;
     } else if (o.arena_players || o.arena_character || o.arena_seed || o.arena_test_duel || o.arena_test_desync ||
+               o.arena_test_render_stall ||
                o.arena_startup_test != ArenaStartupTest::None ||
                o.arena_delay_ms != 0 ||
                o.arena_score_limit != nf::solo_arena::kScoreLimit) {
@@ -2096,7 +2100,7 @@ int nf_app_main(int argc, wchar_t** argv) {
             try {
                 install_disc(found.source);
                 uint32_t character = opt.arena_character.value_or(0);
-                if (!opt.arena_character && !opt.arena_test_duel && !opt.arena_test_desync &&
+                if (!opt.arena_character && !opt.arena_test_duel && !opt.arena_test_desync && !opt.arena_test_render_stall &&
                     opt.arena_startup_test == ArenaStartupTest::None && opt.screenshot.empty() && opt.bench == 0.0f) {
                     game_window = std::make_unique<Window>(L"Nightfire PC — Choose Character", opt.width, opt.height,
                                                           opt.window_mode != nf::WindowMode::Windowed);
@@ -2163,7 +2167,8 @@ int nf_app_main(int argc, wchar_t** argv) {
             std::printf("localhost_peer slot=%d slots=%02x\n", network_arena->session().local_slot(),
                         network_arena->rules().occupied_slots());
         }
-        if ((opt.arena_test_desync || opt.arena_startup_test != ArenaStartupTest::None) && !test_localhost) {
+        if ((opt.arena_test_desync || opt.arena_test_render_stall || opt.arena_startup_test != ArenaStartupTest::None) &&
+            !test_localhost) {
             throw std::runtime_error("Arena fault tests require a host running --arena-test-duel.");
         }
         const bool scripted = !opt.screenshot.empty() || opt.bench > 0.0f || test_localhost;
@@ -2757,6 +2762,13 @@ int nf_app_main(int argc, wchar_t** argv) {
         FILE* dump_tsv = nullptr;
         const obj_tag* dump_drone = nullptr;
         bool network_arena_started = false;
+        std::optional<nf::solo_arena::ArenaPacing> arena_pacing;
+        std::chrono::steady_clock::time_point arena_loaded_at{};
+        uint64_t arena_start_frame_count = 0;
+        uint32_t arena_extra_ticks = 0;
+        uint32_t arena_max_batch = 0;
+        uint32_t arena_wait_vblank = 0;
+        bool arena_render_stalled = false;
         std::optional<nf::solo_arena::LocalhostDuel> localhost_duel;
         unsigned localhost_waits = 0;
         unsigned localhost_round = 0;
@@ -2769,6 +2781,8 @@ int nf_app_main(int argc, wchar_t** argv) {
             Input_SetTickSource(nullptr);
             g_arena_session = nullptr;
             network_arena_started = false;
+            arena_pacing.reset();
+            cap_deadline = 0.0;
             localhost_duel.reset();
             localhost_waits = 0;
             logged_checkpoint.reset();
@@ -2829,7 +2843,8 @@ int nf_app_main(int argc, wchar_t** argv) {
                     if (player == nullptr) throw std::runtime_error("Missing Arena player for the startup state test.");
                     bloke_of(player)->health += 1.0f;
                 }
-                arena_session->start(first_tick, nf::solo_arena::simulation_hashes(), std::chrono::steady_clock::now());
+                arena_loaded_at = std::chrono::steady_clock::now();
+                arena_session->start(first_tick, nf::solo_arena::simulation_hashes(), arena_loaded_at);
                 network_arena_started = true;
                 g_arena_session = arena_session;
                 Input_SetTickSource([](uint32_t tick, TickInputs& inputs) { g_arena_session->take(tick, inputs); },
@@ -2870,7 +2885,10 @@ int nf_app_main(int argc, wchar_t** argv) {
                 if (const auto verified = arena_session->verified_through();
                     test_localhost && verified && verified != logged_checkpoint) {
                     if (!logged_checkpoint) {
-                        std::printf("localhost_ready round=%u tick=%u waited=%u\n", localhost_round, *verified, localhost_waits);
+                        using TickDuration = nf::solo_arena::ArenaPacing::TickDuration;
+                        const auto waited = std::chrono::duration_cast<TickDuration>(now - arena_loaded_at).count();
+                        std::printf("localhost_ready round=%u tick=%u waited=%lld\n", localhost_round, *verified,
+                                    static_cast<long long>(std::max<int64_t>(0, waited)));
                     }
                     logged_checkpoint = verified;
                     std::printf("localhost_verified round=%u tick=%u\n", localhost_round, *verified);
@@ -2895,7 +2913,8 @@ int nf_app_main(int argc, wchar_t** argv) {
             const float slowmo = g_wheel.slowmo() && !movie_tick && !seeded_arena
                                  ? std::clamp(nf::pc_gameplay().wheel_slowmo, 0.0f, 1.0f)
                                  : 1.0f;
-            const TickPlan plan = plan_tick(elapsed, !loaded && !movie_tick, slowmo, &slowmo_acc);
+            const TickPlan plan = network_arena_started ? TickPlan{}
+                : plan_tick(elapsed, !loaded && !movie_tick, slowmo, &slowmo_acc);
             if (plan.due) {
                 if (plan.resync) GameCount = VBlankCount;
                 if (movie_tick) {
@@ -2906,26 +2925,8 @@ int nf_app_main(int argc, wchar_t** argv) {
                 GameCount += uint32_t(plan.consumed);
                 vblanks_since_draw += uint32_t(plan.consumed);
                 if (plan.run) {
-                    const uint32_t before_tick = GameState.frame;
-                    if (localhost_duel && network_arena_playing && arena_session->ready(before_tick + 1)) {
-                        localhost_duel->before_tick(before_tick + 1);
-                    }
                     GS_SetRefreshRate(60 / uint32_t(plan.skip), 60);
-                    if (!network_arena_started || network_arena_playing) gameflow_main();
-                    if (network_arena_playing && GameState.frame == before_tick) ++localhost_waits;
-                    if (network_arena_playing && arena_session->should_hash(GameState.frame)) {
-                        if (opt.arena_test_desync && !injected_desync) {
-                            auto* victim = nf::solo_arena::live_agent(nf::solo_arena::kDefaultHuman);
-                            if (victim == nullptr) throw std::runtime_error("The test player is missing at the checkpoint.");
-                            bloke_of(victim)->health += 1.0f;
-                            injected_desync = true;
-                        }
-                        arena_session->report_hash(GameState.frame, nf::solo_arena::simulation_hashes(), now);
-                    }
-                    if (localhost_duel && GameState.frame != before_tick && localhost_duel->after_tick(GameState.frame)) {
-                        std::printf("localhost_waits %u\n", localhost_waits);
-                        localhost_result_at = now;
-                    }
+                    gameflow_main();
                     tick_vblank = double(GameCount);
                     ++slowmo_ticks;
                     // A média de quadros de vídeo por tick (uns 10 ticks), com histerese: a interpolação só entra com
@@ -3269,24 +3270,91 @@ int nf_app_main(int argc, wchar_t** argv) {
                     psiInput_SetWheelOpen(g_wheel.open());
                 }
             }
-            if (network_arena_playing && !nf::solo_arena::finished() && plan.run && arena_session->can_submit()) {
+            if (network_arena_playing && !arena_pacing && arena_session->can_submit()) {
+                arena_pacing.emplace(std::chrono::steady_clock::now(), GameState.frame + 1);
+                arena_start_frame_count = frame_count;
+                arena_extra_ticks = arena_max_batch = 0;
+                arena_wait_vblank = VBlankCount - 1;
+            }
+            if (network_arena_playing && arena_pacing) {
+                const auto scheduled_at = std::chrono::steady_clock::now();
                 const int local = arena_session->local_slot();
-                if (localhost_duel) localhost_duel->set_local_keys(arena_session->next_local_tick(), local);
-                obj_tag* player = nf::solo_arena::live_agent(local);
-                const BLData* info = player != nullptr ? bloke_of(player) : nullptr;
-                const bool aiming = info != nullptr && info->cam_mode == 0 && (anim_of(player)->flags & 1) != 0;
-                const auto sampled_at = std::chrono::steady_clock::now();
-                arena_session->submit(Input_CollectLocalTick(local, aiming, ads_effective_zoom(info),
-                                                             aiming && info->zoom_max > 1.0f), sampled_at);
+                const uint32_t input_budget = arena_pacing->budget(scheduled_at, arena_session->next_local_tick());
                 try {
-                    arena_session->flush(sampled_at);
+                    for (uint32_t n = 0; n < input_budget && arena_session->can_submit(); ++n) {
+                        if (localhost_duel) localhost_duel->set_local_keys(arena_session->next_local_tick(), local);
+                        auto* player = nf::solo_arena::live_agent(local);
+                        const BLData* info = player != nullptr ? bloke_of(player) : nullptr;
+                        const bool aiming = info != nullptr && info->cam_mode == 0 && (anim_of(player)->flags & 1) != 0;
+                        arena_session->submit(Input_CollectLocalTick(local, aiming, ads_effective_zoom(info),
+                                                                     aiming && info->zoom_max > 1.0f), scheduled_at);
+                    }
+                    if (input_budget != 0) arena_session->flush(scheduled_at);
                 } catch (const std::runtime_error& error) {
                     recover_arena_connection(error);
                     continue;
                 }
+                const uint32_t budget = arena_pacing->budget(scheduled_at, GameState.frame + 1);
+                uint32_t ran = 0;
+                for (; ran < budget && !nf::solo_arena::finished(); ++ran) {
+                    const uint32_t tick = GameState.frame + 1;
+                    if (!arena_session->ready(tick)) {
+                        if (std::exchange(arena_wait_vblank, VBlankCount) != VBlankCount) ++localhost_waits;
+                        break;
+                    }
+                    if (localhost_duel) localhost_duel->before_tick(tick);
+                    GS_SetRefreshRate(60, 60);
+                    gameflow_main();
+                    if (GameState.frame != tick) break;
+                    ++GameCount;
+                    ++vblanks_since_draw;
+                    ++slowmo_ticks;
+                    if (arena_session->should_hash(tick)) {
+                        if (opt.arena_test_desync && !injected_desync) {
+                            auto* victim = nf::solo_arena::live_agent(nf::solo_arena::kDefaultHuman);
+                            if (victim == nullptr) throw std::runtime_error("The test player is missing at the checkpoint.");
+                            bloke_of(victim)->health += 1.0f;
+                            injected_desync = true;
+                        }
+                        arena_session->report_hash(tick, nf::solo_arena::simulation_hashes(), std::chrono::steady_clock::now());
+                    }
+                    if (localhost_duel && localhost_duel->after_tick(tick)) {
+                        std::printf("localhost_waits %u\n", localhost_waits);
+                        localhost_result_at = std::chrono::steady_clock::now();
+                    }
+                }
+                if (ran != 0) {
+                    tick_vblank = psi_clock_vblanks();
+                    frames_per_tick += (float(frames_since_tick) / ran - frames_per_tick) * 0.1f;
+                    frames_since_tick = 0;
+                    if (frames_per_tick > 1.15f) between_ticks = true;
+                    else if (frames_per_tick < 1.08f) between_ticks = false;
+                    arena_extra_ticks += ran - 1;
+                    arena_max_batch = std::max(arena_max_batch, ran);
+                    if (localhost_duel && nf::solo_arena::finished()) {
+                        const double seconds = std::chrono::duration<double>(localhost_result_at - arena_pacing->start()).count();
+                        const auto ticks = GameState.frame - arena_pacing->first_tick() + 1;
+                        const auto renders = frame_count - arena_start_frame_count;
+                        std::printf("localhost_pacing round=%u seconds=%.3f ticks=%u frames=%llu tps=%.2f fps=%.2f "
+                                    "catchup=%u max_batch=%u\n", localhost_round, seconds, ticks,
+                                    static_cast<unsigned long long>(renders), ticks / seconds, renders / seconds,
+                                    arena_extra_ticks, arena_max_batch);
+                    }
+                    free_cam = prefer_free_cam || glb_players[presented_player()] == nullptr;
+                }
             }
             // QUIT GAME no menu principal Modern (confirmado no diálogo dele): sai como fechar a janela.
             if (modern.take_quit()) break;
+            fps_time += dt;
+            const nf::VideoSettings& vs = video.live();
+            const double render_start = now_seconds();
+            const bool cap_network_render = network_arena_started && vs.fps_cap > 0 &&
+                                            opt.fixed_video_hz == 0 && (!offscreen || test_localhost);
+            if (cap_network_render && render_start < cap_deadline && !want_shot) {
+                // Keep collecting input and polling the transport between capped frames.
+                wait_until(std::min(cap_deadline, render_start + 0.002));
+                continue;
+            }
             // O 2D do jogo por baixo de uma tela Modern some do quadro (o do menu; na pausa e no resultado, o HUD).
             gfx.set_hidden_2d(modern.hidden_2d());
             if (free_cam && !scripted) {
@@ -3349,7 +3417,6 @@ int nf_app_main(int argc, wchar_t** argv) {
             // O Game_Draw: com a interpolação (o padrão), uma vez por tick, como no PS2 a 60 quadros por segundo; o
             // registro do quadro (collect_frame) vai para o FrameInterpolator com a câmera do tick. Com --no-interp (ou a
             // opção desligada), a cada quadro de vídeo, como antes.
-            const nf::VideoSettings& vs = video.live();
             const bool interp_mode = vs.interpolation;
             if (interp_mode != interp_was_on) {
                 interp.reset();
@@ -3770,6 +3837,12 @@ int nf_app_main(int argc, wchar_t** argv) {
                     renderer.save_png(shot);
                 }
             }
+            if (opt.arena_test_render_stall && !arena_render_stalled && localhost_round == 1 && arena_pacing &&
+                GameState.frame - (arena_pacing->first_tick() - 1) >= 90) {
+                arena_render_stalled = true;
+                std::printf("localhost_render_stall tick=%u ms=120\n", GameState.frame);
+                std::this_thread::sleep_for(std::chrono::milliseconds(120));
+            }
             const double present_t0 = bench.started ? now_seconds() : 0.0;
             if (d3d9 != nullptr) {
                 d3d9->present();
@@ -3782,7 +3855,10 @@ int nf_app_main(int argc, wchar_t** argv) {
             }
             // Só do PC: o limite de quadros ([video] fps_cap, --fps-cap): espera o prazo do próximo quadro (o relógio
             // simulado e as capturas não esperam).
-            if (vs.fps_cap > 0 && opt.fixed_video_hz == 0 && !offscreen) {
+            if (cap_network_render) {
+                const double period = 1.0 / double(vs.fps_cap);
+                cap_deadline = render_start - cap_deadline >= period ? render_start + period : cap_deadline + period;
+            } else if (!network_arena_started && vs.fps_cap > 0 && opt.fixed_video_hz == 0 && !offscreen) {
                 const double period = 1.0 / double(vs.fps_cap);
                 cap_deadline = next_frame_deadline(cap_deadline, now_seconds(), period);
                 wait_until(cap_deadline);
@@ -3919,7 +3995,6 @@ int nf_app_main(int argc, wchar_t** argv) {
                 }
             }
 
-            fps_time += dt;
             ++fps_frames;
             if (fps_time > 0.5) {
                 fps = float(fps_frames / fps_time);

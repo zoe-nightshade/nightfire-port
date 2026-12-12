@@ -13,7 +13,8 @@ import time
 
 
 def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Address | None,
-             desync: bool, startup: str | None, players: int, characters: list[int]) -> None:
+             desync: bool, startup: str | None, players: int, characters: list[int],
+             fps: list[int] | None, render_stall: bool) -> None:
     bind_address = str(address) if address else "127.0.0.1"
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind((bind_address, 0))
@@ -31,6 +32,11 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
                             "--width", str(720 + 80 * number), "--fov", str(66 + 6 * number)]))
     for (_, args), character in zip(peers, characters):
         args.extend(["--arena-character", str(character)])
+    if fps:
+        for (_, args), cap in zip(peers, fps):
+            args.extend(["--fps-cap", str(cap)])
+    if render_stall:
+        peers[1][1].append("--arena-test-render-stall")
     if desync:
         peers[1][1].append("--arena-test-desync")
     if startup:
@@ -94,8 +100,29 @@ def verify_desync(runs: list[str], initial: bool = False) -> None:
         print(f"Both instances detected the participant desync at tick {tick}, recorded inputs, and returned to the main menu.")
 
 
+def verify_pacing(runs: list[str], names: list[str], fps: list[int] | None, render_stall: bool) -> None:
+    for index, (run, name) in enumerate(zip(runs, names)):
+        metrics = re.findall(
+            r"^localhost_pacing round=(\d+) seconds=\S+ ticks=\d+ frames=\d+ tps=(\S+) fps=(\S+) catchup=(\d+) max_batch=(\d+)",
+            run, re.MULTILINE,
+        )
+        if [row[0] for row in metrics] != ["1", "2"]:
+            raise RuntimeError(f"Missing pacing metrics for {name}")
+        for round_, ticks, frames, catchup, batch in metrics:
+            if not 57 <= float(ticks) <= 61 or not 1 <= int(batch) <= 4:
+                raise RuntimeError(f"{name} round {round_} ran at {ticks} ticks/s with a batch size of {batch}")
+            if fps and not 0 < float(frames) <= fps[index] + 2:
+                raise RuntimeError(f"{name} round {round_} rendered at {frames} FPS with a cap of {fps[index]}")
+            if render_stall and index == 1 and round_ == "1":
+                first = re.search(r"^localhost_tick (\d+) ", run, re.MULTILINE)
+                stall = re.search(r"^localhost_render_stall tick=(\d+) ms=120$", run, re.MULTILINE)
+                if not first or not stall or int(stall[1]) - int(first[1]) < 89 or int(catchup) == 0 or int(batch) < 2:
+                    raise RuntimeError("Guest did not catch up after the injected render stall")
+            print(f"{name} round {round_}: {ticks} ticks/s at {frames} FPS, {catchup} catch-up ticks")
+
+
 def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, players: int,
-                characters: list[int]) -> None:
+                characters: list[int], fps: list[int] | None, render_stall: bool) -> None:
     names = ["host", "guest"] + [f"guest{i}" for i in range(2, players)]
     runs = [(logs / f"{name}.log").read_text(errors="replace") for name in names]
     if startup in ("build", "assets"):
@@ -163,6 +190,8 @@ def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, pl
         waits_label = ", ".join(f"{name} {wait[i]}" for name, wait in zip(names, waits))
         print(f"Round {i + 1}: {result} (waiting ticks: {waits_label})")
     print(f"All {players} instances returned to the main menu after {'the host' if players == 2 else 'a guest'} left.")
+    if fps or render_stall:
+        verify_pacing(runs, names, fps, render_stall)
     if startup == "slow":
         ready = re.search(r"localhost_ready round=1 tick=\d+ waited=(\d+)", runs[0])
         if not ready or int(ready[1]) < 15:
@@ -182,6 +211,8 @@ def main() -> None:
     parser.add_argument("--players", type=int, choices=(2, 3, 4), default=2)
     parser.add_argument("--characters", type=int, nargs="+", help="Character IDs in host and guest join order")
     parser.add_argument("--startup", choices=("slow", "build", "assets", "state"), help="Exercise a guest startup condition")
+    parser.add_argument("--fps", type=int, nargs="+", help="Render caps in host and guest process order")
+    parser.add_argument("--render-stall", action="store_true", help="Pause rendering for 120 ms on the first guest")
     args = parser.parse_args()
     if not 0 <= args.delay_ms <= 500:
         parser.error("--delay-ms must be between 0 and 500")
@@ -189,6 +220,10 @@ def main() -> None:
         parser.error("Choose --desync or --startup")
     if args.players != 2 and (args.desync or args.startup):
         parser.error("The fault tests use two players")
+    if args.fps and (len(args.fps) != args.players or any(not 10 <= cap <= 1000 for cap in args.fps)):
+        parser.error("Supply one render cap between 10 and 1000 for each player")
+    if (args.fps or args.render_stall) and (args.desync or args.startup not in (None, "slow")):
+        parser.error("Use render pacing checks with matches that play to completion")
     characters = args.characters if args.characters is not None else [0] * args.players
     if len(characters) != args.players or any(not 0 <= choice < 29 for choice in characters):
         parser.error("Supply one character ID between 0 and 28 for each player")
@@ -201,8 +236,8 @@ def main() -> None:
         logs = args.logs.resolve()
         if not args.compare_only:
             run_duel(args.app_executable.resolve(), args.disc.resolve(), logs, args.delay_ms, args.address,
-                     args.desync, args.startup, args.players, characters)
-        verify_logs(logs, args.delay_ms, args.desync, args.startup, args.players, characters)
+                     args.desync, args.startup, args.players, characters, args.fps, args.render_stall)
+        verify_logs(logs, args.delay_ms, args.desync, args.startup, args.players, characters, args.fps, args.render_stall)
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"{error}\nLogs are in {args.logs.resolve()}\n")
 

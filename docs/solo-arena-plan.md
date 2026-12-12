@@ -129,15 +129,19 @@ Add `--arena-players 3` or `--arena-players 4` to the host command. Run the same
 
 Every player can choose **Play again** on the results screen to replay with the same setup and seed. The rematch starts once everyone has agreed. During a match, Escape or the controller's Start button opens the leave confirmation while the match continues. If one player leaves or disconnects, the session ends and the remaining players return to the main menu.
 
-The app starts collecting mapped local input once all participants have loaded and verified the same initial state. It attempts to send each sample before rendering the same frame and can queue up to 32 ticks ahead of simulation. Each simulation step waits for every participant's input and for the local player's input to be sent. A bare port uses IPv4 loopback. Mouse sensitivity and bindings are local. The app uses the last simulated aim and zoom for local mouse sampling.
+The app starts collecting mapped local input once all participants have loaded and verified the same initial state. Input submission and simulation run on a 60 Hz schedule independent of the render cap. The app polls the network and collects input between capped frames. When processing falls behind, each pass can submit up to four inputs and execute up to four ready ticks in order. Each step waits for every participant's input and for the local player's input to be sent. The 32-tick submission limit bounds the input queue. Rendering and simulation still share an application thread, so a blocking frame can briefly postpone both.
 
-The network game advances at most one fixed simulation tick per rendered frame. If either instance renders below 60 frames per second, the whole match can run slower than real time. The local camera preview currently omits mouse movement already queued for a future tick.
+A bare port uses IPv4 loopback. Mouse sensitivity and bindings are local. The app uses the last simulated aim and zoom for local mouse sampling. The local camera preview currently omits mouse movement already queued for a future tick.
 
 The session in `src/net/arena_session.cpp` accepts complete messages from reliable, ordered logical peer links. It uses the host-assigned human slots and a monotonic timestamp supplied by the caller. The wire codec and TCP adapter handle framing and connection setup. The host verifies that each guest sends only for its assigned slot. In-memory tests cover four human slots, delayed input, blocked sends, timeouts, early rematch readiness, and stale messages from a previous round.
 
 Run `python3 tools/check_localhost_arena.py "$nightfire" "$disc" --logs build/localhost-duel --delay-ms 110` for a scripted Skyrail duel and rematch over actual sockets. Both app processes use the local input collector. The test checks movement, gunfire, reciprocal kills, respawns, and the final 2–1 result in each round. It compares each tick while delaying the guest's outgoing input. It also checks that both players return to the main menu when the host leaves after the rematch.
 
 Add `--players 3` or `--players 4` to run a full match and rematch with more instances. The checker compares all traces and scores, verifies distinct assigned slots, and checks that everyone returns to the menu when a guest leaves. Supply `--characters 0 1 2 3` with `--players 4` to exercise four different character selections and verify each model loads in both rounds.
+
+For a mixed-rate pacing check, use `--players 4 --fps 30 45 60 120 --render-stall --delay-ms 250`. The checker caps each process separately, blocks the first guest for 120 ms during the first round, checks that it catches up, and compares both rounds tick by tick. Each process logs effective simulation and render rates and the largest tick batch.
+
+In the Apple Silicon localhost check, the four processes matched all 2,922 ticks across two rounds at 59.4 ticks per second with the 250 ms send delay and 120 ms render stall. The two-player check without artificial delay sustained 60.1 ticks per second with the host rendering at about 30 FPS. The previous one-tick-per-frame loop had a 30-tick-per-second ceiling at that render rate.
 
 ### Direct-IP Arena on a LAN or VPN
 
