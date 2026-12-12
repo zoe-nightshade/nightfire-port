@@ -80,7 +80,7 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
                     if time.monotonic() >= deadline or any(proc.poll() is not None for _, proc in processes):
                         raise RuntimeError(f"The host did not assign a slot to {peer}")
                     time.sleep(0.05)
-        timeout = 240 if mode in ASSAULT_MODES else (180 if bots or players > 2 else 100)
+        timeout = 240 if mode in ASSAULT_MODES else (180 if bots or players > 2 or vehicles != "off" else 100)
         deadline = time.monotonic() + timeout
         while any(proc.poll() is None for _, proc in processes):
             for peer, proc in processes:
