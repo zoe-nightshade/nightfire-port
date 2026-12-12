@@ -2466,7 +2466,8 @@ Done:
   60 Hz step and shared aiming projection, with optional per-human gameplay controls in the match rules.
 - Localhost Arena: `--arena-host <port>` and `--arena-join <port>` start a two-human Arena match with a shared
   setup and per-tick input over loopback TCP. Local input collection runs while the simulation waits.
-  `tools/check_localhost_arena.py` compares a full desktop duel with artificial input delay.
+  Both players can agree to a rematch. Leaving returns both players to the main menu.
+  `tools/check_localhost_arena.py` compares two desktop rounds with artificial input delay and verifies the return to the main menu.
 - Formats: `FILES.BIN`, level packs, map items, textures, static and skinned geometry, placement,
   object types, skeletons, skins, animation sequences, loadable sections (NIS cutscenes), level catalog.
 - Exporters: levels, characters (with skeleton), animation libraries to glTF; web viewer.

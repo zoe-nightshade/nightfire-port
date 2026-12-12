@@ -190,6 +190,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "data/files_bin.h"
@@ -2636,6 +2637,29 @@ int nf_app_main(int argc, wchar_t** argv) {
         bool localhost_started = false;
         std::optional<nf::solo_arena::LocalhostDuel> localhost_duel;
         unsigned localhost_waits = 0;
+        unsigned localhost_round = 0;
+        bool localhost_pause_down = false;
+        std::chrono::steady_clock::time_point localhost_result_at{};
+        const auto stop_localhost_round = [&] {
+            Input_SetTickSource(nullptr);
+            g_localhost_arena = nullptr;
+            localhost_started = false;
+            localhost_duel.reset();
+            localhost_waits = 0;
+            g_psi_keyboard_mouse.look_dx = g_psi_keyboard_mouse.look_dy = g_psi_keyboard_mouse.wheel = 0.0f;
+        };
+        const auto leave_localhost = [&](bool disconnected) {
+            stop_localhost_round();
+            localhost.reset();
+            nf::solo_arena::set_local_human(nf::solo_arena::kDefaultHuman);
+            window.release_mouse();
+            if (disconnected) modern.arena_connection_lost();
+            const auto front = std::find(levels.begin(), levels.end(), "07000048");
+            if (front == levels.end()) throw std::runtime_error("The disc does not contain the main menu.");
+            GameState.menu_page = kMmFeMain;
+            request_level(size_t(front - levels.begin()), 1);
+            start_pending_level();
+        };
 
         while (window.pump()) {
             const auto now = std::chrono::steady_clock::now();
@@ -2653,6 +2677,11 @@ int nf_app_main(int argc, wchar_t** argv) {
                 psi_update_clock();
             }
             ++video_frames;
+            if (test_localhost && !localhost && loaded && GameState.level_file == 0x07000048 &&
+                modern.front().active() && GameState.ticks - loaded_frame >= 30) {
+                std::printf("localhost_main_menu rounds=%u\n", localhost_round);
+                break;
+            }
             if (localhost && !localhost_started && loaded && GameFlow_GetState() == GF_WAIT_START) {
                 const uint32_t first_tick = GameState.frame + 1;
                 localhost->start(first_tick);
@@ -2660,10 +2689,29 @@ int nf_app_main(int argc, wchar_t** argv) {
                 g_localhost_arena = localhost.get();
                 Input_SetTickSource([](uint32_t tick, TickInputs& inputs) { g_localhost_arena->take(tick, inputs); },
                                     [](uint32_t tick) { return g_localhost_arena->ready(tick); });
-                if (test_localhost) localhost_duel.emplace(first_tick);
+                ++localhost_round;
+                if (test_localhost) {
+                    localhost_duel.emplace(first_tick);
+                    std::printf("localhost_round %u\n", localhost_round);
+                }
             }
             const bool localhost_playing = localhost_started && !nf::solo_arena::finished();
-            if (localhost_playing) localhost->poll();
+            if (localhost_started) {
+                try {
+                    localhost->poll(!localhost_playing);
+                } catch (const std::runtime_error& error) {
+                    std::fprintf(stderr, "%s\n", error.what());
+                    leave_localhost(true);
+                    continue;
+                }
+                if (localhost->rematch_ready()) {
+                    const auto rules = localhost->setup().rules();
+                    stop_localhost_round();
+                    request_level(level_index, 1, true, rules);
+                    start_pending_level();
+                    continue;
+                }
+            }
             // Com um filme tocando, o main do PS2 só roda a lógica nos VBlanks pares ((VBlankCount & ~1) - GameCount: 30
             // ticks por segundo) e decodifica o quadro antes de cada tick (psiDecodeBackgroundMovieFrame); entre os ticks
             // lê o arquivo adiante (psiSwapBGFMVFrame).
@@ -2696,7 +2744,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                     if (localhost_playing && GameState.frame == before_tick) ++localhost_waits;
                     if (localhost_duel && GameState.frame != before_tick && localhost_duel->after_tick(GameState.frame)) {
                         std::printf("localhost_waits %u\n", localhost_waits);
-                        break;
+                        localhost_result_at = now;
                     }
                     tick_vblank = double(GameCount);
                     ++slowmo_ticks;
@@ -2784,7 +2832,8 @@ int nf_app_main(int argc, wchar_t** argv) {
             }
             // Só do PC: com um menu aberto, o mouse fica solto e o cursor do Windows aparece enquanto o mouse é
             // usado (engine/menu_mouse.h); fechado o menu, a captura volta.
-            const bool menu_open = MenuManager_GetStatus() != 0 || modern.arena_results_active();
+            const bool menu_open = MenuManager_GetStatus() != 0 || modern.arena_results_active() ||
+                                   modern.arena_leave_active();
             g_psi_keyboard_mouse.cursor_inside = false;
             g_psi_keyboard_mouse.view_width = renderer.width();
             g_psi_keyboard_mouse.view_height = renderer.height();
@@ -2916,6 +2965,29 @@ int nf_app_main(int argc, wchar_t** argv) {
                 }
                 if (opt.use && loaded && GameState.ticks - loaded_frame < 10) g_psi_keyboard_mouse.down['E'] = true;
             }
+            if (localhost_duel && nf::solo_arena::finished()) {
+                using namespace std::chrono_literals;
+                const auto elapsed = now - localhost_result_at;
+                if (localhost_round == 1) {
+                    const auto delay = opt.arena_host ? 250ms : 850ms;
+                    g_psi_keyboard_mouse.down[key::Return] = elapsed >= delay;
+                } else if (opt.arena_host) {
+                    g_psi_keyboard_mouse.down[key::Escape] = elapsed >= 400ms;
+                }
+            }
+            if (localhost_started) {
+                const auto* pad = psiInput_PlayerPad();
+                const bool escape = scripted ? g_psi_keyboard_mouse.down[key::Escape] : window.key_down(key::Escape);
+                const bool pause = escape || (pad != nullptr && (pad->buttons & nf::kPadStart) != 0);
+                const bool pause_pressed = !std::exchange(localhost_pause_down, pause) && pause;
+                if (pause_pressed && !modern.arena_leave_active()) {
+                    if (!modern.available() || d3d9 != nullptr) {
+                        leave_localhost(false);
+                        continue;
+                    }
+                    if (!nf::solo_arena::finished()) modern.open_arena_leave();
+                }
+            }
             // Os filmes (platform/psi_movie.h): o quadro do relógio do som (decodificado agora o que faltar até ele) é o
             // fundo do quadro, como a cópia da imagem para o buffer de quadro do PS2 antes do resto do desenho, na tela
             // do PS2 (a área 4:3; a imagem centrada nos 512 x 448, como as tags de DecodeBGFMVFrame).
@@ -2954,12 +3026,24 @@ int nf_app_main(int argc, wchar_t** argv) {
                 }
                 // As telas Modern seguem os menus do jogo (a pausa, o fim de missão, o resultado) e só abrem com o
                 // estilo Modern em vigor.
-                modern.frame(ui_dt, mi, video.live().menu_style == nf::MenuStyle::Modern, d3d9 == nullptr, localhost != nullptr);
+                using ArenaResultMode = nf::ui::ArenaResults::Mode;
+                const auto result_mode = !localhost ? ArenaResultMode::Solo :
+                    localhost->rematch_pending() ? ArenaResultMode::WaitingForPeer : ArenaResultMode::Connected;
+                modern.frame(ui_dt, mi, video.live().menu_style == nf::MenuStyle::Modern,
+                             d3d9 == nullptr && (!localhost || localhost_started), result_mode);
                 using ArenaResultAction = nf::ui::ArenaResults::Action;
                 const auto result_action = modern.take_arena_result_action();
-                if (result_action == ArenaResultAction::Exit) break;
+                if (localhost && (modern.take_arena_leave() || result_action == ArenaResultAction::MainMenu)) {
+                    leave_localhost(false);
+                    continue;
+                }
                 if (result_action == ArenaResultAction::Replay) {
-                    request_level(level_index, 1, true, nf::solo_arena::rules());
+                    if (localhost) {
+                        localhost->request_rematch();
+                        if (test_localhost) std::printf("localhost_rematch_requested round=%u\n", localhost_round);
+                    } else {
+                        request_level(level_index, 1, true, nf::solo_arena::rules());
+                    }
                 } else if (result_action == ArenaResultAction::MatchOptions || result_action == ArenaResultAction::MainMenu) {
                     const auto front = std::find(levels.begin(), levels.end(), "07000048");
                     if (front != levels.end()) {
@@ -3012,7 +3096,6 @@ int nf_app_main(int argc, wchar_t** argv) {
                 const bool aiming = info != nullptr && info->cam_mode == 0 && (anim_of(player)->flags & 1) != 0;
                 localhost->submit(Input_CollectLocalTick(local, aiming, ads_effective_zoom(info),
                                                          aiming && info->zoom_max > 1.0f));
-                localhost->poll();
             }
             // QUIT GAME no menu principal Modern (confirmado no diálogo dele): sai como fechar a janela.
             if (modern.take_quit()) break;
@@ -3683,8 +3766,7 @@ int nf_app_main(int argc, wchar_t** argv) {
         MenuPc_SetOptionsHook(nullptr);
         g_modern_app = nullptr;
         if (localhost_started) {
-            Input_SetTickSource(nullptr);
-            g_localhost_arena = nullptr;
+            stop_localhost_round();
         }
         nf::audio_out_close();  // o WAV de --audio-dump com os tamanhos certos
         return 0;

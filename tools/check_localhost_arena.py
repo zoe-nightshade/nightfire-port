@@ -1,4 +1,4 @@
-"""Run a full Skyrail Arena duel between two desktop app processes."""
+"""Run a Skyrail Arena duel and rematch between two desktop app processes."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def check(exe: Path, disc: Path, logs: Path, delay_ms: int) -> None:
         for peer, args in peers:
             with (logs / f"{peer}.log").open("w") as output:
                 processes.append((peer, subprocess.Popen(base + args, stdout=output, stderr=subprocess.STDOUT)))
-        deadline = time.monotonic() + 75
+        deadline = time.monotonic() + 100
         while any(proc.poll() is None for _, proc in processes):
             for peer, proc in processes:
                 if proc.poll() not in (None, 0):
@@ -53,13 +53,24 @@ def check(exe: Path, disc: Path, logs: Path, delay_ms: int) -> None:
         if host != guest:
             raise RuntimeError(f"Arena simulations diverged\nhost  {host}\nguest {guest}")
     results = [re.findall(r"localhost_result [^\r\n]+", run) for run in runs]
-    if results[0] != results[1] or len(results[0]) != 1:
-        raise RuntimeError(f"Expected one matching final result, got {results}")
+    if results[0] != results[1] or len(results[0]) != 2:
+        raise RuntimeError(f"Expected matching results for two rounds, got {results}")
+    for run in runs:
+        if re.findall(r"localhost_round (\d+)", run) != ["1", "2"]:
+            raise RuntimeError("The rematch did not start exactly one new round")
+        if run.count("localhost_rematch_requested round=1") != 1:
+            raise RuntimeError("Each player must request a rematch once")
+        if "localhost_main_menu rounds=2" not in run:
+            raise RuntimeError("Both players must return to the main menu")
+    if "The other player left the Arena match." not in runs[1]:
+        raise RuntimeError("The guest did not detect the departed host")
     waits = [re.findall(r"localhost_waits (\d+)", run) for run in runs]
-    if not all(waits) or (delay_ms > 0 and int(waits[0][0]) == 0):
+    if any(len(peer) != 2 for peer in waits) or (delay_ms > 0 and any(int(n) == 0 for n in waits[0])):
         raise RuntimeError("The delayed peer did not exercise the simulation wait")
-    print(f"{len(traces[0])} identical ticks across two desktop instances with {delay_ms} ms guest input delay")
-    print(f"{results[0][0]} (waited {waits[0][0]} host / {waits[1][0]} guest frames)")
+    print(f"{len(traces[0])} identical ticks across two rounds with {delay_ms} ms guest input delay")
+    for i, result in enumerate(results[0]):
+        print(f"Round {i + 1}: {result} (waited {waits[0][i]} host / {waits[1][i]} guest ticks)")
+    print("Both instances returned to the main menu after the host left.")
 
 
 def main() -> None:

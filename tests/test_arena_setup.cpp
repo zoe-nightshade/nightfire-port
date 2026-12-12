@@ -40,7 +40,7 @@ struct SetupInput {
 
 }  // namespace
 
-TEST(localhost_arena_results_offer_exit_and_solo_results_offer_replay) {
+TEST(localhost_arena_results_offer_replay_then_wait_with_main_menu_available) {
     nf::solo_arena::Round round;
     round.begin(nf::solo_arena::Rules{});
     ArenaResults results;
@@ -54,8 +54,10 @@ TEST(localhost_arena_results_offer_exit_and_solo_results_offer_replay) {
         keys[nf::key::Return] = true;
         return results.frame(0.016f, input, canvas, default_tokens());
     };
-    results.follow(&round, true);
-    CHECK(select() == ArenaResults::Action::Exit);
+    results.follow(&round, ArenaResults::Mode::Connected);
+    CHECK(select() == ArenaResults::Action::Replay);
+    results.follow(&round, ArenaResults::Mode::WaitingForPeer);
+    CHECK(select() == ArenaResults::Action::MainMenu);
     results.follow(&round);
     CHECK(select() == ArenaResults::Action::Replay);
 }

@@ -176,8 +176,13 @@ ui::ArenaResults::Action ModernUiApp::take_arena_result_action() {
     return std::exchange(arena_result_action_, ui::ArenaResults::Action::None);
 }
 
+void ModernUiApp::open_arena_leave() { arena_leave_requested_ = true; }
+
+bool ModernUiApp::take_arena_leave() { return std::exchange(arena_leave_confirmed_, false); }
+
 bool ModernUiApp::active() const {
-    return arena_.active() || arena_results_active() || pause_.active() || fail_.active() || results_.active() || front_.active() || warning_.active();
+    return arena_.active() || arena_results_active() || arena_leave_active() || pause_.active() || fail_.active() ||
+           results_.active() || front_.active() || warning_.active();
 }
 
 uint32_t ModernUiApp::hidden_2d() const {
@@ -188,7 +193,8 @@ uint32_t ModernUiApp::hidden_2d() const {
     return 0;
 }
 
-void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool arena_results_enabled, bool arena_exit_only) {
+void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool arena_results_enabled,
+                       ui::ArenaResults::Mode arena_results_mode) {
     const MmSnapshot s = MenuModern_Snapshot();
     // As telas seguem o menu aberto do jogo.
     const auto follow = [&](auto& screen, MmScreen which, auto open) {
@@ -208,6 +214,10 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
     front_.set_art(psi_2d_texture_slot(0x3000074) >= 0);
     front_.set_movie(movie_ && movie_loop_ && renderer_->movie_image() != nullptr);
     follow(front_, MmScreen::Front, [&] { front_.open(s); });
+    if (arena_connection_notice_ && s.page == kMmFeMain && front_.active() && !front_.closing()) {
+        front_.notify(ui::widen(PcText_Utf8(PcText::ArenaConnectionLost)));
+        arena_connection_notice_ = false;
+    }
     // O aviso de controle desconectado: só desenho, o jogo cuida da volta (a fila não muda).
     if (s.screen == MmScreen::Warning) {
         if (!(warning_.active() && !warning_.closing()) && enabled && available_) warning_.open(s);
@@ -215,7 +225,9 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
         warning_.close();
     }
     arena_results_.follow(available_ && arena_results_enabled && s.screen == MmScreen::None && solo_arena::finished()
-                              ? &solo_arena::round() : nullptr, arena_exit_only);
+                              ? &solo_arena::round() : nullptr, arena_results_mode);
+    const bool open_arena_leave = std::exchange(arena_leave_requested_, false);
+    if (arena_results_mode == ui::ArenaResults::Mode::Solo || solo_arena::finished()) arena_leave_ = {};
     const bool resume_arena = arena_setup_resume_.level != 0 && s.page == kMmFeMain;
     if (Menu_PortTakeArenaPickerRequest() || resume_arena) {
         const auto from_label = [](uint32_t label) {
@@ -291,7 +303,7 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
                     std::move(respawn_choices), std::exchange(arena_setup_resume_, {}), std::move(preview));
         if (!arena_.active()) Menu_PortCloseArenaPicker();
     }
-    if (!active()) {
+    if (!active() && !open_arena_leave) {
         if (was_active_) {
             psiInput_SetModal(false);
             was_active_ = false;
@@ -310,6 +322,39 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
     ui_in.pad = psiInput_PlayerPad();
     ui_in.device = psiInput_ActiveDevice();
     const ui::Canvas cv = ui::make_canvas(renderer_->width(), renderer_->height());
+    if (open_arena_leave || arena_leave_active()) {
+        const ui::Frame frame{tokens_, cv, [this](const std::wstring& text, const ui::TextStyle& style) {
+                                  return renderer_->modern_measure(text, style);
+                              }};
+        if (open_arena_leave) {
+            const auto text = [](PcText label) { return ui::widen(PcText_Utf8(label)); };
+            arena_leave_.show(text(PcText::ArenaLeaveTitle), text(PcText::ArenaLeaveBody),
+                              {text(PcText::ArenaMainMenu), text(PcText::MdCancel)}, 1, frame);
+            arena_leave_nav_.reset();
+        }
+        auto& nav = arena_leave_nav_;
+        nav.read(ui_in, cv, dt, tokens_, true);
+        int focus = arena_leave_.focus;
+        if (nav.fire(ui::Nav::Left)) focus = 0;
+        if (nav.fire(ui::Nav::Right)) focus = 1;
+        const int hit = nav.inside ? arena_leave_.hit(nav.mx, nav.my) : -1;
+        if (hit >= 0 && (nav.moved || nav.pressed)) focus = hit;
+        if (focus != arena_leave_.focus) {
+            arena_leave_.focus = focus;
+            const auto& button = arena_leave_.button_rects[size_t(focus)];
+            arena_leave_.mark.move_to(button.x0, button.x1, button.y1, frame, true);
+        }
+        const bool cancel = nav.fire(ui::Nav::Back) || nav.back || nav.fire(ui::Nav::Start);
+        if (cancel || nav.fire(ui::Nav::Select) || (hit >= 0 && nav.pressed)) {
+            arena_leave_confirmed_ = !cancel && focus == 0;
+            arena_leave_ = {};
+        } else {
+            arena_leave_.update(dt);
+        }
+        psiInput_SetModal(true);
+        was_active_ = true;
+        return;
+    }
     if (arena_results_active()) {
         arena_result_action_ = arena_results_.frame(dt, ui_in, cv, tokens_);
         psiInput_SetModal(true);
@@ -404,6 +449,12 @@ void ModernUiApp::draw(const std::vector<DrawItem>& overlay, const FrameParams& 
     const ui::Canvas cv = ui::make_canvas(renderer_->width(), renderer_->height());
     Renderer* r = renderer_;
     const ui::Measure measure = [r](const std::wstring& t, const ui::TextStyle& st) { return r->modern_measure(t, st); };
+    if (arena_leave_active()) {
+        ui::DrawList list;
+        arena_leave_.draw(list, ui::Frame{tokens_, cv, measure});
+        renderer_->draw_modern(list, cv);
+        return;
+    }
     if (arena_results_active()) {
         ui::DrawList list;
         arena_results_.draw(list, ui::Frame{tokens_, cv, measure});
@@ -511,7 +562,7 @@ void ModernUiApp::draw_wheel(ui::WheelView view, const FrameParams& frame) {
 }
 
 bool ModernUiApp::mouse_active() const {
-    if (arena_.active() || arena_results_active()) return true;
+    if (arena_.active() || arena_results_active() || arena_leave_active()) return true;
     if (pause_.active()) return pause_.mouse_active();
     if (fail_.active()) return fail_.mouse_active();
     if (results_.active()) return results_.mouse_active();

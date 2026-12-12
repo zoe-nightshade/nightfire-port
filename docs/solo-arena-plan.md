@@ -121,13 +121,15 @@ Run the same build and disc in two terminals on the same computer. Start the hos
 "$nightfire" --disc "$disc" --arena-join 24680
 ```
 
-Set `nightfire` to the app executable and `disc` to the ISO path. The host chooses the map, score limit, and seed. Omit the map to use Skyrail, or use `--arena-seed` to reproduce a match. The prototype uses two human slots, standard Arena rules, and a single first-person view per app. The result screen offers Quit Game. Starting another round needs a fresh host and guest.
+Set `nightfire` to the app executable and `disc` to the ISO path. The host chooses the map, score limit, and seed. Omit the map to use Skyrail, or use `--arena-seed` to reproduce a match. The prototype uses two human slots, standard Arena rules, and a single first-person view per app.
+
+Both players can choose **Play again** on the results screen to replay with the same setup and seed. The first player to choose it can wait or return to the main menu. During a match, Escape or the controller's Start button opens the leave confirmation while the match continues. Leaving or disconnecting returns both instances to the main menu and ends the session.
 
 The app collects mapped local input on its own cadence and can queue up to 32 ticks ahead of simulation. Each simulation step waits for both participants' input and for its own frame to be sent. Traffic stays on IPv4 loopback. Mouse sensitivity and bindings are local. The prototype applies fixed in-match gameplay control options and uses the last simulated aim and zoom for local mouse sampling.
 
-Run `python3 tools/check_localhost_arena.py "$nightfire" "$disc" --logs build/localhost-duel --delay-ms 110` for a scripted Skyrail duel over actual sockets. Both app processes use the local input collector. The test checks movement, gunfire, reciprocal kills, respawns, and the final 2–1 result. It compares each simulation tick while delaying the guest's outgoing input.
+Run `python3 tools/check_localhost_arena.py "$nightfire" "$disc" --logs build/localhost-duel --delay-ms 110` for a scripted Skyrail duel and rematch over actual sockets. Both app processes use the local input collector. The test checks movement, gunfire, reciprocal kills, respawns, and the final 2–1 result in each round. It compares each tick while delaying the guest's outgoing input. It also checks that both players return to the main menu when the host leaves after the rematch.
 
-LAN connections, a host/join menu, session recovery, and broader determinism coverage remain open.
+LAN connections, a host/join menu, reconnecting to an interrupted match, and broader determinism coverage remain open.
 
 ## Objective markers
 

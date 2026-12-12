@@ -21,9 +21,10 @@ using namespace std::chrono_literals;
 constexpr auto kStartupTimeout = 30s;
 constexpr auto kInputTimeout = 15s;
 constexpr uint32_t kLead = 32;
-constexpr uint32_t kProtocol = 0x4e464a01;
+constexpr uint32_t kProtocol = 0x4e464a02;
 constexpr uint32_t kReady = 0x52454144;
 constexpr uint32_t kInput = 0x494e5054;
+constexpr uint32_t kRematch = 0x52454d41;
 constexpr unsigned kHumanSlots = slot_bit(kDefaultHuman) | slot_bit(kLocalhostGuest);
 using Packet = std::array<uint8_t, (2 + kActMenuStart + 5) * sizeof(uint32_t)>;
 
@@ -114,6 +115,9 @@ struct LocalhostArena::State {
     int slot;
     bool peer_ready = false;
     bool closed = false;
+    bool rematch_requested = false;
+    bool rematch_sent = false;
+    bool peer_rematch = false;
 
     State(bool host, uint16_t port, LocalhostSetup selected, unsigned delay_ms)
         : socket(host, port), setup(selected), delay(delay_ms), slot(host ? kDefaultHuman : kLocalhostGuest) {}
@@ -160,6 +164,8 @@ int LocalhostArena::local_slot() const { return state_->slot; }
 
 void LocalhostArena::start(uint32_t first_tick) {
     State& s = *state_;
+    s.peer_ready = false;
+    s.rematch_requested = s.rematch_sent = s.peer_rematch = false;
     s.first = s.next_local = s.next_peer = s.next_play = s.next_unsent = first_tick;
     s.buffer.reset(first_tick, kHumanSlots);
     s.last_receive = Clock::now();
@@ -169,10 +175,26 @@ void LocalhostArena::start(uint32_t first_tick) {
     s.outgoing.push_back({packet, s.last_receive});
 }
 
-void LocalhostArena::poll() {
+void LocalhostArena::request_rematch() {
     State& s = *state_;
+    if (s.rematch_requested) return;
+    s.rematch_requested = true;
+    Packet packet{};
+    put(packet, 0, kRematch);
+    put(packet, 1, s.first);
+    // Order the vote after any input already queued for this round.
+    s.outgoing.push_back({packet, Clock::now()});
+}
+
+bool LocalhostArena::rematch_pending() const { return state_->rematch_requested; }
+
+bool LocalhostArena::rematch_ready() const { return state_->rematch_sent && state_->peer_rematch; }
+
+void LocalhostArena::poll(bool round_finished) {
+    State& s = *state_;
+    if (rematch_ready()) return;
     const auto now = Clock::now();
-    // Drain buffered input before writing. A peer can exit as soon as its final tick completes.
+    // A peer can exit as soon as its final tick completes. Drain any remaining input.
     while (!s.closed) {
         const int n = s.socket.read(std::span(s.incoming).subspan(s.received));
         if (n < 0) break;
@@ -190,15 +212,21 @@ void LocalhostArena::poll() {
             s.peer_ready = true;
             continue;
         }
+        if (s.peer_ready && !s.peer_rematch && kind == kRematch && tick == s.first) {
+            s.peer_rematch = true;
+            // A new round's Ready can already be on the stream. Leave it for start().
+            if (rematch_ready()) return;
+            continue;
+        }
         const int peer = s.slot == kDefaultHuman ? kLocalhostGuest : kDefaultHuman;
-        if (!s.peer_ready || kind != kInput || tick != s.next_peer ||
+        if (!s.peer_ready || s.peer_rematch || kind != kInput || tick != s.next_peer ||
             s.buffer.submit(tick, peer, decode_input(s.incoming)) != ArenaTickBuffer::Submit::Accepted) {
             throw std::runtime_error("Unexpected localhost Arena tick or incompatible starting frame.");
         }
         ++s.next_peer;
     }
     if (s.closed) {
-        if (!ready(s.next_play)) throw std::runtime_error("The other localhost Arena instance disconnected.");
+        if (round_finished || !ready(s.next_play)) throw std::runtime_error("The other player left the Arena match.");
         return;
     }
     while (!s.outgoing.empty() && now >= s.outgoing.front().send_at) {
@@ -206,23 +234,25 @@ void LocalhostArena::poll() {
         if (n < 0) break;
         if (n == 0) {
             s.closed = true;
-            if (!ready(s.next_play)) throw std::runtime_error("The other localhost Arena instance disconnected.");
+            if (round_finished || !ready(s.next_play)) throw std::runtime_error("The other player left the Arena match.");
             return;
         }
         s.written += size_t(n);
         if (s.written != s.outgoing.front().packet.size()) continue;
         s.written = 0;
-        if (get(s.outgoing.front().packet, 0) == kInput) ++s.next_unsent;
+        const auto kind = get(s.outgoing.front().packet, 0);
+        if (kind == kInput) ++s.next_unsent;
+        if (kind == kRematch) s.rematch_sent = true;
         s.outgoing.pop_front();
     }
-    if (now - s.last_receive >= kInputTimeout && !s.buffer.ready(s.next_play)) {
-        throw std::runtime_error("Timed out waiting for localhost Arena input.");
+    if (!round_finished && now - s.last_receive >= kInputTimeout && !ready(s.next_play)) {
+        throw std::runtime_error("Timed out waiting for the other player.");
     }
 }
 
 bool LocalhostArena::can_submit() const {
     const State& s = *state_;
-    return !s.closed && s.next_local - s.next_play < kLead && s.outgoing.size() < kLead;
+    return !s.closed && !s.rematch_requested && s.next_local - s.next_play < kLead && s.outgoing.size() < kLead;
 }
 
 uint32_t LocalhostArena::next_local_tick() const { return state_->next_local; }

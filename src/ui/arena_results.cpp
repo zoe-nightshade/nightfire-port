@@ -43,19 +43,23 @@ Rect panel(const Canvas& canvas) {
 
 }  // namespace
 
-void ArenaResults::follow(const solo_arena::Round* round, bool exit_only) {
-    if (round_ == round && exit_only_ == exit_only) return;
+void ArenaResults::follow(const solo_arena::Round* round, Mode mode) {
+    if (round_ == round && mode_ == mode) return;
     round_ = round;
-    exit_only_ = exit_only;
+    mode_ = mode;
     dismissed_ = false;
     focus_ = 0;
     nav_.reset();
 }
 
-int ArenaResults::button_count() const { return exit_only_ ? 1 : int(kActions.size()); }
+int ArenaResults::button_count() const {
+    if (mode_ == Mode::WaitingForPeer) return 1;
+    return mode_ == Mode::Connected ? 2 : int(kActions.size());
+}
 
-ArenaResults::Action ArenaResults::selected_action() const {
-    return exit_only_ ? Action::Exit : kActions[focus_];
+ArenaResults::Action ArenaResults::action_at(int index) const {
+    if (mode_ == Mode::WaitingForPeer || (mode_ == Mode::Connected && index == 1)) return Action::MainMenu;
+    return kActions[index];
 }
 
 Rect ArenaResults::button(const Canvas& canvas, int index) const {
@@ -71,7 +75,7 @@ ArenaResults::Action ArenaResults::frame(float dt, const UiInput& input, const C
     nav_.read(input, canvas, dt, tokens, true);
     if (nav_.fire(Nav::Back) || nav_.back) {
         dismissed_ = true;
-        return exit_only_ ? Action::Exit : Action::MatchOptions;
+        return mode_ == Mode::Solo ? Action::MatchOptions : Action::MainMenu;
     }
     if (nav_.fire(Nav::Left)) focus_ = std::max(0, focus_ - 1);
     if (nav_.fire(Nav::Right)) focus_ = std::min(button_count() - 1, focus_ + 1);
@@ -81,14 +85,14 @@ ArenaResults::Action ArenaResults::frame(float dt, const UiInput& input, const C
             focus_ = i;
             if (nav_.pressed) {
                 dismissed_ = true;
-                return selected_action();
+                return action_at(focus_);
             }
             break;
         }
     }
     if (!nav_.fire(Nav::Select)) return Action::None;
     dismissed_ = true;
-    return selected_action();
+    return action_at(focus_);
 }
 
 void ArenaResults::draw(DrawList& list, const Frame& frame) const {
@@ -163,12 +167,16 @@ void ArenaResults::draw(DrawList& list, const Frame& frame) const {
         if (objective) cell(points_x, right, y, std::to_wstring(round.standing_score(slot)), tk.type.label, color,
                             Align::Centre, row_height);
     }
+    if (mode_ == Mode::WaitingForPeer) {
+        list.text({left, 747.0f, right, 798.0f}, text(PcText::ArenaWaitingForRematch), tk.type.body,
+                  tk.color.text_2, Align::Centre);
+    }
     for (int i = 0; i < button_count(); ++i) {
         const Rect row = button(frame.cv, i);
         const bool focused = i == focus_;
         list.fill(row, tk.color.accent.with_alpha(focused ? 0.25f : 0.07f), 4.0f);
         list.stroke(row, focused ? tk.color.accent : tk.color.hairline_2, 1.0f, 4.0f);
-        const std::wstring label = text(exit_only_ ? PcText::FeQuit : kLabels[i]);
+        const std::wstring label = text(action_at(i) == Action::MainMenu ? PcText::ArenaMainMenu : kLabels[i]);
         list.text(row, label, fit_style(frame, label, tk.type.label, row.w() - 14.0f, 17.0f),
                   focused ? tk.color.accent_hi : tk.color.text, Align::Centre);
     }

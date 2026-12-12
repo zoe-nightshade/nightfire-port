@@ -56,7 +56,8 @@ public:
     bool active() const;
     // Um quadro de vídeo: dt em segundos; enabled: o estilo Modern em vigor (só abre telas com ele; uma tela aberta
     // fica até o menu do jogo fechar).
-    void frame(float dt, const ModernUiInput& in, bool enabled, bool arena_results_enabled, bool arena_exit_only);
+    void frame(float dt, const ModernUiInput& in, bool enabled, bool arena_results_enabled,
+               ui::ArenaResults::Mode arena_results_mode);
     // As câmeras cujo 2D some por baixo da tela (bit i = glb_viewer[i]; ~0: todo o 2D). 0 sem tela.
     uint32_t hidden_2d() const;
     // Depois de renderer.render() com a cena: o desfoque, o 2D que fica (overlay, nítido) e a tela.
@@ -76,6 +77,10 @@ public:
                            Settings* arena_settings = nullptr);
     solo_arena::Launch take_arena();
     bool arena_results_active() const { return arena_results_.active(); }
+    bool arena_leave_active() const { return arena_leave_.open; }
+    void open_arena_leave();
+    bool take_arena_leave();
+    void arena_connection_lost() { arena_connection_notice_ = true; }
     ui::ArenaResults::Action take_arena_result_action();
     void resume_arena_setup(solo_arena::Launch launch) { arena_setup_resume_ = launch; }
     std::string describe() const;
@@ -105,6 +110,11 @@ private:
     ui::FrontScreen front_;
     ui::ArenaSetup arena_;
     ui::ArenaResults arena_results_;
+    ui::Dialog arena_leave_;
+    ui::NavState arena_leave_nav_;
+    bool arena_leave_requested_ = false;
+    bool arena_leave_confirmed_ = false;
+    bool arena_connection_notice_ = false;
     ui::ArenaResults::Action arena_result_action_ = ui::ArenaResults::Action::None;
     solo_arena::Launch arena_setup_resume_;
     std::vector<ArenaMenuEntry> arena_entries_;

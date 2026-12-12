@@ -20,7 +20,7 @@ struct LocalhostSetup {
     Rules rules() const;
 };
 
-// One two-player Arena match. Startup has a bounded handshake. During play the
+// A two-player Arena session. Startup has a bounded handshake. During play the
 // socket is polled on the app thread and never blocks the window or simulation.
 class LocalhostArena {
 public:
@@ -32,7 +32,10 @@ public:
     const LocalhostSetup& setup() const;
     int local_slot() const;
     void start(uint32_t first_tick);
-    void poll();
+    void poll(bool round_finished);
+    void request_rematch();
+    bool rematch_pending() const;
+    bool rematch_ready() const;
     bool can_submit() const;
     uint32_t next_local_tick() const;
     void submit(const PlayerTickInput& input);
