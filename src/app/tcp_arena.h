@@ -13,6 +13,9 @@ namespace nf::arena_net { class ArenaSession; struct Desync; }
 namespace nf::solo_arena {
 
 constexpr uint32_t kTcpArenaSkyrail = 0x07000024;
+constexpr uint32_t kTcpArenaBotTestMap = 0x07000026;
+constexpr int kTcpArenaBotTestScore = 4;
+constexpr int kTcpArenaBotTestMinutes = 1;
 constexpr int kTcpArenaGuest = 2;
 inline constexpr std::array<int, kMaxHumans> kTcpArenaSlots{kDefaultHuman, kTcpArenaGuest, 1, 3};
 

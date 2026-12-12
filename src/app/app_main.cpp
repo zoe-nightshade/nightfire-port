@@ -45,6 +45,7 @@
 //   --solo-arena <hash>   abre uma arena solo do disco com um bot nas fases compatíveis
 //   --arena-host <porta|IP:porta> / --arena-join <porta|IP:porta>: Arena TCP
 //   --arena-players <2|3|4>: total de jogadores definido pelo host (padrão 2)
+//   --arena-bots <0|1|2|3|4>: bots na partida, definidos pelo host (padrão 0)
 //   --arena-input-delay-ticks <0-15>: atraso de entrada em ticks definido pelo host (padrão 0)
 //   --arena-character <id>: escolhe um personagem da Arena sem abrir a tela
 //   --level <hash>        começa direto nessa fase (sem o menu principal); sem ele, o menu principal do jogo
@@ -337,6 +338,7 @@ struct Options {
     std::optional<nf::TcpEndpoint> arena_endpoint;
     bool arena_host = false;
     std::optional<int> arena_players;
+    std::optional<int> arena_bots;
     std::optional<uint32_t> arena_character;
     std::optional<uint32_t> arena_input_delay_ticks;
     bool arena_test_duel = false;
@@ -832,6 +834,13 @@ Options parse_args(int argc, wchar_t** argv) {
             }
             o.arena_players = int(count.front() - L'0');
         }
+        else if (a == L"--arena-bots") {
+            const auto count = next();
+            if (count.size() != 1 || count.front() < L'0' || count.front() > L'0' + nf::solo_arena::kMaxBots) {
+                throw std::runtime_error("Use --arena-bots with a count from 0 to 4.");
+            }
+            o.arena_bots = int(count.front() - L'0');
+        }
         else if (a == L"--arena-character") {
             const std::wstring id = next();
             if (id.empty() || id.size() > 2 || id.find_first_not_of(L"0123456789") != id.npos) {
@@ -1028,6 +1037,7 @@ Options parse_args(int argc, wchar_t** argv) {
         if (!o.arena_host && o.arena_input_delay_ticks) {
             throw std::runtime_error("--arena-input-delay-ticks must be set by the Arena host.");
         }
+        if (!o.arena_host && o.arena_bots) throw std::runtime_error("--arena-bots must be set by the Arena host.");
         if (!o.arena_host && (o.arena_players || o.solo_arena != 0 || o.arena_seed || o.arena_test_duel ||
                              o.arena_score_limit != nf::solo_arena::kScoreLimit)) {
             throw std::runtime_error("The Arena host chooses the map, seed, and match rules.");
@@ -1035,7 +1045,7 @@ Options parse_args(int argc, wchar_t** argv) {
         o.command_line = true;
         o.can_save_settings = false;
         nf::g_controls_persist = false;
-    } else if (o.arena_players || o.arena_character || o.arena_input_delay_ticks || o.arena_seed ||
+    } else if (o.arena_players || o.arena_bots || o.arena_character || o.arena_input_delay_ticks || o.arena_seed ||
                o.arena_test_duel || o.arena_test_desync ||
                o.arena_test_render_stall || o.arena_test_look ||
                o.arena_startup_test != ArenaStartupTest::None ||
@@ -2098,16 +2108,18 @@ int nf_app_main(int argc, wchar_t** argv) {
         if (opt.arena_endpoint) {
             if (need_setup) throw std::runtime_error("Select the disc before starting a network Arena match.");
             using namespace nf::solo_arena;
+            const int bot_count = opt.arena_bots.value_or(0);
+            const bool test_bots = opt.arena_test_duel && bot_count != 0;
             nf::arena_net::Setup setup;
-            setup.level = opt.solo_arena == 0 ? kTcpArenaSkyrail : opt.solo_arena;
+            setup.level = opt.solo_arena == 0 ? (test_bots ? kTcpArenaBotTestMap : kTcpArenaSkyrail) : opt.solo_arena;
             setup.test_duel = opt.arena_test_duel;
             setup.input_delay_ticks = opt.arena_input_delay_ticks.value_or(0);
             auto& rules = setup.rules;
             rules.seed = opt.arena_seed.value_or(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()));
-            rules.score_limit = opt.arena_test_duel ? 2 : opt.arena_score_limit;
-            rules.roster[kFirstBot].enabled = false;
+            rules.score_limit = opt.arena_test_duel ? (test_bots ? kTcpArenaBotTestScore : 2) : opt.arena_score_limit;
+            for (int i = 0; i < kMaxBots; ++i) rules.roster[bot_participant(i)].enabled = i < bot_count;
             if (opt.arena_test_duel) {
-                rules.duration_minutes = 5;
+                rules.duration_minutes = test_bots ? kTcpArenaBotTestMinutes : 5;
                 rules.team_id = false;
             }
             const int player_count = opt.arena_players.value_or(2);
@@ -2115,7 +2127,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                 const int slot = kTcpArenaSlots[i];
                 rules.roster[slot].enabled = true;
                 rules.human_controls[slot] = HumanControlOptions{};
-                if (opt.arena_test_duel) rules.roster[slot].health = 30;
+                if (opt.arena_test_duel && !test_bots) rules.roster[slot].health = 30;
             }
             try {
                 install_disc(found.source);
@@ -2169,13 +2181,19 @@ int nf_app_main(int argc, wchar_t** argv) {
                 if (network_arena->rules().occupied(slot)) ++number;
             }
             std::printf("Arena player %d of %d.\n", number,
-                        std::popcount(network_arena->rules().occupied_slots()));
+                        std::popcount(network_arena->rules().human_slots()));
+            std::printf("Arena bots: %d.\n", network_arena->rules().bot_count());
             const uint32_t input_delay = network_arena->setup().input_delay_ticks;
             std::printf("Arena input delay: %u ticks (%.1f ms).\n", input_delay, input_delay * (1000.0 / 60.0));
             for (const int slot : kTcpArenaSlots) {
                 if (!network_arena->rules().occupied(slot)) continue;
                 const auto& player = network_arena->rules().roster[slot];
                 std::printf("Arena roster: slot=%d skin=%08x name=%08x\n", slot, player.skin, player.name_label);
+            }
+            for (int slot = kFirstBot; slot < kAgentCount; ++slot) {
+                if (!network_arena->rules().occupied(slot)) continue;
+                const auto& bot = network_arena->rules().roster[slot];
+                std::printf("Arena bot roster: slot=%d skin=%08x name=%08x\n", slot, bot.skin, bot.name_label);
             }
         }
         if (need_setup && opt.d3d9ff) {
@@ -2184,11 +2202,11 @@ int nf_app_main(int argc, wchar_t** argv) {
         }
         // As capturas e o --bench: só o roteiro de --input, sem som, sem VSync, o cartão em memória.
         const bool test_localhost = network_arena && network_arena->setup().test_duel;
-        const int test_players = test_localhost ? std::popcount(network_arena->rules().occupied_slots()) : 0;
+        const int test_players = test_localhost ? std::popcount(network_arena->rules().human_slots()) : 0;
         const int test_exit_slot = test_players > 2 ? nf::solo_arena::kTcpArenaSlots[test_players - 1] : 0;
         if (test_localhost) {
             std::printf("localhost_peer slot=%d slots=%02x\n", network_arena->session().local_slot(),
-                        network_arena->rules().occupied_slots());
+                        network_arena->rules().human_slots());
         }
         if ((opt.arena_test_desync || opt.arena_test_render_stall || opt.arena_test_look ||
              opt.arena_startup_test != ArenaStartupTest::None) &&
@@ -2894,6 +2912,10 @@ int nf_app_main(int argc, wchar_t** argv) {
                 break;
             }
             if (arena_session && !network_arena_started && loaded && GameFlow_GetState() == GF_WAIT_START) {
+                if (nf::solo_arena::round().participants != network_arena->rules().occupied_slots()) {
+                    recover_arena_connection(std::runtime_error("The Arena map could not load the requested roster."));
+                    continue;
+                }
                 const uint32_t first_tick = GameState.frame + 1;
                 if (localhost_round == 0 && opt.arena_startup_test == ArenaStartupTest::SlowLoad) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(750));
@@ -2911,12 +2933,12 @@ int nf_app_main(int argc, wchar_t** argv) {
                                     [](uint32_t tick) { return g_arena_session->ready(tick); });
                 ++localhost_round;
                 if (test_localhost) {
-                    localhost_duel.emplace(first_tick, test_players);
-                    std::printf("localhost_round %u\n", localhost_round);
                     const auto& rules = nf::solo_arena::rules();
-                    std::printf("localhost_rules round=%u duration=%d team_id=%d health=%d,%d\n", localhost_round,
+                    localhost_duel.emplace(first_tick, test_players, rules.bot_count());
+                    std::printf("localhost_round %u\n", localhost_round);
+                    std::printf("localhost_rules round=%u duration=%d team_id=%d health=%d,%d bots=%d\n", localhost_round,
                                 rules.duration_minutes, rules.team_id, rules.roster[nf::solo_arena::kDefaultHuman].health,
-                                rules.roster[nf::solo_arena::kTcpArenaGuest].health);
+                                rules.roster[nf::solo_arena::kTcpArenaGuest].health, rules.bot_count());
                     for (const int slot : nf::solo_arena::kTcpArenaSlots) {
                         if (!rules.occupied(slot)) continue;
                         const auto& player = rules.roster[slot];

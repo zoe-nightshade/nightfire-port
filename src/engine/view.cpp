@@ -533,6 +533,7 @@ void Camera_Update(uint16_t index) {
     if (v->updater != nullptr && v->follow != nullptr) v->updater(v->follow, v->follow->data);
     if (v->cel != nullptr && v->pos.y < v->cel->water_y) Camera_Shear(v);
     if (0.0f < v->shake) {
+        const ViewRandomScope random;
         Rand_FRand_MVar2_Vec(reinterpret_cast<_VECTOR*>(&v->camera.m[3][0]), v->shake * REC_FRAME_RATE,
                              v->shake * REC_FRAME_RATE);
         const float decay = Rand_FRand(v->shake * 0.25f);

@@ -132,6 +132,7 @@ struct Rules {
     bool operator==(const Rules&) const = default;
 
     unsigned occupied_slots() const;
+    unsigned human_slots() const { return occupied_slots() & kHumanMask; }
     bool occupied(int slot) const { return valid_slot(slot) && roster[slot].enabled; }
     int bot_count() const;
     bool has_opponents(unsigned slots) const;

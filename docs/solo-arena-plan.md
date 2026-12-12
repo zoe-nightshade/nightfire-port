@@ -127,9 +127,11 @@ Each host and guest sees **Choose Character** before connecting. Pick from the m
 
 Add `--arena-players 3` or `--arena-players 4` to the host command. Run the same guest command once per additional player. The count includes the host and defaults to two. Each guest connects only to the host, which assigns a player slot and relays messages between guests.
 
+Add `--arena-bots 4` to the host command to include four bots. The host can set zero through four bots, with zero as the default. They use the disc character roster and the existing Arena AI with default settings. Ravine supports human matches only because it has no bot navigation graph.
+
 Every player can choose **Play again** on the results screen to replay with the same setup and seed. The rematch starts once everyone has agreed. During a match, Escape or the controller's Start button opens the leave confirmation while the match continues. If one player leaves or disconnects, the session ends and the remaining players return to the main menu.
 
-The app starts collecting mapped local input once all participants have loaded and verified the same initial state. Input submission and simulation run on a 60 Hz schedule independent of the render cap. The app polls the network and collects input between capped frames. When processing falls behind, each pass can submit up to four inputs and execute up to four ready ticks in order. Each step waits for every participant's input and for the local player's input to be sent. The 32-tick submission limit bounds the input queue. Rendering and simulation still share an application thread, so a blocking frame can briefly postpone both.
+The app starts collecting mapped local input once all participants have loaded and verified the same initial state. Input submission and simulation run on a 60 Hz schedule independent of the render cap. The app polls the network and collects input between capped frames. When processing falls behind, each pass can submit up to four inputs and execute up to four ready ticks in order. Each step waits for every human player's input and for the local player's input to be sent. Each app simulates the bots from the shared setup and current match state. The 32-tick submission limit bounds the input queue. Rendering and simulation still share an application thread, so a blocking frame can briefly postpone both.
 
 The host can add `--arena-input-delay-ticks N` to the usual launch command. The setting is shared by every player and accepts 0 through 15 ticks, with a default of 0. At 60 Hz, 2 ticks give input about 33 ms to arrive and 3 give it 50 ms. During the first N ticks of each round, every peer applies neutral input while sampling and sending input for later ticks. A late input still blocks its tick. Rematches reuse the same delay.
 
@@ -144,6 +146,8 @@ The session in `src/net/arena_session.cpp` accepts complete messages from reliab
 Run `python3 tools/check_localhost_arena.py "$nightfire" "$disc" --logs build/localhost-duel --delay-ms 110` for a scripted Skyrail duel and rematch over actual sockets. Both app processes use the local input collector. The test checks movement, gunfire, reciprocal kills, respawns, and the final 2–1 result in each round. It compares each tick while delaying the guest's outgoing input. It also checks that both players return to the main menu when the host leaves after the rematch.
 
 Add `--players 3` or `--players 4` to run a full match and rematch with more instances. The checker compares all traces and scores, verifies distinct assigned slots, and checks that everyone returns to the menu when a guest leaves. Supply `--characters 0 1 2 3` with `--players 4` to exercise four different character selections and verify each model loads in both rounds.
+
+Add `--bots 2` or `--players 4 --bots 4` to check a match and rematch with bots. The checker compares bot characters, movement, shooting, deaths, respawns, and scores on every peer.
 
 For a mixed-rate pacing check, use `--players 4 --fps 30 45 60 120 --render-stall --delay-ms 250`. The checker caps each process separately, blocks the first guest for 120 ms during the first round, checks that it catches up, and compares both rounds tick by tick. Each process logs effective simulation and render rates and the largest tick batch.
 

@@ -1,4 +1,4 @@
-"""Run a Skyrail Arena match and rematch in two to four desktop app processes."""
+"""Run a network Arena match and rematch in two to four desktop app processes."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import time
 def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Address | None,
              desync: bool, startup: str | None, players: int, characters: list[int],
              fps: list[int] | None, render_stall: bool, input_delay_ticks: int | None,
-             look_preview: str | None) -> None:
+             look_preview: str | None, bots: int) -> None:
     bind_address = str(address) if address else "127.0.0.1"
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind((bind_address, 0))
@@ -27,6 +27,8 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
     base = [str(exe), "--disc", str(disc), "--config", str(config), "--novsync", "--height", "480"]
     peers = [("host", ["--arena-host", endpoint, "--arena-test-duel", "--arena-seed", "0x52cb9df2", "--width", "640",
                        "--arena-players", str(players)])]
+    if bots:
+        peers[0][1].extend(["--arena-bots", str(bots)])
     for number in range(1, players):
         name = "guest" if number == 1 else f"guest{number}"
         peers.append((name, ["--arena-join", endpoint, "--arena-delay-ms", str(delay_ms if number == players - 1 else 0),
@@ -53,10 +55,18 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
     expected_exit = 1 if startup in ("build", "assets") else 0
     processes: list[tuple[str, subprocess.Popen]] = []
     try:
-        for peer, args in peers:
+        for index, (peer, args) in enumerate(peers):
             with (logs / f"{peer}.log").open("w") as output:
                 processes.append((peer, subprocess.Popen(base + args, stdout=output, stderr=subprocess.STDOUT)))
-        deadline = time.monotonic() + (100 if players == 2 else 180)
+            if bots and 0 < index < players - 1:
+                # Keep the association of characters with spawn slots repeatable.
+                connected = f"Arena lobby: {index + 1} of {players} players connected."
+                deadline = time.monotonic() + 30
+                while connected not in (logs / "host.log").read_text(errors="replace"):
+                    if time.monotonic() >= deadline or any(proc.poll() is not None for _, proc in processes):
+                        raise RuntimeError(f"The host did not assign a slot to {peer}")
+                    time.sleep(0.05)
+        deadline = time.monotonic() + (180 if bots or players > 2 else 100)
         while any(proc.poll() is None for _, proc in processes):
             for peer, proc in processes:
                 if proc.poll() not in (None, expected_exit):
@@ -169,7 +179,7 @@ def verify_diagnostics(run: str, local: int, peers: set[int], results: list[str]
 
 def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, players: int,
                 characters: list[int], fps: list[int] | None, render_stall: bool,
-                input_delay_ticks: int | None, diagnostics: bool, look_preview: str | None) -> None:
+                input_delay_ticks: int | None, diagnostics: bool, look_preview: str | None, bots: int) -> None:
     names = ["host", "guest"] + [f"guest{i}" for i in range(2, players)]
     runs = [(logs / f"{name}.log").read_text(errors="replace") for name in names]
     if startup in ("build", "assets"):
@@ -200,6 +210,20 @@ def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, pl
             raise RuntimeError("Peers did not agree on the character roster")
         if len({(skin, label) for _, skin, label in rosters[0]}) != len(set(characters)):
             raise RuntimeError("Arena did not preserve the selected character variety")
+    if bots:
+        bot_rosters = [re.findall(r"^Arena bot roster: slot=(\d+) skin=(\w+) name=(\w+)", run, re.MULTILINE)
+                       for run in runs]
+        if [int(slot) for slot, _, _ in bot_rosters[0]] != list(range(4, 4 + bots)) or any(
+                roster != bot_rosters[0] for roster in bot_rosters[1:]):
+            raise RuntimeError("Peers did not agree on the configured bot roster")
+        activity = [re.findall(r"^localhost_bots tick=\d+ spawned=(\d+) moved=(\d+) fired=(\d+) respawned=(\d+) kills=(\d+)",
+                               run, re.MULTILINE) for run in runs]
+        if len(activity[0]) != 2 or any(records != activity[0] for records in activity[1:]):
+            raise RuntimeError("Peers did not agree on bot activity for both rounds")
+        for spawned, moved, fired, respawned, kills in activity[0]:
+            if int(spawned) != bots or min(int(moved), int(fired), int(kills)) < 1:
+                raise RuntimeError("The shared match did not exercise bot movement, shooting, and scoring")
+            print(f"Bots spawned {spawned}, moved {moved}, fired {fired}, respawned {respawned}, kills {kills}.")
     seen_slots = []
     for index, run in enumerate(runs):
         roster = re.search(r"localhost_peer slot=(\d+) slots=([0-9a-f]+)", run)
@@ -216,7 +240,9 @@ def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, pl
                 raise RuntimeError(f"Round {number} did not verify through tick {last_checkpoint}")
             if f"localhost_ready round={number} tick={first_tick - 1} " not in run:
                 raise RuntimeError(f"Round {number} skipped initial state verification")
-            if f"localhost_rules round={number} duration=5 team_id=0 health=30,30" not in run:
+            health = "100,100" if bots else "30,30"
+            duration = 1 if bots else 5
+            if f"localhost_rules round={number} duration={duration} team_id=0 health={health}" not in run:
                 raise RuntimeError(f"Round {number} did not use the host's shared test rules")
         if re.findall(r"localhost_round (\d+)", run) != ["1", "2"]:
             raise RuntimeError("The rematch did not start exactly one new round")
@@ -277,6 +303,7 @@ def main() -> None:
     parser.add_argument("--compare-only", action="store_true", help="Compare existing host.log and guest.log")
     parser.add_argument("--desync", action="store_true", help="Verify detection of a deliberate guest-side state change")
     parser.add_argument("--players", type=int, choices=(2, 3, 4), default=2)
+    parser.add_argument("--bots", type=int, choices=range(5), default=0)
     parser.add_argument("--characters", type=int, nargs="+", help="Character IDs in host and guest join order")
     parser.add_argument("--startup", choices=("slow", "build", "assets", "state"), help="Exercise a guest startup condition")
     parser.add_argument("--fps", type=int, nargs="+", help="Render caps in host and guest process order")
@@ -307,9 +334,9 @@ def main() -> None:
         if not args.compare_only:
             run_duel(args.app_executable.resolve(), args.disc.resolve(), logs, args.delay_ms, args.address,
                      args.desync, args.startup, args.players, characters, args.fps, args.render_stall, args.input_delay_ticks,
-                     args.look_preview)
+                     args.look_preview, args.bots)
         verify_logs(logs, args.delay_ms, args.desync, args.startup, args.players, characters, args.fps, args.render_stall,
-                    args.input_delay_ticks, args.diagnostics or not args.compare_only, args.look_preview)
+                    args.input_delay_ticks, args.diagnostics or not args.compare_only, args.look_preview, args.bots)
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"{error}\nLogs are in {args.logs.resolve()}\n")
 

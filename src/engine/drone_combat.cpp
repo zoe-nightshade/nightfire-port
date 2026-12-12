@@ -353,7 +353,7 @@ uint32_t DroneFunc_ChooseSFX(uint32_t first, uint32_t last) { return first + Ran
 // Grito de ataque pela classe (e pela fase), às vezes; marca a posição vista do oponente.
 uint32_t NDrone2_AttackTalk(DCVars_tag* dcv) {
     Drone_tag* d = dcv->drone;
-    if (bots_on()) return 0;
+    if (bots_on() || ResetMap_IsSoloArena()) return 0;
     if (Drone_IsTalking(d) != 0) return 0;
     if (d->health <= 0.0f) return 0;
     uint32_t chance = 0;
@@ -409,6 +409,8 @@ uint32_t NDrone2_AttackTalk(DCVars_tag* dcv) {
 // Uma vez em três, a fala de "achei o jogador" da fase (por classe e pelo id da máquina).
 // Peculiaridade mantida: a fala especial da classe 0x10 nunca toca (a classe sai antes).
 uint32_t NDrone2_SeenPlayerTalk(DCVars_tag* dcv) {
+    // These voice lines are for campaign levels. Local sound playback must not gate Arena AI rolls.
+    if (ResetMap_IsSoloArena()) return 0;
     Drone_tag* d = dcv->drone;
     if (Drone_IsTalking(d) != 0) return 0;
     if (d->health <= 0.0f) return 0;

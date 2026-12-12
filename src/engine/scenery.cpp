@@ -82,6 +82,7 @@ void Env_Breath(_VECTOR* mouth, _VECTOR* dir, cel_tag* cel, uint32_t created) {
     if (step == 0 || t % step != 0) return;
     const uint32_t phase = t % (FRAME_RATE_INT << 1);
     if ((FRAME_RATE + FRAME_RATE) * 0.33333334f < float(phase)) return;
+    const ViewRandomScope random;
     _VECTOR pos{mouth->x + dir->x * 0.1f, mouth->y + dir->y * 0.1f, mouth->z + dir->z * 0.1f, mouth->w};
     if (GlobalEnv != nullptr && GlobalEnv->kind == 0 && (cel->type & 0x10000000u) == 0) {
         Gas_Init(cel, &pos, nullptr, dir, 0.05f, 0.1f, 0x200021d, 0, 0xffffff80u, 0xffffff01u, 0x28);

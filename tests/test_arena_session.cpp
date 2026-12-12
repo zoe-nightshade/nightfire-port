@@ -516,6 +516,8 @@ TEST(arena_protocol_round_trips_the_rules_used_by_each_scenario) {
         rules.roster[slot] = {slot != 1, slot % 2 ? Team::Phoenix : Team::MI6,
                               kBondSkin + uint32_t(slot), 0x215u + uint32_t(slot), 75 + slot};
     }
+    CHECK(rules.human_slots() == (slot_bit(0) | slot_bit(2) | slot_bit(3)));
+    CHECK(rules.bot_count() == kMaxBots);
     rules.human_controls[0] = HumanControlOptions{true, false, false, false, false, true, true};
     rules.human_controls[2] = HumanControlOptions{true, true, false, true, false, false, true};
     rules.human_controls[3] = HumanControlOptions{};

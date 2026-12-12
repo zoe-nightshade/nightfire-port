@@ -26,15 +26,18 @@ using Deadline = std::chrono::steady_clock::time_point;
 
 void validate_setup(const Setup& setup) {
     const auto& rules = setup.rules;
-    const unsigned slots = rules.occupied_slots();
+    const unsigned slots = rules.human_slots();
+    const int bots = rules.bot_count();
     if (!ResetMap_IsMultiplayerArena(setup.level) ||
-        (setup.test_duel && (setup.level != kTcpArenaSkyrail || rules.score_limit != 2))) {
+        (setup.test_duel && (setup.level != (bots ? kTcpArenaBotTestMap : kTcpArenaSkyrail) ||
+                            rules.score_limit != (bots ? kTcpArenaBotTestScore : 2) ||
+                            rules.duration_minutes != (bots ? kTcpArenaBotTestMinutes : 5)))) {
         throw std::runtime_error("Invalid network Arena map or test configuration.");
     }
-    if (rules.scenario != kArenaScenario || (slots & ~kHumanMask) != 0 ||
-        !(slots & slot_bit(kDefaultHuman)) || std::popcount(slots) < 2) {
+    if (rules.scenario != kArenaScenario || !(slots & slot_bit(kDefaultHuman)) || std::popcount(slots) < 2) {
         throw std::runtime_error("This network build supports Arena with two to four human players.");
     }
+    if (setup.level == kRavine && bots) throw std::runtime_error("Ravine does not support Arena bots.");
     for (int slot = 0; slot < kMaxHumans; ++slot) {
         if (rules.occupied(slot) && !rules.human_controls[slot]) {
             throw std::runtime_error("Missing shared Arena player controls.");
@@ -149,8 +152,13 @@ public:
     Setup host(TcpEndpoint endpoint, Setup selected, const Compatibility& identity, uint32_t choice) {
         validate_setup(selected);
         local_ = kDefaultHuman;
-        slots_ = selected.rules.occupied_slots();
+        slots_ = selected.rules.human_slots();
         set_character(selected.rules.roster[local_], get_character(choice));
+        constexpr std::array<uint32_t, kMaxBots> bot_characters{1, 3, 2, 4};
+        for (int slot = kFirstBot; slot < kAgentCount; ++slot) {
+            if (!selected.rules.occupied(slot)) continue;
+            set_character(selected.rules.roster[slot], get_character(bot_characters[bot_index(slot)]));
+        }
         TcpListener listener(endpoint);
         const auto lobby_deadline = std::chrono::steady_clock::now() + kLobbyTimeout;
         std::array<std::unique_ptr<TcpSocket>, kMaxHumans> guests;
@@ -167,6 +175,7 @@ public:
             transfer(*socket, selection, false, deadline);
             set_character(selected.rules.roster[slot], get_character(decode_character(selection)));
             std::printf("Arena lobby: %d of %d players connected.\n", ++connected, std::popcount(slots_));
+            std::fflush(stdout);
         }
         auto setup = encode_setup(selected);
         const auto deadline = std::chrono::steady_clock::now() + kStartupTimeout;
@@ -203,11 +212,11 @@ public:
         try {
             setup = decode_setup(packet);
             validate_setup(setup);
-            slots_ = setup.rules.occupied_slots();
+            slots_ = setup.rules.human_slots();
             if (!setup.rules.occupied(local_)) {
                 throw std::runtime_error("The host assigned an unavailable Arena slot.");
             }
-            for (int slot : kTcpArenaSlots) {
+            for (int slot = 0; slot < kAgentCount; ++slot) {
                 if (!setup.rules.occupied(slot)) continue;
                 const auto& player = setup.rules.roster[slot];
                 const auto matches = [&](const ArenaMenuChoice& entry) {
@@ -298,7 +307,7 @@ struct TcpArena::State {
     State(bool host, TcpEndpoint endpoint, const Setup& selected, const Compatibility& identity, uint32_t character,
           unsigned delay_ms)
         : setup(host ? transport.host(endpoint, selected, identity, character) : transport.join(endpoint, identity, character)),
-          session(transport, transport.local_slot(), setup.rules.occupied_slots(), setup.input_delay_ticks,
+          session(transport, transport.local_slot(), setup.rules.human_slots(), setup.input_delay_ticks,
                   std::chrono::milliseconds(delay_ms)) {}
 };
 

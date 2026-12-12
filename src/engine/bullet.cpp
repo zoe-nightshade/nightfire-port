@@ -35,6 +35,7 @@
 #include "engine/player.h"
 #include "engine/player_weapon.h"
 #include "engine/resetmap.h"
+#include "engine/solo_arena.h"
 #include "engine/vecmath.h"
 #include "engine/view.h"
 #include "engine/weapons.h"
@@ -485,14 +486,19 @@ void Bullet_DoTrails(obj_tag* obj, BU_tag* b, _VECTOR* old_pos, float) {
             *trail_point = obj->pos;
         }
     }
-    if ((b->weapon->flags2 & 0x40000) != 0 && mp_word(0x180) == 0 && b->from != glb_players[0]) {
+    const int listener = ResetMap_IsSoloArena() ? nf::solo_arena::local_human() : 0;
+    if ((b->weapon->flags2 & 0x40000) != 0 && mp_word(0x180) == 0 && b->from != glb_players[listener]) {
         // Zunido: a bala passou a menos de 3 m da câmera neste tick (1 chance em 5).
-        if (glb_viewer[0] == nullptr) {
+        if (glb_viewer[listener] == nullptr) {
             ++g_bullet_guards.no_viewer;
         } else {
             _VECTOR closest;
-            vecutil_calculate_closest_point_on_line(&closest, &obj->pos, &obj->old_pos, &glb_viewer[0]->pos);
-            if (Vec_SqDist3D(&closest, &glb_viewer[0]->pos) < 9.0f && Rand_Rand(5) == 0) play3d(0x1dc, &closest);
+            vecutil_calculate_closest_point_on_line(&closest, &obj->pos, &obj->old_pos, &glb_viewer[listener]->pos);
+            if (Vec_SqDist3D(&closest, &glb_viewer[listener]->pos) < 9.0f) {
+                // A listener-dependent sound must leave the shared Arena RNG untouched.
+                ViewRandomScope local_random;
+                if (Rand_Rand(5) == 0) play3d(0x1dc, &closest);
+            }
         }
     }
     if ((b->weapon->hit_flags & 0x200) != 0) {

@@ -484,20 +484,43 @@ void arena_probe_capture_flag(int local, bool with_bot) {
 void arena_probe_skirmish(int local) {
     using namespace nf::solo_arena;
     auto rules = arena_probe_rules();
-    for (auto& participant : rules.roster) {
+    constexpr std::array<uint32_t, kAgentCount> ids{0, 2, 1, 3, 1, 3, 2, 4};
+    const auto& choices = nf::arena_characters();
+    for (int slot = 0; slot < kAgentCount; ++slot) {
+        const auto choice = std::ranges::find(choices, ids[slot], &nf::ArenaMenuChoice::value);
+        arena_probe_check(choice != choices.end(), "personagem na lista do disco");
+        auto& participant = rules.roster[slot];
         participant.enabled = true;
         participant.health = 100;
+        participant.skin = choice->skin;
+        participant.name_label = choice->name_label;
     }
     rules.score_limit = 4;
+    rules.duration_minutes = 1;
     load_arena_probe(0x07000026, local, rules);
     arena_probe_tick(8);
+    for (int slot = kFirstBot; slot < kAgentCount; ++slot) {
+        const auto* bot = live_agent(slot);
+        arena_probe_check(bot != nullptr && static_cast<const Drone_tag*>(bot->data)->skin == rules.roster[slot].skin,
+                          "bot usa o personagem combinado");
+    }
     arena_probe_input.moving = 2;
     arena_probe_tick(40);
     arena_probe_input.moving = kNoAgent;
-    for (int tick = 0; tick < 3600 && !round().finished(); ++tick) arena_probe_tick();
+    std::array<bool, kMaxBots> died{};
+    bool bot_respawned = false;
+    for (int tick = 0; tick < 3600 && !round().finished(); ++tick) {
+        arena_probe_tick();
+        for (int slot = kFirstBot; slot < kAgentCount; ++slot) {
+            const bool alive = live_agent(slot) != nullptr;
+            died[bot_index(slot)] |= !alive && round().deaths[slot] > 0;
+            bot_respawned |= alive && died[bot_index(slot)];
+        }
+    }
     int bot_kills = 0;
     for (int slot = kFirstBot; slot < kAgentCount; ++slot) bot_kills += round().score[slot];
     arena_probe_check(bot_kills >= rules.score_limit && round().finished(), "bots lutam até o fim da Arena");
+    arena_probe_check(bot_respawned, "um bot renasce durante o combate");
     arena_probe_tick(30);
     std::printf("Arena: quatro bots lutaram até o placar final, %d baixas.\n", bot_kills);
 }
