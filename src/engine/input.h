@@ -95,6 +95,8 @@ struct PlayerTickInput {
     bool operator==(const PlayerTickInput&) const = default;
 };
 using TickInputs = std::array<PlayerTickInput, 4>;
+// Consome somente os dispositivos locais. O estado e as bordas do jogo ficam para Input_Update.
+PlayerTickInput Input_CollectLocalTick(int player, bool aiming, float zoom, bool wheel_zoom);
 // Uma fonte fornece todos os slots de um tick. Os slots omitidos no quadro começam neutros.
 using InputTickSource = void (*)(uint32_t tick, TickInputs& input);
 using InputTickReady = bool (*)(uint32_t tick);

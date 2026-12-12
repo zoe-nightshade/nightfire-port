@@ -287,6 +287,33 @@ TEST(input_supplied_ticks_isolate_slots_and_use_the_normal_button_edges) {
     CHECK(Input_Action(0, kActFire, kActionDown) == 0 && Input_Action(2, kActForward, kActionDown) == 0);
 }
 
+TEST(input_collects_local_devices_while_simulation_waits_for_a_tick) {
+    InputWorld world;
+    struct ClearSource {
+        ~ClearSource() { Input_SetTickSource(nullptr); }
+    } clear;
+    Input_SetTickSource([](uint32_t, TickInputs&) {}, [](uint32_t) { return false; });
+    const uint32_t frame = GameState.frame;
+    const uint32_t ticks = GameState.ticks;
+    world.keys({'W', 'R', nf::key::LButton, nf::key::Escape});
+    g_psi_keyboard_mouse.look_dx = 8.0f;
+    g_psi_keyboard_mouse.wheel = 1.0f;
+    Input_QueueWeapon(0, 6);
+    CHECK(!Input_IsTickReady(frame + 1));
+    const auto first = Input_CollectLocalTick(0, true, 2.0f, true);
+    CHECK(first.actions[kActForward] == 1.0f && first.actions[kActFire] == 1.0f);
+    CHECK(first.yaw != 0.0f && first.zoom_steps == 1.0f);
+    CHECK(first.pressed == (1u << nf::kPortReload) && first.weapon == 6);
+    CHECK(GameState.frame == frame && GameState.ticks == ticks);
+    CHECK(Input_Action(0, kActFire, kActionDown) == 0);
+    CHECK(PlayerSetting[0].hold[kActFire] == 0);
+
+    world.keys({});
+    const auto second = Input_CollectLocalTick(0, false, 1.0f, false);
+    CHECK(second == PlayerTickInput{});
+    CHECK(GameState.frame == frame && GameState.ticks == ticks);
+}
+
 TEST(input_observer_captures_live_gameplay_inputs_for_replay) {
     InputWorld world;
     static TickInputs captured;

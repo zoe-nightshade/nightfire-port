@@ -5,8 +5,10 @@
 
 #include "engine/input.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 #include "engine/game.h"
 #include "engine/object.h"
@@ -105,13 +107,13 @@ PlayerTickInput* observed_input(int player) {
     return tick_observer != nullptr && unsigned(player) < observed_inputs.size() ? &observed_inputs[player] : nullptr;
 }
 
-void sample_devices() {
-    for (PlayerInput_tag& p : PlayerSetting) std::memset(p.actions, 0, sizeof(p.actions));
+void sample_devices(PlayerInput_tag (&settings)[4]) {
+    for (PlayerInput_tag& p : settings) std::memset(p.actions, 0, sizeof(p.actions));
     psiInput_PollDevices();
     uint16_t players;
     std::memcpy(&players, MPSettings + 0x1ac, 2);
     if (GameState.level_file == 0x7000048) players = 4;
-    psiInput_MapInputs(PlayerSetting, players);
+    psiInput_MapInputs(settings, players);
 }
 
 void shape_actions(PlayerInput_tag& p) {
@@ -131,6 +133,28 @@ void shape_actions(PlayerInput_tag& p) {
 }
 
 }  // namespace
+
+PlayerTickInput Input_CollectLocalTick(int player, bool aiming, float zoom, bool wheel_zoom) {
+    PlayerTickInput result;
+    if (unsigned(player) >= tick_inputs.size()) return result;
+    PlayerInput_tag devices[4]{};
+    // O perfil físico pertence à máquina. No port ele é guardado em PlayerSetting[0].
+    devices[player].style = PlayerSetting[0].style;
+    devices[player].invert_look = PlayerSetting[0].invert_look;
+    psiInput_SetWheelZoom(player, wheel_zoom);
+    sample_devices(devices);
+    shape_actions(devices[player]);
+    for (size_t i = 0; i < result.actions.size(); ++i) {
+        result.actions[i] = std::clamp(finite_or_zero(devices[player].actions[i]), -1.0f, 1.0f);
+    }
+    psiInput_TakeMouseLook(player, &result.yaw, &result.pitch, aiming, zoom);
+    result.zoom_steps = psiInput_TakeWheelZoom(player);
+    for (int cmd = 0; cmd < nf::kPortWeaponWheel; ++cmd) {
+        if (psiInput_PortPressed(player, cmd)) result.pressed |= 1u << cmd;
+    }
+    result.weapon = std::exchange(queued_weapons[player], -1);
+    return result;
+}
 
 void Input_SetTickSource(InputTickSource source, InputTickReady ready) {
     tick_source = source;
@@ -196,7 +220,7 @@ float Input_TakeWheelZoom(int player) {
 }
 
 void Input_QueueWeapon(int player, int16_t weapon) {
-    if (tick_source == nullptr && unsigned(player) < queued_weapons.size()) queued_weapons[player] = weapon;
+    if (unsigned(player) < queued_weapons.size()) queued_weapons[player] = weapon;
 }
 
 int Input_RequestedWeapon(int player) {
@@ -211,7 +235,7 @@ void Input_Update() {
     if (tick_source != nullptr) {
         tick_source(GameState.frame, tick_inputs);
     } else {
-        sample_devices();
+        sample_devices(PlayerSetting);
         for (size_t i = 0; i < queued_weapons.size(); ++i) tick_inputs[i].weapon = queued_weapons[i];
         queued_weapons.fill(-1);
     }
