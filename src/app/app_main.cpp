@@ -196,6 +196,7 @@
 #include "data/files_bin.h"
 #include "app/localhost_arena.h"
 #include "app/localhost_duel.h"
+#include "net/arena_session.h"
 #include "platform/arena.h"
 #include "data/texture_pack.h"
 #include "engine/break.h"
@@ -305,7 +306,7 @@ ModernUiApp* g_modern_app = nullptr;
 // A roda de armas (só do port; engine/weapon_wheel.h): a lógica a cada quadro de vídeo, o desenho Modern por cima do jogo e
 // a câmera lenta do agendador dos ticks.
 WeaponWheel g_wheel;
-nf::solo_arena::LocalhostArena* g_localhost_arena = nullptr;
+nf::arena_net::ArenaSession* g_arena_session = nullptr;
 
 struct Options {
     std::wstring disc;      // --disc / --data (vazio: a procura de platform/disc_source.h)
@@ -2027,7 +2028,7 @@ int nf_app_main(int argc, wchar_t** argv) {
         if (opt.arena_port != 0) {
             if (need_setup) throw std::runtime_error("Select the disc before starting a localhost Arena match.");
             using namespace nf::solo_arena;
-            const LocalhostSetup setup{
+            const nf::arena_net::Setup setup{
                 opt.solo_arena == 0 ? kLocalhostSkyrail : opt.solo_arena,
                 opt.arena_seed.value_or(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count())),
                 opt.arena_test_duel ? 2 : opt.arena_score_limit, opt.arena_test_duel};
@@ -2038,7 +2039,7 @@ int nf_app_main(int argc, wchar_t** argv) {
             char hash[9];
             std::snprintf(hash, sizeof(hash), "%08x", opt.solo_arena);
             opt.level = hash;
-            set_local_human(localhost->local_slot());
+            set_local_human(localhost->session().local_slot());
         }
         if (need_setup && opt.d3d9ff) {
             os::show_error(L"Nightfire PC", pc_text(PcText::SuErrTitle) + L"\n" + nf::ui::setup_problem_text(found.check));
@@ -2542,7 +2543,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                 nf::game_options_rebase();  // --no-subtitles não vai para o .ini
                 GameFlow_PopState();
                 request_level(level_index, 1, opt.solo_arena != 0,
-                              localhost ? localhost->setup().rules() : nf::solo_arena::Rules{});
+                              localhost ? localhost->rules() : nf::solo_arena::Rules{});
             }
             // O ResetMap_Load troca GF_LOAD_MAP por GF_LOCKS_INIT no fim da carga.
             // Um filme de abertura ou de fim (ResetMap_Load empilha GF_MOVIE no meio da carga) ainda não é a fase.
@@ -2642,7 +2643,7 @@ int nf_app_main(int argc, wchar_t** argv) {
         std::chrono::steady_clock::time_point localhost_result_at{};
         const auto stop_localhost_round = [&] {
             Input_SetTickSource(nullptr);
-            g_localhost_arena = nullptr;
+            g_arena_session = nullptr;
             localhost_started = false;
             localhost_duel.reset();
             localhost_waits = 0;
@@ -2677,18 +2678,19 @@ int nf_app_main(int argc, wchar_t** argv) {
                 psi_update_clock();
             }
             ++video_frames;
+            auto* arena_session = localhost ? &localhost->session() : nullptr;
             if (test_localhost && !localhost && loaded && GameState.level_file == 0x07000048 &&
                 modern.front().active() && GameState.ticks - loaded_frame >= 30) {
                 std::printf("localhost_main_menu rounds=%u\n", localhost_round);
                 break;
             }
-            if (localhost && !localhost_started && loaded && GameFlow_GetState() == GF_WAIT_START) {
+            if (arena_session && !localhost_started && loaded && GameFlow_GetState() == GF_WAIT_START) {
                 const uint32_t first_tick = GameState.frame + 1;
-                localhost->start(first_tick);
+                arena_session->start(first_tick, now);
                 localhost_started = true;
-                g_localhost_arena = localhost.get();
-                Input_SetTickSource([](uint32_t tick, TickInputs& inputs) { g_localhost_arena->take(tick, inputs); },
-                                    [](uint32_t tick) { return g_localhost_arena->ready(tick); });
+                g_arena_session = arena_session;
+                Input_SetTickSource([](uint32_t tick, TickInputs& inputs) { g_arena_session->take(tick, inputs); },
+                                    [](uint32_t tick) { return g_arena_session->ready(tick); });
                 ++localhost_round;
                 if (test_localhost) {
                     localhost_duel.emplace(first_tick);
@@ -2698,14 +2700,14 @@ int nf_app_main(int argc, wchar_t** argv) {
             const bool localhost_playing = localhost_started && !nf::solo_arena::finished();
             if (localhost_started) {
                 try {
-                    localhost->poll(!localhost_playing);
+                    arena_session->poll(now, !localhost_playing);
                 } catch (const std::runtime_error& error) {
                     std::fprintf(stderr, "%s\n", error.what());
                     leave_localhost(true);
                     continue;
                 }
-                if (localhost->rematch_ready()) {
-                    const auto rules = localhost->setup().rules();
+                if (arena_session->rematch_ready()) {
+                    const auto rules = localhost->rules();
                     stop_localhost_round();
                     request_level(level_index, 1, true, rules);
                     start_pending_level();
@@ -2736,7 +2738,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                 vblanks_since_draw += uint32_t(plan.consumed);
                 if (plan.run) {
                     const uint32_t before_tick = GameState.frame;
-                    if (localhost_duel && localhost_playing && localhost->ready(before_tick + 1)) {
+                    if (localhost_duel && localhost_playing && arena_session->ready(before_tick + 1)) {
                         localhost_duel->before_tick(before_tick + 1);
                     }
                     GS_SetRefreshRate(60 / uint32_t(plan.skip), 60);
@@ -3027,8 +3029,8 @@ int nf_app_main(int argc, wchar_t** argv) {
                 // As telas Modern seguem os menus do jogo (a pausa, o fim de missão, o resultado) e só abrem com o
                 // estilo Modern em vigor.
                 using ArenaResultMode = nf::ui::ArenaResults::Mode;
-                const auto result_mode = !localhost ? ArenaResultMode::Solo :
-                    localhost->rematch_pending() ? ArenaResultMode::WaitingForPeer : ArenaResultMode::Connected;
+                const auto result_mode = !arena_session ? ArenaResultMode::Solo :
+                    arena_session->rematch_pending() ? ArenaResultMode::WaitingForPeer : ArenaResultMode::Connected;
                 modern.frame(ui_dt, mi, video.live().menu_style == nf::MenuStyle::Modern,
                              d3d9 == nullptr && (!localhost || localhost_started), result_mode);
                 using ArenaResultAction = nf::ui::ArenaResults::Action;
@@ -3038,8 +3040,8 @@ int nf_app_main(int argc, wchar_t** argv) {
                     continue;
                 }
                 if (result_action == ArenaResultAction::Replay) {
-                    if (localhost) {
-                        localhost->request_rematch();
+                    if (arena_session) {
+                        arena_session->request_rematch(now);
                         if (test_localhost) std::printf("localhost_rematch_requested round=%u\n", localhost_round);
                     } else {
                         request_level(level_index, 1, true, nf::solo_arena::rules());
@@ -3088,14 +3090,14 @@ int nf_app_main(int argc, wchar_t** argv) {
                     psiInput_SetWheelOpen(g_wheel.open());
                 }
             }
-            if (localhost_playing && !nf::solo_arena::finished() && plan.run && localhost->can_submit()) {
-                const int local = localhost->local_slot();
-                if (localhost_duel) localhost_duel->set_local_keys(localhost->next_local_tick(), local);
+            if (localhost_playing && !nf::solo_arena::finished() && plan.run && arena_session->can_submit()) {
+                const int local = arena_session->local_slot();
+                if (localhost_duel) localhost_duel->set_local_keys(arena_session->next_local_tick(), local);
                 obj_tag* player = nf::solo_arena::live_agent(local);
                 const BLData* info = player != nullptr ? bloke_of(player) : nullptr;
                 const bool aiming = info != nullptr && info->cam_mode == 0 && (anim_of(player)->flags & 1) != 0;
-                localhost->submit(Input_CollectLocalTick(local, aiming, ads_effective_zoom(info),
-                                                         aiming && info->zoom_max > 1.0f));
+                arena_session->submit(Input_CollectLocalTick(local, aiming, ads_effective_zoom(info),
+                                                             aiming && info->zoom_max > 1.0f), now);
             }
             // QUIT GAME no menu principal Modern (confirmado no diálogo dele): sai como fechar a janela.
             if (modern.take_quit()) break;

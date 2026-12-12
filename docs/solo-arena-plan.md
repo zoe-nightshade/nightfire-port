@@ -127,9 +127,11 @@ Both players can choose **Play again** on the results screen to replay with the 
 
 The app collects mapped local input on its own cadence and can queue up to 32 ticks ahead of simulation. Each simulation step waits for both participants' input and for its own frame to be sent. Traffic stays on IPv4 loopback. Mouse sensitivity and bindings are local. The prototype applies fixed in-match gameplay control options and uses the last simulated aim and zoom for local mouse sampling.
 
+The session in `src/net/arena_session.cpp` accepts complete messages from reliable, ordered logical peer links. It uses the host-assigned human slots and a monotonic timestamp supplied by the caller. The wire codec and the localhost TCP adapter handle serialization, framing, and connection setup. The current app still connects two players. In-memory tests cover four human slots, delayed input, blocked sends, timeouts, early rematch readiness, and stale messages from a previous round.
+
 Run `python3 tools/check_localhost_arena.py "$nightfire" "$disc" --logs build/localhost-duel --delay-ms 110` for a scripted Skyrail duel and rematch over actual sockets. Both app processes use the local input collector. The test checks movement, gunfire, reciprocal kills, respawns, and the final 2–1 result in each round. It compares each tick while delaying the guest's outgoing input. It also checks that both players return to the main menu when the host leaves after the rematch.
 
-LAN connections, a host/join menu, reconnecting to an interrupted match, and broader determinism coverage remain open.
+Direct-IP testing over TCP on two Apple Silicon Macs is the next networking milestone. Both peers must use the same protocol version. A host/join menu, reconnecting to an interrupted match, and broader determinism coverage remain open.
 
 ## Objective markers
 

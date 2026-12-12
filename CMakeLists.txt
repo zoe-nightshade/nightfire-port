@@ -479,6 +479,9 @@ set(NF_APP_SOURCES
     src/render/ui_modern_app.cpp
     src/render/setup_app.cpp
 )
+add_library(nf_arena_net STATIC src/net/arena_protocol.cpp src/net/arena_session.cpp)
+target_include_directories(nf_arena_net PUBLIC src)
+target_compile_options(nf_arena_net PRIVATE ${NF_OPTIONS})
 if(NOT NF_HEADLESS)
 target_sources(nf_platform PRIVATE src/platform/loopback_socket.cpp)
 add_executable(nightfire WIN32
@@ -487,7 +490,7 @@ add_executable(nightfire WIN32
     ${NF_APP_ENTRY}
     ${NF_EXE_SOURCES}
 )
-target_link_libraries(nightfire PRIVATE nf_data nf_ui_hd nf_ui_modern nf_frame_interp ${NF_RENDER_LIBS})
+target_link_libraries(nightfire PRIVATE nf_data nf_ui_hd nf_ui_modern nf_frame_interp nf_arena_net ${NF_RENDER_LIBS})
 if(WIN32)
     target_link_libraries(nf_platform PUBLIC ws2_32)
 endif()
@@ -656,6 +659,7 @@ add_executable(nf_tests
     tests/test_hud.cpp
     tests/test_menu.cpp
     tests/test_input.cpp
+    tests/test_arena_session.cpp
     tests/test_pc_options.cpp
     tests/test_ui_hd.cpp
     tests/test_modern_ui.cpp
@@ -689,7 +693,7 @@ endif()
 # Os testes das missões de carro (tests/test_driving_*.cpp) entram sozinhos.
 file(GLOB NF_DRV_TESTS CONFIGURE_DEPENDS tests/test_driving_*.cpp)
 target_sources(nf_tests PRIVATE ${NF_DRV_TESTS})
-target_link_libraries(nf_tests PRIVATE nf_data nf_ui_hd nf_ui_modern nf_frame_interp nf_drv nf_vector)
+target_link_libraries(nf_tests PRIVATE nf_data nf_ui_hd nf_ui_modern nf_frame_interp nf_drv nf_vector nf_arena_net)
 # Os testes da camada HD leem o hd_ui/map.json do repositório.
 target_compile_definitions(nf_tests PRIVATE NF_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(nf_tests PRIVATE ${NF_OPTIONS})

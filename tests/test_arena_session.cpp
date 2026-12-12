@@ -1,0 +1,231 @@
+#include "test_framework.h"
+
+#include <algorithm>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <string_view>
+
+#include "net/arena_session.h"
+
+namespace {
+
+using namespace nf::arena_net;
+using nf::solo_arena::kMaxHumans;
+using nf::solo_arena::slot_bit;
+using namespace std::chrono_literals;
+
+struct MemoryNetwork {
+    struct Delivery {
+        ArenaSession::Time at;
+        TransportEvent event;
+    };
+    struct Link {
+        std::deque<Delivery> incoming;
+        std::chrono::milliseconds input_delay{};
+        bool blocked = false;
+    };
+
+    ArenaSession::Time now{};
+    std::array<std::array<Link, kMaxHumans>, kMaxHumans> links;
+
+    void deliver(int from, int to, TransportEvent event, std::chrono::milliseconds delay = {}) {
+        auto& incoming = links[from][to].incoming;
+        auto at = now + delay;
+        if (!incoming.empty()) at = std::max(at, incoming.back().at);
+        incoming.push_back({at, event});
+    }
+};
+
+class MemoryTransport final : public ArenaTransport {
+public:
+    MemoryTransport(MemoryNetwork& network, int slot) : network_(network), slot_(slot) {}
+
+    std::optional<TransportEvent> receive(int peer) override {
+        auto& incoming = network_.links[peer][slot_].incoming;
+        if (incoming.empty() || incoming.front().at > network_.now) return std::nullopt;
+        const auto event = incoming.front().event;
+        incoming.pop_front();
+        return event;
+    }
+
+    Send send(int peer, const Message& message) override {
+        const auto& link = network_.links[slot_][peer];
+        if (link.blocked) return Send::Blocked;
+        const auto delay = message.kind == MessageKind::Input ? link.input_delay : 0ms;
+        network_.deliver(slot_, peer, {TransportEvent::Kind::Message, message}, delay);
+        return Send::Sent;
+    }
+
+private:
+    MemoryNetwork& network_;
+    int slot_;
+};
+
+struct Sessions {
+    MemoryNetwork network;
+    std::array<std::unique_ptr<MemoryTransport>, kMaxHumans> transport{};
+    std::array<std::unique_ptr<ArenaSession>, kMaxHumans> participants{};
+
+    explicit Sessions(unsigned slots) {
+        for (int slot = 0; slot < kMaxHumans; ++slot) {
+            if (!(slots & slot_bit(slot))) continue;
+            transport[slot] = std::make_unique<MemoryTransport>(network, slot);
+            participants[slot] = std::make_unique<ArenaSession>(*transport[slot], slot, slots);
+            for (int peer = 0; peer < kMaxHumans; ++peer) {
+                if (slot != peer && (slots & slot_bit(peer))) {
+                    network.deliver(peer, slot, {TransportEvent::Kind::Connected});
+                }
+            }
+        }
+    }
+
+    ArenaSession& operator[](int slot) { return *participants[slot]; }
+
+    void start(uint32_t first) {
+        for (const auto& participant : participants) {
+            if (participant) participant->start(first, network.now);
+        }
+    }
+
+    void pump(bool finished = false) {
+        for (const auto& participant : participants) {
+            if (participant) participant->poll(network.now, finished);
+        }
+    }
+};
+
+template <class Action>
+bool reports_error(Action action, std::string_view expected) {
+    try {
+        action();
+    } catch (const std::runtime_error& error) {
+        return std::string_view(error.what()).find(expected) != std::string_view::npos;
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST(arena_session_exchanges_four_participants_inputs_with_asymmetric_latency) {
+    Sessions sessions(nf::solo_arena::kHumanMask);
+    sessions.network.links[3][0].input_delay = 70ms;
+    const uint32_t first = UINT32_MAX;
+    sessions.start(first);
+    TickInputs expected;
+    for (int slot = 0; slot < kMaxHumans; ++slot) {
+        expected[slot].yaw = float(slot + 1);
+        sessions[slot].submit(expected[slot], sessions.network.now);
+        sessions[slot].submit({}, sessions.network.now);
+    }
+    for (int i = 0; i < 3; ++i) sessions.pump();
+    CHECK(!sessions[0].ready(first));
+    CHECK(sessions[1].ready(first));
+    sessions.network.now += 69ms;
+    sessions.pump();
+    CHECK(!sessions[0].ready(first));
+    sessions.network.now += 1ms;
+    sessions.pump();
+    for (int slot = 0; slot < kMaxHumans; ++slot) {
+        TickInputs frame;
+        CHECK(!sessions[slot].ready(0));
+        CHECK(sessions[slot].ready(first));
+        sessions[slot].take(first, frame);
+        CHECK(frame == expected);
+        CHECK(sessions[slot].ready(0));
+        sessions[slot].take(0, frame);
+        CHECK(frame == TickInputs{});
+    }
+}
+
+TEST(arena_session_waits_for_a_blocked_send_and_drains_final_input_on_disconnect) {
+    Sessions sessions(slot_bit(0) | slot_bit(2));
+    sessions.start(1);
+    sessions.pump();
+    sessions.pump();
+    sessions.network.links[0][2].blocked = true;
+    sessions[0].submit({}, sessions.network.now);
+    PlayerTickInput guest;
+    guest.actions[kActFire] = 1.0f;
+    sessions[2].submit(guest, sessions.network.now);
+    sessions.pump();
+    sessions.pump();
+    CHECK(!sessions[0].ready(1));
+    CHECK(!sessions[2].ready(1));
+    sessions.network.links[0][2].blocked = false;
+    sessions.pump();
+    CHECK(sessions[0].ready(1));
+    CHECK(sessions[2].ready(1));
+    sessions.network.deliver(2, 0, {TransportEvent::Kind::Disconnected});
+    sessions[0].poll(sessions.network.now, false);
+    TickInputs frame;
+    sessions[0].take(1, frame);
+    CHECK(frame[2] == guest);
+    CHECK(!sessions[0].can_submit());
+    CHECK(reports_error([&] { sessions[0].poll(sessions.network.now, true); }, "left the Arena"));
+}
+
+TEST(arena_session_uses_the_supplied_clock_for_startup_and_input_timeouts) {
+    Sessions sessions(slot_bit(0) | slot_bit(1));
+    sessions[0].start(1, sessions.network.now);
+    sessions[0].poll(sessions.network.now, false);
+    sessions.network.now += 14s;
+    sessions[0].poll(sessions.network.now, false);
+    sessions[1].start(1, sessions.network.now);
+    sessions.pump();
+    sessions.pump();
+    sessions.network.now += 14s;
+    sessions[0].poll(sessions.network.now, false);
+    sessions.network.now += 1s;
+    CHECK(reports_error([&] { sessions[0].poll(sessions.network.now, false); }, "Timed out"));
+}
+
+TEST(arena_session_requires_all_rematch_votes_and_accepts_early_ready) {
+    Sessions sessions(slot_bit(0) | slot_bit(1) | slot_bit(2));
+    sessions.start(2);
+    sessions.pump();
+    sessions.pump();
+    sessions[0].request_rematch(sessions.network.now);
+    sessions[1].request_rematch(sessions.network.now);
+    sessions.pump(true);
+    CHECK(!sessions[0].rematch_ready());
+    CHECK(!sessions[1].rematch_ready());
+    CHECK(reports_error([&] { sessions[0].start(2, sessions.network.now); }, "not been agreed"));
+    sessions[2].request_rematch(sessions.network.now);
+    sessions[2].poll(sessions.network.now, true);
+    sessions[0].poll(sessions.network.now, true);
+    CHECK(sessions[0].rematch_ready());
+    sessions[0].start(2, sessions.network.now);
+    sessions[0].poll(sessions.network.now, false);
+    sessions[1].poll(sessions.network.now, true);
+    CHECK(sessions[1].rematch_ready());
+    sessions[1].start(2, sessions.network.now);
+    sessions[2].start(2, sessions.network.now);
+    for (int i = 0; i < 3; ++i) sessions[i].submit({}, sessions.network.now);
+    for (int i = 0; i < 3; ++i) sessions.pump();
+    for (int i = 0; i < 3; ++i) {
+        CHECK(sessions[i].ready(2));
+        CHECK(!sessions[i].rematch_pending());
+    }
+    const Message stale{MessageKind::Input, 1, 2, {}};
+    sessions.network.deliver(2, 0, {TransportEvent::Kind::Message, stale});
+    CHECK(reports_error([&] { sessions[0].poll(sessions.network.now, false); }, "Unexpected Arena round"));
+}
+
+TEST(arena_protocol_round_trips_setup_and_input_and_rejects_invalid_data) {
+    const Setup setup{0x07000024, 0x12345678, 2, true};
+    CHECK(decode_setup(encode_setup(setup)) == setup);
+    auto old_setup = encode_setup(setup);
+    old_setup[0] ^= 1;
+    CHECK(reports_error([&] { decode_setup(old_setup); }, "protocol version"));
+    Message message{MessageKind::Input, 3, UINT32_MAX, {}};
+    message.input.actions[kActForward] = -0.625f;
+    message.input.yaw = 0.1f;
+    message.input.pitch = -1.0f;
+    message.input.zoom_steps = 1.0f;
+    message.input.pressed = 2;
+    message.input.weapon = 5;
+    CHECK(decode_message(encode_message(message)) == message);
+    message.input.yaw = std::numeric_limits<float>::infinity();
+    CHECK(reports_error([&] { decode_message(encode_message(message)); }, "input value"));
+}
