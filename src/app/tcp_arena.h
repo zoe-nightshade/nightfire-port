@@ -40,6 +40,8 @@ inline constexpr std::array kTcpArenaModes{
     TcpArenaMode{"uplink", kUplinkScenario},
     TcpArenaMode{"industrial-espionage", kIndustrialEspionageScenario},
     TcpArenaMode{"goldeneye-strike", kGoldenEyeScenario},
+    TcpArenaMode{"assassination", kAssassinationScenario},
+    TcpArenaMode{"top-agent", kTopAgentScenario},
 };
 
 inline int tcp_arena_test_duration(const Rules& rules) {
@@ -47,6 +49,7 @@ inline int tcp_arena_test_duration(const Rules& rules) {
 }
 
 inline int tcp_arena_test_score(const Rules& rules) {
+    if (rules.assassination_game()) return 5;
     if (rules.assault_game()) return 2;
     if (rules.bot_count()) return kTcpArenaBotTestScore;
     if (rules.capture_the_flag() || rules.goldeneye_game()) return 1;

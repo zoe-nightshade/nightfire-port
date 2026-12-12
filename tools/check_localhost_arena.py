@@ -13,12 +13,15 @@ import time
 
 
 ASSAULT_MODES = ("demolition", "protection")
+SURVIVAL_MODES = ("assassination", "top-agent")
 DISC_MODES = ("uplink", "industrial-espionage", "goldeneye-strike")
 TEAM_MODES = ("team-arena", "team-king-of-the-hill", "capture-the-flag", *ASSAULT_MODES, *DISC_MODES)
 MODE_EVENTS = {
     "uplink": ("uplink_controlled",),
     "industrial-espionage": ("espionage_dropped", "espionage_rewarded"),
     "goldeneye-strike": ("goldeneye_targeted",),
+    "assassination": ("assassination_promoted",),
+    "top-agent": ("top_agent_remaining_life",),
 }
 
 
@@ -350,7 +353,7 @@ def main() -> None:
     parser.add_argument("--compare-only", action="store_true", help="Compare existing host.log and guest.log")
     parser.add_argument("--desync", action="store_true", help="Verify detection of a deliberate guest-side state change")
     parser.add_argument("--players", type=int, choices=(2, 3, 4), default=2)
-    parser.add_argument("--mode", choices=("arena", "team-arena", "king-of-the-hill", "team-king-of-the-hill", "capture-the-flag", *ASSAULT_MODES, *DISC_MODES), default="arena")
+    parser.add_argument("--mode", choices=("arena", "team-arena", "king-of-the-hill", "team-king-of-the-hill", "capture-the-flag", *ASSAULT_MODES, *DISC_MODES, *SURVIVAL_MODES), default="arena")
     parser.add_argument("--vehicles", choices=("off", "tanks", "helicopters"), default="off")
     parser.add_argument("--bots", type=int, choices=range(5), default=0)
     parser.add_argument("--characters", type=int, nargs="+", help="Character IDs in host and guest join order")
@@ -368,6 +371,8 @@ def main() -> None:
         parser.error("The fault tests use two players")
     if args.vehicles != "off" and (args.mode != "arena" or args.players != 2 or args.bots):
         parser.error("The mini-vehicle test uses two human players in Arena")
+    if args.mode in SURVIVAL_MODES and args.players != 2 and not args.bots:
+        parser.error("The scripted Assassination and Top Agent tests need two human players")
     if args.mode in ASSAULT_MODES and (args.players != 2 or args.bots):
         parser.error("The scripted Demolition and Protection tests need two human players")
     if args.mode in ("king-of-the-hill", "team-king-of-the-hill", "capture-the-flag", *DISC_MODES) and args.players != 2 and not args.bots:

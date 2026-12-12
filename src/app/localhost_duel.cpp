@@ -241,6 +241,14 @@ LocalhostDuel::LocalhostDuel(uint32_t first_tick, int player_count, int bot_coun
         exchanges_[0] = {kDefaultHuman, kTcpArenaGuest, 180, 210};
         return;
     }
+    if (rules().assassination_game()) {
+        exchange_count_ = 2;
+        const int shooter = round().target;
+        const int opponent = round().assassin;
+        exchanges_[0] = {shooter, opponent, 70, 100};
+        exchanges_[1] = {shooter, opponent, 400, 430};
+        return;
+    }
     if (player_count_ == 2) {
         exchanges_[0] = {kDefaultHuman, kTcpArenaGuest, 70, 100};
         exchanges_[1] = {kTcpArenaGuest, kDefaultHuman, 400, 430};
@@ -311,7 +319,8 @@ void LocalhostDuel::before_tick(uint32_t tick) {
             }
         }
         if (step < exchange.fire_step || step >= exchange.fire_step + 110) continue;
-        if (player_count_ <= 2 && !rules().capture_the_flag() && !rules().espionage_game()) continue;
+        if (player_count_ <= 2 && !rules().capture_the_flag() && !rules().espionage_game() &&
+            !rules().assassination_game() && !rules().top_agent()) continue;
         auto* shooter = live_agent(exchange.shooter);
         auto* target = live_agent(exchange.target);
         if (!shooter || !target) continue;
@@ -449,6 +458,13 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
         std::printf(" halves=%d,%d strike=%d,%d,%08x", goldeneye::carrier(0), goldeneye::carrier(1),
                     strike.target, int(strike.team), bits(strike.ticks));
     }
+    if (match.assassination_game()) {
+        std::printf(" roles=%d,%d points=%d,%d", match.assassin, match.target,
+                    match.role_points[kDefaultHuman], match.role_points[kTcpArenaGuest]);
+    }
+    if (match.top_agent()) {
+        std::printf(" lives=%d,%d", match.lives_left(kDefaultHuman), match.lives_left(kTcpArenaGuest));
+    }
     if (match.team_game()) {
         std::printf(" teams=%d,%d team_winner=%d", match.team_scores[int(Team::MI6)],
                     match.team_scores[int(Team::Phoenix)], int(match.winning_team()));
@@ -549,6 +565,19 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
         if (match.espionage_game()) { limit = 750; verify_espionage_test(step, espionage_weapons_before_); }
         if (match.goldeneye_game()) { limit = 500; verify_goldeneye_test(step); }
     }
+    if (!bot_count_ && step == 320) {
+        if (match.assassination_game()) {
+            const auto& first = exchanges_[0];
+            check(match.assassin == first.shooter && match.target == first.target &&
+                      match.role_points[first.shooter] == 3 && live_agent(first.target),
+                  "Localhost Assassination: the target did not become the assassin after the first kill.");
+            std::puts("localhost_assassination_promoted");
+        } else if (match.top_agent()) {
+            check(match.lives_left(kDefaultHuman) == 2 && match.lives_left(kTcpArenaGuest) == 1 && saw_respawn_[1],
+                  "Localhost Top Agent: the guest did not respawn with one life remaining.");
+            std::puts("localhost_top_agent_remaining_life");
+        }
+    }
     check(step < limit, "Localhost Arena: the test match did not finish.");
     if (!match.finished()) return false;
     if (bot_count_) {
@@ -565,6 +594,10 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
               "Localhost Arena: bots did not spawn, move, fire, and score.");
         std::printf("localhost_bots tick=%u spawned=%d moved=%d fired=%d respawned=%d kills=%d\n",
                     tick, spawned, moved, fired, respawned, kills);
+    } else if (match.assassination_game()) {
+        const int winner = exchanges_[0].shooter;
+        check(match.winner() == winner && match.role_points[winner] == 8 && match.score[winner] == 2,
+              "Localhost Assassination: three points for promotion and five for the target should win.");
     } else if (match.uplink_game()) {
         check(match.winning_team() == Team::Phoenix && match.team_scores[int(Team::Phoenix)] == 2 &&
                   match.team_scores[int(Team::MI6)] == 0 && match.score[kTcpArenaGuest] == 0,
@@ -601,6 +634,11 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
         } else {
             check(match.winner() == kDefaultHuman, "Localhost duel: unexpected winner.");
         }
+        if (match.top_agent()) {
+            check(match.result().reason == FinishReason::LastStanding && match.eliminated(kTcpArenaGuest) &&
+                      match.respawn[kTcpArenaGuest] == 0.0f && match.lives_left(kDefaultHuman) == 1,
+                  "Localhost Top Agent: the last life should end the match without a respawn.");
+        }
         for (int i = 0; i < player_count_; ++i) {
             const int slot = kTcpArenaSlots[i];
             check(saw_respawn_[i], "Localhost duel: every player must die and respawn.");
@@ -616,6 +654,13 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
     print_scores(match.score);
     std::printf(" deaths=");
     print_scores(match.deaths);
+    if (match.assassination_game()) {
+        std::printf(" points=");
+        print_scores(match.role_points);
+    }
+    if (match.top_agent()) {
+        std::printf(" lives=%d,%d", match.lives_left(kDefaultHuman), match.lives_left(kTcpArenaGuest));
+    }
     if (match.capture_the_flag() || match.assault_game() || match.espionage_game() || match.goldeneye_game()) {
         std::printf(" captures=");
         print_scores(match.captures);

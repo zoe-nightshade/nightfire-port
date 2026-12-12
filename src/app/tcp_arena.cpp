@@ -55,6 +55,12 @@ void validate_setup(const Setup& setup) {
         (rules.scenario != kArenaScenario || humans != 2 || bots || rules.mini_vehicles == MiniVehicles::Random)) {
         throw std::runtime_error("The mini-vehicle test uses two human players in Arena with a fixed vehicle type.");
     }
+    if (setup.test_duel && (rules.assassination_game() || rules.top_agent()) && !bots && humans != 2) {
+        throw std::runtime_error("The scripted Assassination and Top Agent tests need two human players.");
+    }
+    if (setup.test_duel && rules.top_agent() && rules.lives != 2) {
+        throw std::runtime_error("The scripted Top Agent test needs two lives per player.");
+    }
     if (setup.test_duel && rules.assault_game() && (humans != 2 || bots)) {
         throw std::runtime_error("The scripted Demolition and Protection tests need two human players.");
     }

@@ -46,7 +46,9 @@
 //   --arena-host <porta|IP:porta> / --arena-join <porta|IP:porta>: Arena TCP
 //   --arena-players <2|3|4>: total de jogadores definido pelo host (padrão 2)
 //   --arena-mode <nome>: arena, team-arena, king-of-the-hill, team-king-of-the-hill, capture-the-flag,
-//                       demolition, protection, uplink, industrial-espionage, goldeneye-strike
+//                       demolition, protection, uplink, industrial-espionage, goldeneye-strike,
+//                       assassination, top-agent
+//   --arena-lives <1-120>: vidas por participante no Top Agent
 //   --arena-round-minutes <1-60>: duração de cada round de Demolition ou Protection
 //   --arena-mini-vehicles <off|tanks|helicopters|random>: veículos definidos pelo host
 //   --arena-friendly-fire: permite dano entre membros da mesma equipe
@@ -347,6 +349,7 @@ struct Options {
     std::optional<uint32_t> arena_mode;
     bool arena_friendly_fire = false;
     std::optional<int> arena_round_minutes;
+    std::optional<int> arena_lives;
     std::optional<nf::solo_arena::MiniVehicles> arena_mini_vehicles;
     std::optional<uint32_t> arena_character;
     std::optional<uint32_t> arena_input_delay_ticks;
@@ -890,6 +893,13 @@ Options parse_args(int argc, wchar_t** argv) {
             }
             o.arena_seed = uint32_t(value);
         }
+        else if (a == L"--arena-lives") {
+            const std::wstring lives = next();
+            const int value = lives.size() <= 3 && !lives.empty() &&
+                              lives.find_first_not_of(L"0123456789") == lives.npos ? std::stoi(lives) : 0;
+            if (value < 1 || value > 120) throw std::runtime_error("Use between 1 and 120 lives for Top Agent.");
+            o.arena_lives = value;
+        }
         else if (a == L"--arena-round-minutes") {
             const std::wstring minutes = next();
             const int value = minutes.size() <= 2 && !minutes.empty() &&
@@ -1072,7 +1082,7 @@ Options parse_args(int argc, wchar_t** argv) {
         }
         if (!o.arena_host && o.arena_bots) throw std::runtime_error("--arena-bots must be set by the Arena host.");
         if (!o.arena_host && (o.arena_players || o.arena_mode || o.arena_friendly_fire ||
-                             o.arena_round_minutes || o.arena_mini_vehicles || o.solo_arena != 0 || o.arena_seed || o.arena_test_duel ||
+                             o.arena_round_minutes || o.arena_lives || o.arena_mini_vehicles || o.solo_arena != 0 || o.arena_seed || o.arena_test_duel ||
                              o.arena_score_limit != nf::solo_arena::kScoreLimit)) {
             throw std::runtime_error("The Arena host chooses the map, seed, and match rules.");
         }
@@ -1080,11 +1090,14 @@ Options parse_args(int argc, wchar_t** argv) {
             (o.arena_mode != nf::solo_arena::kDemolitionScenario && o.arena_mode != nf::solo_arena::kProtectionScenario)) {
             throw std::runtime_error("--arena-round-minutes requires Demolition or Protection.");
         }
+        if (o.arena_lives && o.arena_mode != nf::solo_arena::kTopAgentScenario) {
+            throw std::runtime_error("--arena-lives requires Top Agent.");
+        }
         o.command_line = true;
         o.can_save_settings = false;
         nf::g_controls_persist = false;
     } else if (o.arena_players || o.arena_bots || o.arena_mode || o.arena_friendly_fire ||
-               o.arena_round_minutes || o.arena_mini_vehicles || o.arena_character || o.arena_input_delay_ticks || o.arena_seed ||
+               o.arena_round_minutes || o.arena_lives || o.arena_mini_vehicles || o.arena_character || o.arena_input_delay_ticks || o.arena_seed ||
                o.arena_test_duel || o.arena_test_desync ||
                o.arena_test_render_stall || o.arena_test_look ||
                o.arena_startup_test != ArenaStartupTest::None ||
@@ -2167,8 +2180,11 @@ int nf_app_main(int argc, wchar_t** argv) {
                 assign_team(bot_participant(i), player_count + i);
             }
             rules.duration_minutes = opt.arena_round_minutes.value_or(0);
+            rules.lives = opt.arena_lives.value_or(kTopAgentLives);
+            if (rules.top_agent()) rules.end_top_agent_on_solo_elimination = false;
             if (opt.arena_test_duel) {
                 rules.duration_minutes = tcp_arena_test_duration(rules);
+                if (rules.top_agent()) rules.lives = 2;
                 rules.team_id = false;
             }
             for (int i = 0; i < player_count; ++i) {
