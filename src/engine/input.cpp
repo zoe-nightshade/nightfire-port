@@ -134,7 +134,7 @@ void shape_actions(PlayerInput_tag& p) {
 
 }  // namespace
 
-PlayerTickInput Input_CollectLocalTick(int player, bool aiming, float zoom, bool wheel_zoom) {
+PlayerTickInput Input_CollectLocalTick(int player, bool wheel_zoom) {
     PlayerTickInput result;
     if (unsigned(player) >= tick_inputs.size()) return result;
     PlayerInput_tag devices[4]{};
@@ -147,13 +147,19 @@ PlayerTickInput Input_CollectLocalTick(int player, bool aiming, float zoom, bool
     for (size_t i = 0; i < result.actions.size(); ++i) {
         result.actions[i] = std::clamp(finite_or_zero(devices[player].actions[i]), -1.0f, 1.0f);
     }
-    psiInput_TakeMouseLook(player, &result.yaw, &result.pitch, aiming, zoom);
+    psiInput_TakeMouseLook(player, &result.yaw, &result.pitch);
+    if (result.yaw != 0.0f || result.pitch != 0.0f) result.mouse_aim_scale = nf::controls().mouse_aim_scale;
     result.zoom_steps = psiInput_TakeWheelZoom(player);
     for (int cmd = 0; cmd < nf::kPortWeaponWheel; ++cmd) {
         if (psiInput_PortPressed(player, cmd)) result.pressed |= 1u << cmd;
     }
     result.weapon = std::exchange(queued_weapons[player], -1);
     return result;
+}
+
+PlayerLookDelta Input_ResolveLook(const PlayerTickInput& input, bool aiming, float zoom) {
+    const float scale = aiming && input.mouse_aim_scale >= 0.0f ? input.mouse_aim_scale / std::max(1.0f, zoom) : 1.0f;
+    return {finite_or_zero(input.yaw * scale), finite_or_zero(input.pitch * scale)};
 }
 
 void Input_SetTickSource(InputTickSource source, InputTickReady ready) {
@@ -178,8 +184,9 @@ void Input_FinishTick() {
 
 void Input_TakeLook(int player, float* yaw, float* pitch, bool aiming, float zoom) {
     if (auto* input = supplied_input(player)) {
-        *yaw = finite_or_zero(input->yaw);
-        *pitch = finite_or_zero(input->pitch);
+        const auto look = Input_ResolveLook(*input, aiming, zoom);
+        *yaw = look.yaw;
+        *pitch = look.pitch;
         input->yaw = input->pitch = 0.0f;
     } else {
         psiInput_TakeMouseLook(player, yaw, pitch, aiming, zoom);

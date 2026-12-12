@@ -98,7 +98,7 @@ The menu still needs controller assignment for additional human slots. The scrip
 
 ### Tick input and simulation checks
 
-`PlayerTickInput` contains mapped gameplay actions, effective look deltas, zoom steps, and one-shot weapon commands. A supplied tick provides all human slots and uses the same gameplay code and button-edge handling as device input. The engine can also observe the effective input from the local keyboard, mouse, and controller. Menu navigation, pause, and the weapon wheel overlay stay local. Arena weapon-wheel selections enter the simulation on the next tick. The disc-backed participant probe replays a captured sequence with a different local camera and checks movement, aim, and weapon selection.
+`PlayerTickInput` contains mapped gameplay actions, look deltas, zoom steps, and one-shot weapon commands. Live network samples carry base mouse sensitivity and inversion in the deltas and an aim multiplier for the simulation tick. Recorded replays can supply already resolved deltas. A supplied tick provides all human slots and uses the same gameplay code and button-edge handling as device input. The engine can also observe the effective input from the local keyboard, mouse, and controller. Menu navigation, pause, and the weapon wheel overlay stay local. Arena weapon-wheel selections enter the simulation on the next tick. The disc-backed participant probe replays a captured sequence with a different local camera and checks movement, aim, and weapon selection.
 
 Run `python3 tools/check_arena_ticks.py <path-to-nf_loader_check> <disc>` to compare a duel, Capture the Flag with a bot, an eight-participant Arena match, Protection through a round reset and final result, and a mini-tank through driving, firing, and respawn. Each scenario runs through the normal game loop in separate processes with different local viewpoints, window projections, draw rates, input arrival times, and pre-match RNG and clock history. The probe compares participant state, projectiles, scores, respawns, RNG, and objectives on every tick. It checks that changing one input tick changes the trace and that changing the match seed changes the starting spawn assignments.
 
@@ -137,7 +137,7 @@ The host can add `--arena-input-delay-ticks N` to the usual launch command. The 
 
 In a same-Mac test with 40 ms of artificial delivery delay, the host recorded 1,510 blocked checks with no buffer, 1,488 with 2 ticks, and 17 with 3 ticks across a match and rematch. All three settings produced the same 1,518 simulation ticks.
 
-A bare port uses IPv4 loopback. Mouse sensitivity and bindings are local. The app uses the last simulated aim and zoom for local mouse sampling. The local camera preview currently omits mouse movement already queued for a future tick.
+A bare port uses IPv4 loopback. Mouse sensitivity and bindings are local. Arena applies the mouse aim multiplier and zoom at the tick that consumes each sample.
 
 The session in `src/net/arena_session.cpp` accepts complete messages from reliable, ordered logical peer links. It uses the host-assigned human slots and a monotonic timestamp supplied by the caller. The wire codec and TCP adapter handle framing and connection setup. The host verifies that each guest sends only for its assigned slot. In-memory tests cover four human slots, delayed input, blocked sends, timeouts, early rematch readiness, and stale messages from a previous round.
 
@@ -148,6 +148,14 @@ Add `--players 3` or `--players 4` to run a full match and rematch with more ins
 For a mixed-rate pacing check, use `--players 4 --fps 30 45 60 120 --render-stall --delay-ms 250`. The checker caps each process separately, blocks the first guest for 120 ms during the first round, checks that it catches up, and compares both rounds tick by tick. Each process logs effective simulation and render rates and the largest tick batch.
 
 In the Apple Silicon localhost check, the four processes matched all 2,922 ticks across two rounds at 59.4 ticks per second with the 250 ms send delay and 120 ms render stall. The two-player check without artificial delay sustained 60.1 ticks per second with the host rendering at about 30 FPS. The previous one-tick-per-frame loop had a 30-tick-per-second ceiling at that render rate.
+
+### Local mouse look
+
+**Instant mouse look** previews both freshly collected movement and movement already sent for future simulation ticks. It rotates the local view and viewmodel, using the current simulated aim and zoom to estimate pending movement. Each committed tick removes its deltas from the preview. View restrictions, menus, death, and respawn suppress old pending movement in the preview. A change in aim or zoom can correct the estimate when the simulation catches up. Shots and other players use the shared simulation state.
+
+Use `--no-instant-mouse` to disable the preview. It also works with frame interpolation off. The desktop checker can inject repeatable mouse movement with `--look-preview on`. Use `off` to compare authoritative traces or `no-interp` to exercise the preview with interpolation disabled.
+
+In the same-Mac test with 3 buffered ticks and 110 ms of artificial input delivery delay, the guest showed input for tick 26 while the simulation was at tick 19. The preview-on, preview-off, and interpolation-off runs matched all 1,518 simulated ticks.
 
 ### Round diagnostics
 

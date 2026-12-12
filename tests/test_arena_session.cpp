@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "app/arena_diagnostics.h"
+#include "app/arena_look_preview.h"
 #include "app/arena_pacing.h"
 #include "net/arena_session.h"
 #include "platform/tcp_endpoint.h"
@@ -180,6 +181,52 @@ TEST(arena_pacing_keeps_60_hz_at_different_render_rates) {
         next_tick += pacing.budget(Clock::time_point{} + 999ms, next_tick);
         CHECK(next_tick == 160);
     }
+}
+
+TEST(arena_mouse_preview_reconciles_consumed_inputs_and_clears_look_on_view_changes) {
+    using nf::solo_arena::ArenaLookPreview;
+    Sessions sessions(slot_bit(0) | slot_bit(2));
+    constexpr uint32_t first = UINT32_MAX;
+    constexpr float vertical = 1.5707964f;
+    sessions.start(first);
+    sessions.pump();
+    sessions.pump();
+    ArenaLookPreview preview;
+    preview.update(first, 0, true, true, false, 1.0f);
+
+    PlayerTickInput look;
+    look.yaw = 0.25f;
+    look.pitch = 0.5f;
+    look.mouse_aim_scale = 0.5f;
+    sessions[0].submit(look, sessions.network.now);
+    look.yaw = 0.125f;
+    look.pitch = -0.125f;
+    sessions[0].submit(look, sessions.network.now);
+    sessions[2].submit({}, sessions.network.now);
+    sessions.pump();
+    sessions.pump();
+
+    auto offset = preview.offset(sessions[0], first, 1.5f, {}, {.yaw = 0.125f});
+    CHECK(offset.yaw == 0.5f);
+    CHECK_NEAR(1.5f + offset.pitch, vertical - 0.125f, 1e-6);
+    TickInputs inputs;
+    CHECK(sessions[0].ready(first));
+    sessions[0].take(first, inputs);
+    CHECK(inputs[0].yaw == 0.25f);
+    offset = preview.offset(sessions[0], 0, vertical, {}, {.yaw = 0.125f});
+    CHECK(offset.yaw == 0.25f);
+    CHECK_NEAR(vertical + offset.pitch, vertical - 0.125f, 1e-6);
+
+    preview.update(1, 0, true, true, true, 2.0f);
+    CHECK(preview.offset(sessions[0], 0, 0.0f, {}, {}).yaw == 0.03125f);
+    preview.update(1, 0, false, false, false, 1.0f);
+    CHECK(!preview.active());
+    preview.update(1, 0, true, true, false, 1.0f);
+    CHECK(preview.offset(sessions[0], 0, 0.0f, {}, {}).yaw == 0.0f);
+    sessions[0].submit(look, sessions.network.now);
+    CHECK(preview.offset(sessions[0], 0, 0.0f, {}, {}).yaw == look.yaw);
+    preview.update(2, 1, true, true, false, 1.0f);
+    CHECK(preview.offset(sessions[0], 0, 0.0f, {}, {}).yaw == 0.0f);
 }
 
 TEST(arena_pacing_keeps_missing_ticks_due_and_bounds_catch_up) {
@@ -438,9 +485,13 @@ TEST(arena_protocol_round_trips_setup_and_input_and_rejects_invalid_data) {
     message.input.yaw = 0.1f;
     message.input.pitch = -1.0f;
     message.input.zoom_steps = 1.0f;
+    message.input.mouse_aim_scale = 0.75f;
     message.input.pressed = 2;
     message.input.weapon = 5;
     CHECK(decode_message(encode_message(message)) == message);
+    message.input.mouse_aim_scale = 8.0f;
+    CHECK(reports_error([&] { decode_message(encode_message(message)); }, "mouse aim scale"));
+    message.input.mouse_aim_scale = 0.75f;
     message.input.yaw = std::numeric_limits<float>::infinity();
     CHECK(reports_error([&] { decode_message(encode_message(message)); }, "input value"));
 

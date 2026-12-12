@@ -199,6 +199,7 @@
 
 #include "data/files_bin.h"
 #include "app/arena_diagnostics.h"
+#include "app/arena_look_preview.h"
 #include "app/arena_pacing.h"
 #include "app/tcp_arena.h"
 #include "app/localhost_duel.h"
@@ -341,6 +342,7 @@ struct Options {
     bool arena_test_duel = false;
     bool arena_test_desync = false;
     bool arena_test_render_stall = false;
+    bool arena_test_look = false;
     ArenaStartupTest arena_startup_test = ArenaStartupTest::None;
     unsigned arena_delay_ms = 0;
     int arena_score_limit = nf::solo_arena::kScoreLimit;
@@ -875,6 +877,7 @@ Options parse_args(int argc, wchar_t** argv) {
         else if (a == L"--arena-test-duel") o.arena_test_duel = true;
         else if (a == L"--arena-test-desync") o.arena_test_desync = true;
         else if (a == L"--arena-test-render-stall") o.arena_test_render_stall = true;
+        else if (a == L"--arena-test-look") o.arena_test_look = true;
         else if (a == L"--arena-test-startup") {
             const auto test = next();
             if (test == L"slow") o.arena_startup_test = ArenaStartupTest::SlowLoad;
@@ -1034,7 +1037,7 @@ Options parse_args(int argc, wchar_t** argv) {
         nf::g_controls_persist = false;
     } else if (o.arena_players || o.arena_character || o.arena_input_delay_ticks || o.arena_seed ||
                o.arena_test_duel || o.arena_test_desync ||
-               o.arena_test_render_stall ||
+               o.arena_test_render_stall || o.arena_test_look ||
                o.arena_startup_test != ArenaStartupTest::None ||
                o.arena_delay_ms != 0 ||
                o.arena_score_limit != nf::solo_arena::kScoreLimit) {
@@ -2117,7 +2120,8 @@ int nf_app_main(int argc, wchar_t** argv) {
             try {
                 install_disc(found.source);
                 uint32_t character = opt.arena_character.value_or(0);
-                if (!opt.arena_character && !opt.arena_test_duel && !opt.arena_test_desync && !opt.arena_test_render_stall &&
+                if (!opt.arena_character && !opt.arena_test_duel && !opt.arena_test_desync &&
+                    !opt.arena_test_render_stall && !opt.arena_test_look &&
                     opt.arena_startup_test == ArenaStartupTest::None && opt.screenshot.empty() && opt.bench == 0.0f) {
                     game_window = std::make_unique<Window>(L"Nightfire PC — Choose Character", opt.width, opt.height,
                                                           opt.window_mode != nf::WindowMode::Windowed);
@@ -2186,7 +2190,8 @@ int nf_app_main(int argc, wchar_t** argv) {
             std::printf("localhost_peer slot=%d slots=%02x\n", network_arena->session().local_slot(),
                         network_arena->rules().occupied_slots());
         }
-        if ((opt.arena_test_desync || opt.arena_test_render_stall || opt.arena_startup_test != ArenaStartupTest::None) &&
+        if ((opt.arena_test_desync || opt.arena_test_render_stall || opt.arena_test_look ||
+             opt.arena_startup_test != ArenaStartupTest::None) &&
             !test_localhost) {
             throw std::runtime_error("Arena fault tests require a host running --arena-test-duel.");
         }
@@ -2782,6 +2787,7 @@ int nf_app_main(int argc, wchar_t** argv) {
         const obj_tag* dump_drone = nullptr;
         bool network_arena_started = false;
         std::optional<nf::solo_arena::ArenaPacing> arena_pacing;
+        nf::solo_arena::ArenaLookPreview arena_look;
         std::optional<nf::arena_net::ArenaRoundDiagnostics> arena_diagnostics;
         std::chrono::steady_clock::time_point arena_loaded_at{};
         uint64_t arena_start_frame_count = 0;
@@ -2790,6 +2796,7 @@ int nf_app_main(int argc, wchar_t** argv) {
         uint32_t arena_peak_input_lead = 0;
         uint32_t arena_wait_vblank = 0;
         bool arena_render_stalled = false;
+        bool logged_arena_look = false;
         std::optional<nf::solo_arena::LocalhostDuel> localhost_duel;
         unsigned localhost_waits = 0;
         unsigned localhost_round = 0;
@@ -2833,6 +2840,8 @@ int nf_app_main(int argc, wchar_t** argv) {
             g_arena_session = nullptr;
             network_arena_started = false;
             arena_pacing.reset();
+            arena_look = {};
+            logged_arena_look = false;
             cap_deadline = 0.0;
             localhost_duel.reset();
             localhost_waits = 0;
@@ -3332,15 +3341,27 @@ int nf_app_main(int argc, wchar_t** argv) {
             if (network_arena_playing && arena_pacing) {
                 const auto scheduled_at = std::chrono::steady_clock::now();
                 const int local = arena_session->local_slot();
+                const auto update_look = [&] {
+                    bool yaw = false, pitch = false, aiming = false;
+                    float zoom = 1.0f;
+                    if (video.live().instant_mouse_look && !prefer_free_cam && g_psi_keyboard_mouse.active &&
+                        !modern.active() && !g_wheel.open() && !psiInput_Modal() && MenuManager_GetStatus() == 0 &&
+                        Script_ActiveCamera() == nullptr) {
+                        Player_PortMouseLookGate(nf::solo_arena::live_agent(local), &yaw, &pitch, &aiming, &zoom);
+                    }
+                    arena_look.update(arena_session->next_local_tick(), nf::solo_arena::round().deaths[local],
+                                      yaw, pitch, aiming, zoom);
+                };
+                update_look();
                 const uint32_t input_budget = arena_pacing->input_budget(scheduled_at, arena_session->next_local_tick());
                 try {
                     for (uint32_t n = 0; n < input_budget && arena_session->can_submit(); ++n) {
-                        if (localhost_duel) localhost_duel->set_local_keys(arena_session->next_local_tick(), local);
+                        if (localhost_duel) localhost_duel->set_local_keys(arena_session->next_local_tick(), local,
+                                                                          opt.arena_test_look);
                         auto* player = nf::solo_arena::live_agent(local);
                         const BLData* info = player != nullptr ? bloke_of(player) : nullptr;
                         const bool aiming = info != nullptr && info->cam_mode == 0 && (anim_of(player)->flags & 1) != 0;
-                        arena_session->submit(Input_CollectLocalTick(local, aiming, ads_effective_zoom(info),
-                                                                     aiming && info->zoom_max > 1.0f), scheduled_at);
+                        arena_session->submit(Input_CollectLocalTick(local, aiming && info->zoom_max > 1.0f), scheduled_at);
                     }
                     if (input_budget != 0) arena_session->flush(scheduled_at);
                 } catch (const std::runtime_error& error) {
@@ -3363,6 +3384,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                     GS_SetRefreshRate(60, 60);
                     gameflow_main();
                     if (GameState.frame != tick) break;
+                    update_look();
                     arena_diagnostics->record_tick(input_lead);
                     ++GameCount;
                     ++vblanks_since_draw;
@@ -3564,8 +3586,8 @@ int nf_app_main(int argc, wchar_t** argv) {
                 // interpolação ainda não mostra ((1 - alpha) dele) mais o que chegou depois do tick (o próximo
                 // Player_Update o aplicará), na câmera e nos desenhos presos a ela (a lista 2: a arma e o clarão). Só
                 // jogando em primeira pessoa, sem câmera de script, sem menu e com o jogador olhando pelo mouse.
-                if (vs.instant_mouse_look && !free_cam && scene_cam == nullptr && MenuManager_GetStatus() == 0 &&
-                    glb_players[presented_player()] != nullptr) {
+                if (!network_arena_started && vs.instant_mouse_look && !free_cam && scene_cam == nullptr &&
+                    MenuManager_GetStatus() == 0 && glb_players[presented_player()] != nullptr) {
                     bool yaw_ok = false, pitch_ok = false, aiming = false;
                     float zoom = 1.0f;
                     if (Player_PortMouseLookGate(glb_players[presented_player()], &yaw_ok, &pitch_ok, &aiming, &zoom)) {
@@ -3601,6 +3623,41 @@ int nf_app_main(int argc, wchar_t** argv) {
                 shown.fov_deg = free_cam ? fov : zoomed_fov(fov);
                 frame.view_proj = view_projection(view0 != nullptr ? view0->camera : MATRIX{}, shown.fov_deg, aspect,
                                                   frame.z_near, frame.z_far);
+            }
+            std::vector<DrawItem> preview_draws;
+            if (network_arena_started && arena_look.active() && !free_cam && scene_cam == nullptr) {
+                PlayerLookDelta fresh;
+                psiInput_PeekMouseLook(presented_player(), &fresh.yaw, &fresh.pitch, arena_look.aiming(), arena_look.zoom());
+                const float rest = interp_mode && !interp.empty() && !interp.cut() ? 1.0f - alpha : 0.0f;
+                const auto look = arena_look.offset(*arena_session, GameState.frame + 1, camera_elevation(shown.m.data()),
+                                                    {rest * rec_mouse_yaw, rest * rec_mouse_pitch}, fresh);
+                if (look.yaw != 0.0f || look.pitch != 0.0f) {
+                    float W[9];
+                    camera_look_delta(shown.m.data(), look.yaw, look.pitch, 1.5707964f, W);
+                    const float* eye = shown.m.data() + 12;
+                    if (interp_mode && !interp.empty()) {
+                        interp.rotate_overlay(W, eye);
+                    } else {
+                        preview_draws.assign(items->begin(), items->end());
+                        for (auto& item : preview_draws) {
+                            if (item.interp.list == 2 && item.mesh >= 0) apply_about_eye(item.world.data(), W, eye);
+                        }
+                        items = &preview_draws;
+                    }
+                    MATRIX cm;
+                    std::memcpy(cm.m, shown.m.data(), sizeof(float) * 16);
+                    frame.view_proj = view_projection(cm, shown.fov_deg, aspect, frame.z_near, frame.z_far);
+                    trick = true;
+                    if (opt.arena_test_look && localhost_duel && !logged_arena_look) {
+                        const uint32_t target = localhost_duel->look_tick();
+                        const auto* queued = arena_session->pending_local_input(target);
+                        if (queued && queued->yaw != 0.0f && GameState.frame < target) {
+                            logged_arena_look = true;
+                            std::printf("localhost_look_preview round=%u simulated=%u queued=%u yaw=%.5f pitch=%.5f interp=%d\n",
+                                        localhost_round, GameState.frame, target, look.yaw, look.pitch, interp_mode);
+                        }
+                    }
+                }
             }
             // Câmera livre (só do port, depuração): a arma da lista 2 fica na cabeça do jogador (Player_PositionGun),
             // não diante desta câmera; sem a limpeza do Z que o jogo faz antes dela, a arma aparece onde está no

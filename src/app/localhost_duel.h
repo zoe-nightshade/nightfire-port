@@ -13,7 +13,8 @@ class LocalhostDuel {
 public:
     LocalhostDuel(uint32_t first_tick, int player_count);
     void before_tick(uint32_t tick);
-    void set_local_keys(uint32_t tick, int slot) const;
+    void set_local_keys(uint32_t tick, int slot, bool test_look) const;
+    uint32_t look_tick() const { return first_tick_ + 24; }
     bool after_tick(uint32_t tick);
 
 private:

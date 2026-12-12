@@ -64,6 +64,7 @@ public:
     bool can_submit() const;
     uint32_t next_local_tick() const { return next_local_; }
     uint32_t local_input_lead() const { return next_local_ - next_play_; }
+    const PlayerTickInput* pending_local_input(uint32_t tick) const { return buffer_.input_at(tick, local_slot_); }
     InputWait input_wait() const;
     const PeerTiming& peer_timing(int slot) const { return peers_[slot].timing; }
     void submit(const PlayerTickInput& input, Time now);

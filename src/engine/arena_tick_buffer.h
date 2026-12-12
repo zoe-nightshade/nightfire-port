@@ -34,6 +34,12 @@ public:
         return required_ != 0 && tick == next_ && frames_[tick % kCapacity].received == required_;
     }
 
+    const PlayerTickInput* input_at(uint32_t tick, int slot) const {
+        if (tick - next_ >= kCapacity) return nullptr;
+        const auto& frame = frames_[tick % kCapacity];
+        return (frame.received & slot_bit(slot)) ? &frame.input[slot] : nullptr;
+    }
+
     bool take(uint32_t tick, TickInputs& output) {
         if (!ready(tick)) return false;
         auto& frame = frames_[tick % kCapacity];

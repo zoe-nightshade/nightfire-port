@@ -89,7 +89,7 @@ void LocalhostDuel::before_tick(uint32_t tick) {
     }
 }
 
-void LocalhostDuel::set_local_keys(uint32_t tick, int slot) const {
+void LocalhostDuel::set_local_keys(uint32_t tick, int slot, bool test_look) const {
     const uint32_t step = tick - first_tick_;
     auto& km = g_psi_keyboard_mouse;
     km.active = true;
@@ -101,6 +101,13 @@ void LocalhostDuel::set_local_keys(uint32_t tick, int slot) const {
     for (int i = 0; i < exchange_count_; ++i) {
         const auto& exchange = exchanges_[i];
         if (exchange.shooter == slot && shooting(step, exchange.fire_step)) km.down[nf::key::LButton] = true;
+    }
+    if (test_look) {
+        km.down[nf::key::RButton] = step >= 22 && step < 32;
+        if (tick == look_tick() || step == 30 || step == 33) {
+            km.look_dx += step == 30 ? -42.0f : 64.0f;
+            km.look_dy -= 16.0f;
+        }
     }
 }
 

@@ -19,6 +19,7 @@
 #include "engine/mini_vehicle.h"
 #include "engine/pickup.h"
 #include "engine/player.h"
+#include "engine/player_ads.h"
 #include "engine/player_weapon.h"
 #include "engine/resetmap.h"
 #include "engine/solo_arena.h"
@@ -107,7 +108,7 @@ void human_state(Hash& state, Hash& inventory, obj_tag* object, int slot, const 
     }
     inventory.add(anim.weapon, anim.next_weapon, anim.prev_weapon, human.last_weapon, human.last_gadget,
                   human.fire_timer, human.burst, human.bullet_out, human.zoom, human.zoom_target,
-                  human.zoom_max, human.recoil_x, human.recoil_y);
+                  human.zoom_max, ads_weight(slot), ads_view_zoom(slot), human.recoil_x, human.recoil_y);
     inventory.range(human.ammo);
     for (const auto& weapon : human.weapons) {
         inventory.add(weapon.have, weapon.rounds, weapon.mode, weapon.variant, weapon.zoom);

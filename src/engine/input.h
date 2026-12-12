@@ -84,7 +84,8 @@ void Input_Init();
 void Input_Ready();
 void Input_Update();
 // Ações após o mapeamento, as curvas analógicas e a inversão. As bordas dos botões são calculadas pelo jogo.
-// yaw/pitch são radianos já ajustados à sensibilidade. pressed contém comandos do port deste tick.
+// yaw/pitch include base device sensitivity and inversion. When mouse_aim_scale is
+// present, ADS and zoom scaling are resolved when the input is used.
 struct PlayerTickInput {
     std::array<float, kActMenuStart> actions{};  // ações de jogo antes das ações de menu
     float yaw = 0.0f;
@@ -92,11 +93,17 @@ struct PlayerTickInput {
     float zoom_steps = 0.0f;
     uint32_t pressed = 0;
     int16_t weapon = -1;  // pedido de seleção direta
+    float mouse_aim_scale = -1.0f;  // -1 indicates an already resolved look delta.
     bool operator==(const PlayerTickInput&) const = default;
+};
+struct PlayerLookDelta {
+    float yaw = 0.0f;
+    float pitch = 0.0f;
 };
 using TickInputs = std::array<PlayerTickInput, 4>;
 // Consome somente os dispositivos locais. O estado e as bordas do jogo ficam para Input_Update.
-PlayerTickInput Input_CollectLocalTick(int player, bool aiming, float zoom, bool wheel_zoom);
+PlayerTickInput Input_CollectLocalTick(int player, bool wheel_zoom);
+PlayerLookDelta Input_ResolveLook(const PlayerTickInput& input, bool aiming, float zoom);
 // Uma fonte fornece todos os slots de um tick. Os slots omitidos no quadro começam neutros.
 using InputTickSource = void (*)(uint32_t tick, TickInputs& input);
 using InputTickReady = bool (*)(uint32_t tick);

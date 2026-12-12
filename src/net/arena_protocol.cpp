@@ -12,7 +12,7 @@
 namespace nf::arena_net {
 namespace {
 
-constexpr uint32_t kProtocol = 0x4e464a09;
+constexpr uint32_t kProtocol = 0x4e464a0a;
 constexpr uint32_t kHello = 1;
 constexpr uint32_t kSetup = 2;
 constexpr uint32_t kSetupAck = 3;
@@ -258,6 +258,9 @@ void validate_input(const PlayerTickInput& input) {
     check_float(input.yaw, 1024.0f);
     check_float(input.pitch, 1024.0f);
     check_float(input.zoom_steps, 256.0f);
+    if (input.mouse_aim_scale != -1.0f && !(input.mouse_aim_scale >= 0.05f && input.mouse_aim_scale <= 4.0f)) {
+        throw std::runtime_error("Invalid Arena mouse aim scale.");
+    }
     if (input.pressed >= (1u << nf::kPortWeaponWheel) || input.weapon < -1 || input.weapon >= kWeaponSlots) {
         throw std::runtime_error("Invalid Arena input command.");
     }
@@ -282,7 +285,8 @@ Packet encode_message(const Message& message) {
     for (float action : input.actions) put(packet, word++, std::bit_cast<uint32_t>(action));
     for (float value : {input.yaw, input.pitch, input.zoom_steps}) put(packet, word++, std::bit_cast<uint32_t>(value));
     put(packet, word++, input.pressed);
-    put(packet, word, uint32_t(input.weapon));
+    put(packet, word++, uint32_t(input.weapon));
+    put(packet, word, std::bit_cast<uint32_t>(input.mouse_aim_scale));
     return packet;
 }
 
@@ -307,9 +311,10 @@ Message decode_message(const Packet& packet) {
     input.pitch = std::bit_cast<float>(get(packet, word++));
     input.zoom_steps = std::bit_cast<float>(get(packet, word++));
     input.pressed = get(packet, word++);
-    const uint32_t weapon = get(packet, word);
+    const uint32_t weapon = get(packet, word++);
     if (weapon != UINT32_MAX && weapon >= kWeaponSlots) throw std::runtime_error("Invalid Arena weapon command.");
     input.weapon = weapon == UINT32_MAX ? -1 : int16_t(weapon);
+    input.mouse_aim_scale = std::bit_cast<float>(get(packet, word));
     validate_input(input);
     return message;
 }

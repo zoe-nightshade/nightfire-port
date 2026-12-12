@@ -14,7 +14,8 @@ import time
 
 def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Address | None,
              desync: bool, startup: str | None, players: int, characters: list[int],
-             fps: list[int] | None, render_stall: bool, input_delay_ticks: int | None) -> None:
+             fps: list[int] | None, render_stall: bool, input_delay_ticks: int | None,
+             look_preview: str | None) -> None:
     bind_address = str(address) if address else "127.0.0.1"
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind((bind_address, 0))
@@ -39,6 +40,12 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
         peers[1][1].append("--arena-test-render-stall")
     if input_delay_ticks is not None:
         peers[0][1].extend(["--arena-input-delay-ticks", str(input_delay_ticks)])
+    if look_preview:
+        peers[1][1].append("--arena-test-look")
+        if look_preview == "off":
+            peers[1][1].append("--no-instant-mouse")
+        if look_preview == "no-interp":
+            peers[1][1].append("--no-interp")
     if desync:
         peers[1][1].append("--arena-test-desync")
     if startup:
@@ -162,7 +169,7 @@ def verify_diagnostics(run: str, local: int, peers: set[int], results: list[str]
 
 def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, players: int,
                 characters: list[int], fps: list[int] | None, render_stall: bool,
-                input_delay_ticks: int | None, diagnostics: bool) -> None:
+                input_delay_ticks: int | None, diagnostics: bool, look_preview: str | None) -> None:
     names = ["host", "guest"] + [f"guest{i}" for i in range(2, players)]
     runs = [(logs / f"{name}.log").read_text(errors="replace") for name in names]
     if startup in ("build", "assets"):
@@ -238,6 +245,20 @@ def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, pl
     print(f"All {players} instances returned to the main menu after {'the host' if players == 2 else 'a guest'} left.")
     if fps or render_stall or input_delay_ticks is not None:
         verify_pacing(runs, names, fps, render_stall, input_delay_ticks)
+    if look_preview:
+        frames = re.findall(
+            r"^localhost_look_preview round=(\d+) simulated=(\d+) queued=(\d+) yaw=(\S+) pitch=(\S+) interp=(\d+)$",
+            runs[1], re.MULTILINE,
+        )
+        if look_preview == "off":
+            if frames:
+                raise RuntimeError("The guest previewed input with instant mouse look disabled")
+        elif [frame[0] for frame in frames] != ["1", "2"] or any(
+                int(simulated) >= int(queued) or abs(float(yaw)) < 0.001 or interp != str(int(look_preview == "on"))
+                for _, simulated, queued, yaw, _, interp in frames):
+            raise RuntimeError("The guest did not preview queued mouse look before its simulation tick")
+        for round_, simulated, queued, _, _, _ in frames:
+            print(f"Guest round {round_}: previewed mouse input for tick {queued} while simulation was at {simulated}.")
     if startup == "slow":
         ready = re.search(r"localhost_ready round=1 tick=\d+ waited=(\d+)", runs[0])
         if not ready or int(ready[1]) < 15:
@@ -261,6 +282,7 @@ def main() -> None:
     parser.add_argument("--fps", type=int, nargs="+", help="Render caps in host and guest process order")
     parser.add_argument("--render-stall", action="store_true", help="Pause rendering for 120 ms on the first guest")
     parser.add_argument("--diagnostics", action="store_true", help="Validate per-round diagnostics in existing logs")
+    parser.add_argument("--look-preview", choices=("on", "off", "no-interp"), help="Inject timed mouse movement on the guest")
     args = parser.parse_args()
     if not 0 <= args.delay_ms <= 500:
         parser.error("--delay-ms must be between 0 and 500")
@@ -270,7 +292,7 @@ def main() -> None:
         parser.error("The fault tests use two players")
     if args.fps and (len(args.fps) != args.players or any(not 10 <= cap <= 1000 for cap in args.fps)):
         parser.error("Supply one render cap between 10 and 1000 for each player")
-    if (args.fps or args.render_stall) and (args.desync or args.startup not in (None, "slow")):
+    if (args.fps or args.render_stall or args.look_preview) and (args.desync or args.startup not in (None, "slow")):
         parser.error("Use render pacing checks with matches that play to completion")
     characters = args.characters if args.characters is not None else [0] * args.players
     if len(characters) != args.players or any(not 0 <= choice < 29 for choice in characters):
@@ -284,9 +306,10 @@ def main() -> None:
         logs = args.logs.resolve()
         if not args.compare_only:
             run_duel(args.app_executable.resolve(), args.disc.resolve(), logs, args.delay_ms, args.address,
-                     args.desync, args.startup, args.players, characters, args.fps, args.render_stall, args.input_delay_ticks)
+                     args.desync, args.startup, args.players, characters, args.fps, args.render_stall, args.input_delay_ticks,
+                     args.look_preview)
         verify_logs(logs, args.delay_ms, args.desync, args.startup, args.players, characters, args.fps, args.render_stall,
-                    args.input_delay_ticks, args.diagnostics or not args.compare_only)
+                    args.input_delay_ticks, args.diagnostics or not args.compare_only, args.look_preview)
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"{error}\nLogs are in {args.logs.resolve()}\n")
 

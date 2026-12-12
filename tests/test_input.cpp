@@ -300,18 +300,44 @@ TEST(input_collects_local_devices_while_simulation_waits_for_a_tick) {
     g_psi_keyboard_mouse.wheel = 1.0f;
     Input_QueueWeapon(0, 6);
     CHECK(!Input_IsTickReady(frame + 1));
-    const auto first = Input_CollectLocalTick(0, true, 2.0f, true);
+    const auto first = Input_CollectLocalTick(0, true);
     CHECK(first.actions[kActForward] == 1.0f && first.actions[kActFire] == 1.0f);
     CHECK(first.yaw != 0.0f && first.zoom_steps == 1.0f);
+    CHECK(first.mouse_aim_scale == nf::controls().mouse_aim_scale);
+    CHECK_NEAR(first.yaw, -8.0f * psiMouseSensitivity, 1e-6);
     CHECK(first.pressed == (1u << nf::kPortReload) && first.weapon == 6);
     CHECK(GameState.frame == frame && GameState.ticks == ticks);
     CHECK(Input_Action(0, kActFire, kActionDown) == 0);
     CHECK(PlayerSetting[0].hold[kActFire] == 0);
 
     world.keys({});
-    const auto second = Input_CollectLocalTick(0, false, 1.0f, false);
+    const auto second = Input_CollectLocalTick(0, false);
     CHECK(second == PlayerTickInput{});
     CHECK(GameState.frame == frame && GameState.ticks == ticks);
+}
+
+TEST(input_resolves_network_mouse_look_at_the_aim_and_zoom_of_the_executing_tick) {
+    InputWorld world;
+    struct ClearSource {
+        ~ClearSource() { Input_SetTickSource(nullptr); }
+    } clear;
+    Input_SetTickSource([](uint32_t, TickInputs& inputs) {
+        inputs[2].yaw = 0.5f;
+        inputs[2].pitch = -0.25f;
+        inputs[2].mouse_aim_scale = 0.5f;
+    });
+    float yaw, pitch;
+    world.tick();
+    Input_TakeLook(2, &yaw, &pitch, true, 2.0f);
+    CHECK(yaw == 0.125f && pitch == -0.0625f);
+    Input_TakeLook(2, &yaw, &pitch, true, 2.0f);
+    CHECK(yaw == 0.0f && pitch == 0.0f);
+    world.tick();
+    Input_TakeLook(2, &yaw, &pitch, true, 4.0f);
+    CHECK(yaw == 0.0625f && pitch == -0.03125f);
+    world.tick();
+    Input_TakeLook(2, &yaw, &pitch, false, 4.0f);
+    CHECK(yaw == 0.5f && pitch == -0.25f);
 }
 
 TEST(input_observer_captures_live_gameplay_inputs_for_replay) {

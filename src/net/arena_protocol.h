@@ -38,7 +38,7 @@ struct Message {
 };
 
 // The TCP prototype uses fixed-size frames. The session only uses Message.
-using Packet = std::array<uint8_t, (2 + kActMenuStart + 5) * sizeof(uint32_t)>;
+using Packet = std::array<uint8_t, (2 + kActMenuStart + 6) * sizeof(uint32_t)>;
 using SetupPacket = std::array<uint8_t, 512>;
 using RoutedPacket = std::array<uint8_t, Packet{}.size() + 2>;
 

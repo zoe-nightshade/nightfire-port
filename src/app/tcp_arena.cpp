@@ -333,14 +333,18 @@ void TcpArena::log_desync(const Desync& mismatch) const {
         for (int slot = 0; slot < kMaxHumans; ++slot) {
             if (!(participants & slot_bit(slot))) continue;
             const auto& input = record.inputs[slot];
-            std::fprintf(stderr, "arena_desync_input tick=%u slot=%d yaw=%08x pitch=%08x zoom=%08x pressed=%08x weapon=%d actions=",
-                         record.tick, slot, bits(input.yaw), bits(input.pitch), bits(input.zoom_steps), input.pressed, input.weapon);
-            const char* separator = "";
+            std::string actions;
+            actions.reserve(input.actions.size() * 9);
             for (float value : input.actions) {
-                std::fprintf(stderr, "%s%08x", separator, bits(value));
-                separator = ",";
+                char word[9];
+                std::snprintf(word, sizeof(word), "%08x", bits(value));
+                if (!actions.empty()) actions += ',';
+                actions += word;
             }
-            std::fputc('\n', stderr);
+            std::fprintf(stderr, "arena_desync_input tick=%u slot=%d yaw=%08x pitch=%08x mouse_aim_scale=%08x "
+                                  "zoom=%08x pressed=%08x weapon=%d actions=%s\n",
+                         record.tick, slot, bits(input.yaw), bits(input.pitch), bits(input.mouse_aim_scale),
+                         bits(input.zoom_steps), input.pressed, input.weapon, actions.c_str());
         }
     }
 }
