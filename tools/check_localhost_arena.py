@@ -13,7 +13,7 @@ import time
 
 
 def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Address | None,
-             desync: bool, startup: str | None, players: int) -> None:
+             desync: bool, startup: str | None, players: int, characters: list[int]) -> None:
     bind_address = str(address) if address else "127.0.0.1"
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind((bind_address, 0))
@@ -29,6 +29,8 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
         name = "guest" if number == 1 else f"guest{number}"
         peers.append((name, ["--arena-join", endpoint, "--arena-delay-ms", str(delay_ms if number == players - 1 else 0),
                             "--width", str(720 + 80 * number), "--fov", str(66 + 6 * number)]))
+    for (_, args), character in zip(peers, characters):
+        args.extend(["--arena-character", str(character)])
     if desync:
         peers[1][1].append("--arena-test-desync")
     if startup:
@@ -92,7 +94,8 @@ def verify_desync(runs: list[str], initial: bool = False) -> None:
         print(f"Both instances detected the participant desync at tick {tick}, recorded inputs, and returned to the main menu.")
 
 
-def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, players: int) -> None:
+def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, players: int,
+                characters: list[int]) -> None:
     names = ["host", "guest"] + [f"guest{i}" for i in range(2, players)]
     runs = [(logs / f"{name}.log").read_text(errors="replace") for name in names]
     if startup in ("build", "assets"):
@@ -116,6 +119,13 @@ def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, pl
         raise RuntimeError(f"Expected matching results for two rounds, got {results}")
     expected_slots = [0, 2, 1, 3][:players]
     expected_mask = sum(1 << slot for slot in expected_slots)
+    rosters = [re.findall(r"^Arena roster: slot=(\d+) skin=([0-9a-f]+) name=([0-9a-f]+)", run, re.MULTILINE)
+               for run in runs]
+    if any(rosters):
+        if [int(slot) for slot, _, _ in rosters[0]] != expected_slots or any(r != rosters[0] for r in rosters[1:]):
+            raise RuntimeError("Peers did not agree on the character roster")
+        if len({(skin, label) for _, skin, label in rosters[0]}) != len(set(characters)):
+            raise RuntimeError("Arena did not preserve the selected character variety")
     seen_slots = []
     for run in runs:
         roster = re.search(r"localhost_peer slot=(\d+) slots=([0-9a-f]+)", run)
@@ -170,6 +180,7 @@ def main() -> None:
     parser.add_argument("--compare-only", action="store_true", help="Compare existing host.log and guest.log")
     parser.add_argument("--desync", action="store_true", help="Verify detection of a deliberate guest-side state change")
     parser.add_argument("--players", type=int, choices=(2, 3, 4), default=2)
+    parser.add_argument("--characters", type=int, nargs="+", help="Character IDs in host and guest join order")
     parser.add_argument("--startup", choices=("slow", "build", "assets", "state"), help="Exercise a guest startup condition")
     args = parser.parse_args()
     if not 0 <= args.delay_ms <= 500:
@@ -178,6 +189,9 @@ def main() -> None:
         parser.error("Choose --desync or --startup")
     if args.players != 2 and (args.desync or args.startup):
         parser.error("The fault tests use two players")
+    characters = args.characters if args.characters is not None else [0] * args.players
+    if len(characters) != args.players or any(not 0 <= choice < 29 for choice in characters):
+        parser.error("Supply one character ID between 0 and 28 for each player")
     if args.compare_only:
         if args.app_executable or args.disc or args.address:
             parser.error("--compare-only accepts --logs, --delay-ms and a fault test option")
@@ -187,8 +201,8 @@ def main() -> None:
         logs = args.logs.resolve()
         if not args.compare_only:
             run_duel(args.app_executable.resolve(), args.disc.resolve(), logs, args.delay_ms, args.address,
-                     args.desync, args.startup, args.players)
-        verify_logs(logs, args.delay_ms, args.desync, args.startup, args.players)
+                     args.desync, args.startup, args.players, characters)
+        verify_logs(logs, args.delay_ms, args.desync, args.startup, args.players, characters)
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"{error}\nLogs are in {args.logs.resolve()}\n")
 

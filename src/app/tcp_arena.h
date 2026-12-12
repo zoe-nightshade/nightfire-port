@@ -20,7 +20,7 @@ inline constexpr std::array<int, kMaxHumans> kTcpArenaSlots{kDefaultHuman, kTcpA
 class TcpArena {
 public:
     TcpArena(bool host, nf::TcpEndpoint endpoint, const nf::arena_net::Setup& setup,
-             const nf::arena_net::Compatibility& identity, unsigned delay_ms);
+             const nf::arena_net::Compatibility& identity, uint32_t character, unsigned delay_ms);
     ~TcpArena();
     TcpArena(const TcpArena&) = delete;
     TcpArena& operator=(const TcpArena&) = delete;

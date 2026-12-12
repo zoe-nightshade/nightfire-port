@@ -317,6 +317,12 @@ TEST(arena_protocol_preserves_assigned_slots_and_relay_routes) {
     CHECK(reports_error([&] { decode_routed(packet); }, "message route"));
 }
 
+TEST(arena_protocol_carries_character_ids_in_distinct_handshake_packets) {
+    CHECK(decode_character(encode_character(0)) == 0);
+    CHECK(decode_character(encode_character(28)) == 28);
+    CHECK(reports_error([] { decode_character(encode_slot(2)); }, "Unexpected Arena handshake"));
+}
+
 TEST(arena_session_detects_initial_mismatch_before_accepting_inputs) {
     using namespace nf::solo_arena;
     Sessions sessions(slot_bit(0) | slot_bit(2));

@@ -55,6 +55,8 @@ Packet encode_setup_ack(bool accepted);
 bool decode_setup_ack(const Packet& packet);
 Packet encode_slot(int slot);
 int decode_slot(const Packet& packet);
+Packet encode_character(uint32_t character);
+uint32_t decode_character(const Packet& packet);
 Packet encode_message(const Message& message);
 Message decode_message(const Packet& packet);
 RoutedPacket encode_routed(const RoutedMessage& message);

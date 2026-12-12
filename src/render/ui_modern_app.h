@@ -34,6 +34,7 @@ namespace nf {
 class FilesBin;
 class Settings;
 class Renderer;
+class Window;
 struct DrawItem;
 struct FrameParams;
 
@@ -50,6 +51,7 @@ public:
     void init(Renderer& renderer, const std::wstring& hd_ui_dir, const std::string& build);
     // O Direct2D funciona (sem ele, o estilo Original).
     bool available() const { return available_; }
+    std::optional<uint32_t> pick_arena_character(Window& window, const FilesBin& files);
     // As opções: a aba OPTIONS da pausa Modern (a pausa do jogo precisa estar aberta); false sem Direct2D.
     bool open(ui::Cat cat);
     bool open_last();

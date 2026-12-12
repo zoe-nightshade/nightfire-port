@@ -1,5 +1,6 @@
 #include "app/tcp_arena.h"
 
+#include <algorithm>
 #include <bit>
 #include <cstdio>
 #include <deque>
@@ -8,6 +9,7 @@
 #include <utility>
 
 #include "engine/resetmap.h"
+#include "game/menu_tables.h"
 #include "net/arena_session.h"
 #include "platform/tcp_socket.h"
 
@@ -18,6 +20,7 @@ using namespace std::chrono_literals;
 using namespace nf::arena_net;
 
 constexpr auto kStartupTimeout = 30s;
+constexpr auto kLobbyTimeout = 120s;
 constexpr size_t kMaxQueuedPackets = kMaxHumans * ArenaTickBuffer::kCapacity;
 using Deadline = std::chrono::steady_clock::time_point;
 
@@ -37,6 +40,20 @@ void validate_setup(const Setup& setup) {
             throw std::runtime_error("Missing shared Arena player controls.");
         }
     }
+}
+
+const ArenaMenuChoice& get_character(uint32_t choice) {
+    const auto& characters = arena_characters();
+    const auto found = std::find_if(characters.begin(), characters.end(), [choice](const ArenaMenuChoice& character) {
+        return character.value == choice && character.skin != 0;
+    });
+    if (found == characters.end()) throw std::runtime_error("Unknown Arena character ID " + std::to_string(choice) + ".");
+    return *found;
+}
+
+void set_character(ParticipantConfig& player, const ArenaMenuChoice& character) {
+    player.skin = character.skin;
+    player.name_label = character.name_label;
 }
 
 void transfer(TcpSocket& socket, std::span<uint8_t> packet, bool write, Deadline deadline) {
@@ -129,54 +146,84 @@ private:
 // messages between guests without changing their tick or round.
 class TcpArenaTransport final : public ArenaTransport {
 public:
-    Setup host(TcpEndpoint endpoint, const Setup& selected, const Compatibility& identity) {
+    Setup host(TcpEndpoint endpoint, Setup selected, const Compatibility& identity, uint32_t choice) {
         validate_setup(selected);
         local_ = kDefaultHuman;
         slots_ = selected.rules.occupied_slots();
-        auto setup = encode_setup(selected);
+        set_character(selected.rules.roster[local_], get_character(choice));
         TcpListener listener(endpoint);
-        const auto deadline = std::chrono::steady_clock::now() + kStartupTimeout;
+        const auto lobby_deadline = std::chrono::steady_clock::now() + kLobbyTimeout;
+        std::array<std::unique_ptr<TcpSocket>, kMaxHumans> guests;
         int connected = 1;
         for (int slot : kTcpArenaSlots) {
             if (!remote(slot)) continue;
-            auto socket = listener.accept(deadline);
+            auto& socket = guests[slot];
+            socket = listener.accept(lobby_deadline);
+            const auto deadline = std::min(lobby_deadline, std::chrono::steady_clock::now() + kStartupTimeout);
             exchange_compatibility(*socket, identity, deadline);
             auto assignment = encode_slot(slot);
             transfer(*socket, assignment, true, deadline);
+            Packet selection{};
+            transfer(*socket, selection, false, deadline);
+            set_character(selected.rules.roster[slot], get_character(decode_character(selection)));
+            std::printf("Arena lobby: %d of %d players connected.\n", ++connected, std::popcount(slots_));
+        }
+        auto setup = encode_setup(selected);
+        const auto deadline = std::chrono::steady_clock::now() + kStartupTimeout;
+        for (auto& socket : guests) {
+            if (!socket) continue;
             transfer(*socket, setup, true, deadline);
+        }
+        for (int slot : kTcpArenaSlots) {
+            auto& socket = guests[slot];
+            if (!socket) continue;
             Packet ack{};
             transfer(*socket, ack, false, deadline);
             if (!decode_setup_ack(ack)) throw std::runtime_error("An Arena guest rejected the host's match setup.");
             links_[slot] = std::make_unique<TcpLink>(std::move(socket));
-            std::printf("Arena lobby: %d of %d players connected.\n", ++connected, std::popcount(slots_));
         }
         return selected;
     }
 
-    Setup join(TcpEndpoint endpoint, const Compatibility& identity) {
+    Setup join(TcpEndpoint endpoint, const Compatibility& identity, uint32_t choice) {
+        const auto& character = get_character(choice);
         auto socket = std::make_unique<TcpSocket>(endpoint);
         const auto deadline = std::chrono::steady_clock::now() + kStartupTimeout;
         exchange_compatibility(*socket, identity, deadline);
         Packet assignment{};
         transfer(*socket, assignment, false, deadline);
+        local_ = decode_slot(assignment);
+        if (local_ == kDefaultHuman) throw std::runtime_error("The host assigned an unavailable Arena slot.");
+        auto selection = encode_character(choice);
+        transfer(*socket, selection, true, deadline);
         SetupPacket packet{};
-        transfer(*socket, packet, false, deadline);
+        transfer(*socket, packet, false, std::chrono::steady_clock::now() + kLobbyTimeout + kStartupTimeout);
+        const auto ack_deadline = std::chrono::steady_clock::now() + kStartupTimeout;
         Setup setup;
         try {
             setup = decode_setup(packet);
             validate_setup(setup);
-            local_ = decode_slot(assignment);
             slots_ = setup.rules.occupied_slots();
-            if (local_ == kDefaultHuman || !setup.rules.occupied(local_)) {
+            if (!setup.rules.occupied(local_)) {
                 throw std::runtime_error("The host assigned an unavailable Arena slot.");
+            }
+            for (int slot : kTcpArenaSlots) {
+                if (!setup.rules.occupied(slot)) continue;
+                const auto& player = setup.rules.roster[slot];
+                const auto matches = [&](const ArenaMenuChoice& entry) {
+                    return entry.skin != 0 && player.skin == entry.skin && player.name_label == entry.name_label;
+                };
+                if (slot == local_ ? !matches(character) : !std::ranges::any_of(arena_characters(), matches)) {
+                    throw std::runtime_error("The host sent an invalid Arena character roster.");
+                }
             }
         } catch (const std::runtime_error&) {
             auto ack = encode_setup_ack(false);
-            transfer(*socket, ack, true, deadline);
+            transfer(*socket, ack, true, ack_deadline);
             throw;
         }
         auto ack = encode_setup_ack(true);
-        transfer(*socket, ack, true, deadline);
+        transfer(*socket, ack, true, ack_deadline);
         links_[kDefaultHuman] = std::make_unique<TcpLink>(std::move(socket));
         return setup;
     }
@@ -248,15 +295,17 @@ struct TcpArena::State {
     Setup setup;
     ArenaSession session;
 
-    State(bool host, TcpEndpoint endpoint, const Setup& selected, const Compatibility& identity, unsigned delay_ms)
-        : setup(host ? transport.host(endpoint, selected, identity) : transport.join(endpoint, identity)),
+    State(bool host, TcpEndpoint endpoint, const Setup& selected, const Compatibility& identity, uint32_t character,
+          unsigned delay_ms)
+        : setup(host ? transport.host(endpoint, selected, identity, character) : transport.join(endpoint, identity, character)),
           session(transport, transport.local_slot(), setup.rules.occupied_slots(), std::chrono::milliseconds(delay_ms)) {}
 };
 
 const Rules& TcpArena::rules() const { return setup().rules; }
 
-TcpArena::TcpArena(bool host, TcpEndpoint endpoint, const Setup& setup, const Compatibility& identity, unsigned delay_ms)
-    : state_(std::make_unique<State>(host, endpoint, setup, identity, delay_ms)) {}
+TcpArena::TcpArena(bool host, TcpEndpoint endpoint, const Setup& setup, const Compatibility& identity, uint32_t character,
+                   unsigned delay_ms)
+    : state_(std::make_unique<State>(host, endpoint, setup, identity, character, delay_ms)) {}
 
 TcpArena::~TcpArena() = default;
 const Setup& TcpArena::setup() const { return state_->setup; }

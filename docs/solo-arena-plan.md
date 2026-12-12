@@ -2,7 +2,7 @@
 
 ## Multiplayer setup
 
-From the main menu, select **Multiplayer**, confirm **1 player**, pick a map, select a scenario and choose **Bond**. In the team scenarios, select **MI6** or **Phoenix** before choosing your character. Set your health handicap and select **Continue** to open **Match options**.
+From the main menu, select **Multiplayer**, confirm **1 player**, pick a map, select a scenario and choose a character. In the team scenarios, select **MI6** or **Phoenix** before choosing your character. Set your health handicap and select **Continue** to open **Match options**.
 
 Skyrail, Fort Knox, Snow Blind, Phoenix Base, Atlantis, Missile Silo, and Sub Pen support up to four bots. Ravine opens for solo exploration because the disc has no bot navigation graph for that map. To explore any other map alone, turn off all bot slots and choose **Explore arena**.
 
@@ -123,6 +123,8 @@ Run the same build and disc in two terminals on the same computer. Start the hos
 
 Set `nightfire` to the app executable and `disc` to the ISO path. The command line lets the host choose the map, score limit, and seed. Omit the map to use Skyrail, or use `--arena-seed` to reproduce a match. Arena supports two to four human players with one first-person view per app.
 
+Each host and guest sees **Choose Character** before connecting. Pick from the multiplayer roster on the disc using the mouse, the arrow keys and Enter, or the controller. Escape backs out. Confirm the host's character first so the lobby starts listening. You can also use `--arena-character 0` to pick Bond directly or provide another numeric character ID for automated runs.
+
 Add `--arena-players 3` or `--arena-players 4` to the host command. Run the same guest command once per additional player. The count includes the host and defaults to two. Each guest connects only to the host, which assigns a player slot and relays messages between guests.
 
 Every player can choose **Play again** on the results screen to replay with the same setup and seed. The rematch starts once everyone has agreed. During a match, Escape or the controller's Start button opens the leave confirmation while the match continues. If one player leaves or disconnects, the session ends and the remaining players return to the main menu.
@@ -135,11 +137,11 @@ The session in `src/net/arena_session.cpp` accepts complete messages from reliab
 
 Run `python3 tools/check_localhost_arena.py "$nightfire" "$disc" --logs build/localhost-duel --delay-ms 110` for a scripted Skyrail duel and rematch over actual sockets. Both app processes use the local input collector. The test checks movement, gunfire, reciprocal kills, respawns, and the final 2–1 result in each round. It compares each tick while delaying the guest's outgoing input. It also checks that both players return to the main menu when the host leaves after the rematch.
 
-Add `--players 3` or `--players 4` to run a full match and rematch with more instances. The checker compares all traces and scores, verifies distinct assigned slots, and checks that everyone returns to the menu when a guest leaves.
+Add `--players 3` or `--players 4` to run a full match and rematch with more instances. The checker compares all traces and scores, verifies distinct assigned slots, and checks that everyone returns to the menu when a guest leaves. Supply `--characters 0 1 2 3` with `--players 4` to exercise four different character selections and verify each model loads in both rounds.
 
 ### Direct-IP Arena on a LAN or VPN
 
-Use the same build and supported disc on every computer. Set `endpoint` to the host's IPv4 address on the shared network and a free TCP port. Use that same value on every guest. The host binds to the address you provide and gives the lobby up to 30 seconds to fill.
+Use the same build and supported disc on every computer. Set `endpoint` to the host's IPv4 address on the shared network and a free TCP port. Use that same value on every guest. The host binds to the address you provide and gives the lobby up to two minutes to fill after the host confirms their character.
 
 ```sh
 endpoint=192.168.1.20:24680
@@ -153,7 +155,7 @@ For a native two-process test on one machine, add `--address 192.168.1.20` to th
 
 ```sh
 "$nightfire" --disc "$disc" --arena-host "$endpoint" --arena-test-duel --arena-seed 0x52cb9df2 --novsync --width 640 --height 480 > host.log 2>&1
-"$nightfire" --disc "$disc" --arena-join "$endpoint" --arena-delay-ms 110 --novsync --width 800 --height 480 --fov 72 > guest.log 2>&1
+"$nightfire" --disc "$disc" --arena-join "$endpoint" --arena-character 0 --arena-delay-ms 110 --novsync --width 800 --height 480 --fov 72 > guest.log 2>&1
 ```
 
 Put both logs in one directory and compare them with `python3 tools/check_localhost_arena.py --compare-only --logs <directory> --delay-ms 110`. A two-machine playtest, a host/join menu, reconnecting to an interrupted match, and broader determinism coverage remain open.
@@ -162,7 +164,7 @@ Put both logs in one directory and compare them with `python3 tools/check_localh
 
 Both apps exchange the protocol version, a simulation build ID derived from shared source files, and fingerprints of the complete `ACTION.ELF` and `FILES.BIN` bytes. The fingerprints depend on game bytes, so equivalent ISO and extracted copies match. An incompatible build or game-data error appears in the terminal before the map loads.
 
-The host sends the map and the engine's full `Rules` configuration, including the roster, scenario, character and team selections, bot settings, gameplay controls, weapons, and environment options. Each guest validates and acknowledges it before loading. The launcher currently accepts Arena with two to four humans. Each round, including a rematch, starts only after the peers agree on the initial simulation hash.
+Each guest submits its character ID after receiving a slot. The host resolves the selections against the disc roster and sends every guest the completed roster, map, and full `Rules` configuration. Each guest checks its own choice and validates the roster before loading. Each round, including a rematch with the same characters, starts only after the peers agree on the initial simulation hash.
 
 Add `--startup slow`, `--startup build`, `--startup assets`, or `--startup state` to the desktop checker to test startup with a slow-loading guest or deliberately mismatched data. The normal scripted duel verifies that both apps use the host's selected health, duration, and Team ID settings on both rounds.
 

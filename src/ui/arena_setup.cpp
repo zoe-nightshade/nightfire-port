@@ -115,6 +115,7 @@ void ArenaSetup::open(std::vector<Entry> maps, std::vector<Entry> scenarios, std
     maps_ = std::move(maps);
     scenarios_ = std::move(scenarios);
     characters_ = std::move(characters);
+    character_picker_ = false;
     weapon_sets_ = std::move(weapon_sets);
     weapon_preview_ = std::move(preview);
     catalog_choices_.clear();
@@ -128,7 +129,7 @@ void ArenaSetup::open(std::vector<Entry> maps, std::vector<Entry> scenarios, std
     focus_ = first_ = bot_slot_ = 0;
     nav_.reset();
     if (scenarios_.empty()) scenarios_.push_back({kArenaScenario, L"Arena", {}});
-    if (characters_.empty()) characters_.push_back({0, L"Bond", {}, 0, solo_arena::kBondSkin});
+    if (characters_.empty()) characters_.push_back({0, L"Bond", {}, 0, solo_arena::kPlayerBondSkin});
     open_ = !maps_.empty();
     if (!open_ || resume.level == 0) return;
 
@@ -143,9 +144,25 @@ void ArenaSetup::open(std::vector<Entry> maps, std::vector<Entry> scenarios, std
     go(Page::Map, int(map - maps_.begin()));
     go(Page::Scenario, int(scenario - scenarios_.begin()));
     if (resume.rules.team_game()) go(Page::Team, resume.rules.roster[nf::solo_arena::kDefaultHuman].team == Team::MI6 ? 0 : 1);
-    go(Page::Character);
+    const auto& player = setup_.rules.roster[solo_arena::kDefaultHuman];
+    const auto character = std::find_if(characters_.begin(), characters_.end(), [&](const Entry& entry) {
+        return entry.skin == player.skin && entry.name_label == player.name_label;
+    });
+    go(Page::Character, character == characters_.end() ? 0 : int(character - characters_.begin()));
     go(Page::Handicap, 1);
     go(Page::Options);
+}
+
+void ArenaSetup::open_character_picker(std::vector<Entry> characters) {
+    characters_ = std::move(characters);
+    maps_.clear();
+    history_.clear();
+    character_picker_ = true;
+    character_choice_.reset();
+    page_ = Page::Character;
+    focus_ = first_ = 0;
+    nav_.reset();
+    open_ = !characters_.empty();
 }
 
 std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
@@ -171,8 +188,9 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
                                      entry.id == kProtectionScenario || entry.id == kGoldenEyeScenario ||
                                      entry.id == kAssassinationScenario ||
                                      is_hill_scenario(entry.id));
+            const bool character = action == Character || action == BotCharacter;
             const bool enabled = needs_bots ? !ravine :
-                                 action == Map || (action == BotCharacter ? entry.skin != 0 : entry.id == allowed);
+                                 action == Map || (character ? entry.skin != 0 : entry.id == allowed);
             list.push_back({entry.title, enabled ? action : Locked,
                             enabled ? L"" : (needs_bots ? text(PcText::ArenaUnavailable) : later),
                             needs_bots && ravine ? text(PcText::ArenaNoBots) : entry.description, entry.image, entry.id});
@@ -401,20 +419,26 @@ solo_arena::Launch ArenaSetup::choose(const Row& row) {
             go(Page::Character);
             break;
         }
-        case Character: go(Page::Handicap); break;
         case Bots: go(Page::Bots); break;
         case BotSlot:
             bot_slot_ = int(row.id);
             go(Page::BotCharacter, int(&bot_character(setup_.rules.roster[solo_arena::bot_participant(bot_slot_)]) - characters_.data()));
             break;
+        case Character:
         case BotCharacter: {
             const auto character = std::find_if(characters_.begin(), characters_.end(),
                                                 [&](const Entry& entry) { return entry.id == row.id; });
             if (character != characters_.end()) {
-                auto& bot = setup_.rules.roster[solo_arena::bot_participant(bot_slot_)];
-                bot.skin = character->skin;
-                bot.name_label = character->name_label;
-                go(Page::BotSettings);
+                if (character_picker_) {
+                    character_choice_ = character->id;
+                    close();
+                    break;
+                }
+                const bool bot = row.action == BotCharacter;
+                auto& player = setup_.rules.roster[bot ? solo_arena::bot_participant(bot_slot_) : solo_arena::kDefaultHuman];
+                player.skin = character->skin;
+                player.name_label = character->name_label;
+                go(bot ? Page::BotSettings : Page::Handicap);
             }
             break;
         }

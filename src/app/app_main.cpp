@@ -45,6 +45,7 @@
 //   --solo-arena <hash>   abre uma arena solo do disco com um bot nas fases compatíveis
 //   --arena-host <porta|IP:porta> / --arena-join <porta|IP:porta>: Arena TCP
 //   --arena-players <2|3|4>: total de jogadores definido pelo host (padrão 2)
+//   --arena-character <id>: escolhe um personagem da Arena sem abrir a tela
 //   --level <hash>        começa direto nessa fase (sem o menu principal); sem ele, o menu principal do jogo
 //                         (07000048: idioma, cartão, "Press START", o menu, os codinomes e o mapa das missões)
 //   --save-dir <pasta>    a pasta do cartão de memória (os perfis; padrão: saves\ ao lado do executável). Com
@@ -332,6 +333,7 @@ struct Options {
     std::optional<nf::TcpEndpoint> arena_endpoint;
     bool arena_host = false;
     std::optional<int> arena_players;
+    std::optional<uint32_t> arena_character;
     bool arena_test_duel = false;
     bool arena_test_desync = false;
     ArenaStartupTest arena_startup_test = ArenaStartupTest::None;
@@ -823,6 +825,13 @@ Options parse_args(int argc, wchar_t** argv) {
             }
             o.arena_players = int(count.front() - L'0');
         }
+        else if (a == L"--arena-character") {
+            const std::wstring id = next();
+            if (id.empty() || id.size() > 2 || id.find_first_not_of(L"0123456789") != id.npos) {
+                throw std::runtime_error("Use a numeric character ID with --arena-character.");
+            }
+            o.arena_character = uint32_t(std::stoul(id));
+        }
         else if (a == L"--arena-seed") {
             const std::wstring seed = next();
             size_t consumed = 0;
@@ -1005,7 +1014,7 @@ Options parse_args(int argc, wchar_t** argv) {
         o.command_line = true;
         o.can_save_settings = false;
         nf::g_controls_persist = false;
-    } else if (o.arena_players || o.arena_seed || o.arena_test_duel || o.arena_test_desync ||
+    } else if (o.arena_players || o.arena_character || o.arena_seed || o.arena_test_duel || o.arena_test_desync ||
                o.arena_startup_test != ArenaStartupTest::None ||
                o.arena_delay_ms != 0 ||
                o.arena_score_limit != nf::solo_arena::kScoreLimit) {
@@ -2052,6 +2061,16 @@ int nf_app_main(int argc, wchar_t** argv) {
         launcher_start.shift = !opt.setup && found.ok() && !opt.command_line && !opt.show_launcher && os::key_held(nf::key::Shift);
         const nf::ui::LauncherReason launcher_reason = nf::ui::launcher_reason(launcher_start);
         const bool need_setup = launcher_reason != nf::ui::LauncherReason::None;
+        std::optional<FilesBin> game_files;
+        const auto install_disc = [&](const std::shared_ptr<const nf::DiscSource>& disc) {
+            game_files.emplace(disc);
+            if (!install_files(*game_files)) throw std::runtime_error("não consegui abrir o FILES.BIN");
+            std::string tables_error;
+            if (!install_game_tables(*disc, &tables_error)) {
+                throw std::runtime_error("construtores estáticos do ACTION.ELF: " + tables_error);
+            }
+        };
+        std::unique_ptr<Window> game_window;
         std::unique_ptr<nf::solo_arena::TcpArena> network_arena;
         if (opt.arena_endpoint) {
             if (need_setup) throw std::runtime_error("Select the disc before starting a network Arena match.");
@@ -2075,6 +2094,29 @@ int nf_app_main(int argc, wchar_t** argv) {
                 if (opt.arena_test_duel) rules.roster[slot].health = 30;
             }
             try {
+                install_disc(found.source);
+                uint32_t character = opt.arena_character.value_or(0);
+                if (!opt.arena_character && !opt.arena_test_duel && !opt.arena_test_desync &&
+                    opt.arena_startup_test == ArenaStartupTest::None && opt.screenshot.empty() && opt.bench == 0.0f) {
+                    game_window = std::make_unique<Window>(L"Nightfire PC — Choose Character", opt.width, opt.height,
+                                                          opt.window_mode != nf::WindowMode::Windowed);
+                    Renderer picker_renderer(game_window->native_handle(), game_window->width(), game_window->height(),
+                                             opt.vsync, false);
+                    std::wstring hd_dir = UiHdApp::find_dir(opt.hd_ui.dir, found.source->folder());
+                    if (hd_dir.empty() && found.source->kind() == nf::DiscKind::Packed) {
+                        hd_dir = nf::extract_packed_extras(*found.source, "PORT/HD_UI");
+                    }
+                    ModernUiApp picker;
+                    picker.init(picker_renderer, hd_dir, NF_PORT_BUILD);
+                    Mem_Init();
+                    Txt_SetLanguage(TXTLANG_USA);
+                    const auto picked = picker.pick_arena_character(*game_window, *game_files);
+                    Txt_ReleaseLanguage();
+                    if (!picked) return 0;
+                    character = *picked;
+                    game_window->set_title(opt.arena_host ? L"Nightfire PC — Waiting for Arena players"
+                                                          : L"Nightfire PC — Joining Arena");
+                }
                 console_write("Checking Arena game data.\n");
                 nf::arena_net::Compatibility identity{NF_ARENA_SIM_ID, nf::arena_net::fingerprint_assets(*found.source)};
                 if (opt.arena_startup_test == ArenaStartupTest::DifferentBuild) {
@@ -2085,7 +2127,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                     ? "Waiting for " + std::to_string(player_count - 1) + " Arena guest(s) on " + opt.arena_endpoint->text() + ".\n"
                     : "Joining the Arena host at " + opt.arena_endpoint->text() + ".\n");
                 network_arena = std::make_unique<TcpArena>(opt.arena_host, *opt.arena_endpoint, setup, identity,
-                                                         opt.arena_delay_ms);
+                                                         character, opt.arena_delay_ms);
             } catch (const std::runtime_error& error) {
                 std::fprintf(stderr, "Arena startup: %s\n", error.what());
                 return 1;
@@ -2103,6 +2145,11 @@ int nf_app_main(int argc, wchar_t** argv) {
             }
             std::printf("Arena player %d of %d.\n", number,
                         std::popcount(network_arena->rules().occupied_slots()));
+            for (const int slot : kTcpArenaSlots) {
+                if (!network_arena->rules().occupied(slot)) continue;
+                const auto& player = network_arena->rules().roster[slot];
+                std::printf("Arena roster: slot=%d skin=%08x name=%08x\n", slot, player.skin, player.name_label);
+            }
         }
         if (need_setup && opt.d3d9ff) {
             os::show_error(L"Nightfire PC", pc_text(PcText::SuErrTitle) + L"\n" + nf::ui::setup_problem_text(found.check));
@@ -2121,7 +2168,13 @@ int nf_app_main(int argc, wchar_t** argv) {
         }
         const bool scripted = !opt.screenshot.empty() || opt.bench > 0.0f || test_localhost;
 
-        Window window(L"Nightfire PC", opt.width, opt.height, opt.window_mode != nf::WindowMode::Windowed);
+        if (!game_window) {
+            game_window = std::make_unique<Window>(L"Nightfire PC", opt.width, opt.height,
+                                                   opt.window_mode != nf::WindowMode::Windowed);
+        } else {
+            game_window->set_title(L"Nightfire PC");
+        }
+        Window& window = *game_window;
         // Capturas fora da tela, no tamanho pedido (a janela não passa da área de trabalho); o --bench com --offscreen.
         const bool offscreen = !opt.screenshot.empty() || (opt.bench > 0.0f && opt.offscreen) || test_localhost;
         const int view_w = offscreen ? opt.width : window.width();
@@ -2249,8 +2302,8 @@ int nf_app_main(int argc, wchar_t** argv) {
                                       " versao " + (found.check.boot_id.empty() ? std::string("-") : found.check.boot_id) +
                                       (found.check.unverified ? " (nao conferida)" : "");
 
-        FilesBin files(disc);
-        if (!install_files(files)) throw std::runtime_error("não consegui abrir o FILES.BIN");
+        if (!game_files) install_disc(disc);
+        const FilesBin& files = *game_files;
         // O som: o driver do IOP lê a pasta PS2\ do disco; a saída é o XAudio2, um WAV (--audio-dump) ou nada
         // (--no-audio, e as capturas).
         nf::sfx_iop_set_disc(disc);
@@ -2265,10 +2318,6 @@ int nf_app_main(int argc, wchar_t** argv) {
             nf::audio_out_open_dump(opt.audio_dump);
         } else if (!opt.no_audio && !scripted) {
             nf::audio_out_open_device();
-        }
-        std::string tables_error;
-        if (!install_game_tables(*disc, &tables_error)) {
-            throw std::runtime_error("construtores estáticos do ACTION.ELF: " + tables_error);
         }
         // Depuração: todas as missões cumpridas com platina nos perfis padrão.
         if (opt.unlock_all) Menu_PortUnlockAll();
@@ -2793,6 +2842,15 @@ int nf_app_main(int argc, wchar_t** argv) {
                     std::printf("localhost_rules round=%u duration=%d team_id=%d health=%d,%d\n", localhost_round,
                                 rules.duration_minutes, rules.team_id, rules.roster[nf::solo_arena::kDefaultHuman].health,
                                 rules.roster[nf::solo_arena::kTcpArenaGuest].health);
+                    for (const int slot : nf::solo_arena::kTcpArenaSlots) {
+                        if (!rules.occupied(slot)) continue;
+                        const auto& player = rules.roster[slot];
+                        auto* agent = nf::solo_arena::live_agent(slot);
+                        const void* expected_skin = hashtable_getitem(player.skin);
+                        if (!expected_skin || !agent || nf::raw(anim_of(agent)->skin) != expected_skin) {
+                            throw std::runtime_error("Arena slot " + std::to_string(slot) + " did not load its selected character.");
+                        }
+                    }
                 }
             }
             const bool network_arena_playing = network_arena_started && !nf::solo_arena::finished();

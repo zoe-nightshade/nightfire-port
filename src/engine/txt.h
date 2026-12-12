@@ -65,6 +65,7 @@ extern TxtGuards g_txt_guards;
 void Txt_LanguageInit(int8_t cold);
 void Txt_LoadLanguage();
 void Txt_SetLanguage(int32_t language);
+void Txt_ReleaseLanguage();
 int32_t Txt_GetLanguage();
 char* Txt_BindLabel(uint32_t label, int8_t lock);
 char* Txt_GetStringFromHeap(int8_t lock);

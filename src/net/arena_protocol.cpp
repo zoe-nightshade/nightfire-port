@@ -12,11 +12,12 @@
 namespace nf::arena_net {
 namespace {
 
-constexpr uint32_t kProtocol = 0x4e464a06;
+constexpr uint32_t kProtocol = 0x4e464a07;
 constexpr uint32_t kHello = 1;
 constexpr uint32_t kSetup = 2;
 constexpr uint32_t kSetupAck = 3;
 constexpr uint32_t kPlayerSlot = 4;
+constexpr uint32_t kCharacter = 5;
 constexpr size_t kBuildDigits = 64;
 constexpr size_t kAssetWord = 2 + kBuildDigits / sizeof(uint32_t);
 constexpr unsigned kKindBits = 3;
@@ -230,6 +231,19 @@ int decode_slot(const Packet& packet) {
     const auto slot = get(packet, 2);
     if (slot >= solo_arena::kMaxHumans) throw std::runtime_error("Invalid Arena player slot.");
     return int(slot);
+}
+
+Packet encode_character(uint32_t character) {
+    Packet packet{};
+    put(packet, 0, kProtocol);
+    put(packet, 1, kCharacter);
+    put(packet, 2, character);
+    return packet;
+}
+
+uint32_t decode_character(const Packet& packet) {
+    require_header(packet, kCharacter);
+    return get(packet, 2);
 }
 
 void validate_input(const PlayerTickInput& input) {

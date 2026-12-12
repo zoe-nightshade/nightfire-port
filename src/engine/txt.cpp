@@ -179,6 +179,13 @@ void Txt_SetLanguage(int32_t language) {
     Txt_LoadLanguage();
 }
 
+void Txt_ReleaseLanguage() {
+    if (BankData != nullptr) Mem_Free(&BankData);
+    if (Bank != nullptr) Mem_Free(&Bank);
+    if (FixupTable != nullptr) Mem_Free(&FixupTable);
+    NumEntries = NumFixups = 0;
+}
+
 // [decomp] 0x001cad58 Txt_GetLanguage
 int32_t Txt_GetLanguage() { return SelLang; }
 

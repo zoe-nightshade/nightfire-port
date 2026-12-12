@@ -78,6 +78,7 @@ TEST(arena_setup_opens_playable_flow_and_launches_selected_rules) {
     CHECK(ui.setup.page() == Page::Scenario);
     ui.press(nf::key::Return);
     CHECK(ui.setup.page() == Page::Character);
+    ui.press(nf::key::Down);
     ui.press(nf::key::Return);
     CHECK(ui.setup.page() == Page::Handicap);
     ui.press(nf::key::Right);
@@ -129,12 +130,33 @@ TEST(arena_setup_opens_playable_flow_and_launches_selected_rules) {
     const auto launch = ui.press(nf::key::Return);
     CHECK(launch.level == 0x07000024 && launch.rules.roster[nf::solo_arena::bot_participant(0)].enabled && launch.rules.roster[nf::solo_arena::bot_participant(0)].health == 75);
     CHECK(launch.rules.score_limit == 4 && launch.rules.roster[nf::solo_arena::kDefaultHuman].health == 125);
+    const auto& player = launch.rules.roster[nf::solo_arena::kDefaultHuman];
+    CHECK(player.skin == 0x50000a5 && player.name_label == 0x21b);
     CHECK(launch.rules.weapon_set == 1 && launch.rules.spawn_mode == nf::solo_arena::SpawnMode::Far);
     CHECK(!launch.rules.team_id);
     CHECK(launch.rules.fixed_gun_emplacements && launch.rules.explosive_scenery);
     CHECK(!launch.rules.grapple);
     CHECK(launch.rules.mini_vehicles == nf::solo_arena::MiniVehicles::Helicopters);
     CHECK(!ui.setup.active());
+}
+
+TEST(arena_character_picker_returns_selected_id_and_supports_cancellation) {
+    SetupInput ui;
+    const std::vector<ArenaSetup::Entry> characters{
+        {0, L"Bond", {}, 0, nf::solo_arena::kBondSkin}, {7, L"Drake", {}, 0, 0x50000a5, 0x21b}};
+    ui.setup.open_character_picker(characters);
+    CHECK(ui.setup.active());
+    ui.press(nf::key::Down);
+    ui.press(nf::key::Return);
+    CHECK(!ui.setup.active());
+    CHECK(ui.setup.character_choice() == 7);
+    ui.setup.open_character_picker(characters);
+    ui.press(nf::key::Escape);
+    CHECK(!ui.setup.active());
+    CHECK(!ui.setup.character_choice());
+    ui.setup.open_character_picker(characters);
+    ui.press(nf::key::Return);
+    CHECK(ui.setup.character_choice() == 0);
 }
 
 TEST(arena_setup_ravine_and_back_keep_the_expected_flow) {

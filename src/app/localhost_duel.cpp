@@ -53,7 +53,8 @@ LocalhostDuel::LocalhostDuel(uint32_t first_tick, int player_count)
         return;
     }
     for (int i = 0; i < exchange_count_; ++i) {
-        const uint32_t setup = 125 + 235 * uint32_t(i);
+        // Leave time for the last possible shot in the burst and a full respawn.
+        const uint32_t setup = 125 + 320 * uint32_t(i);
         exchanges_[i] = {kTcpArenaSlots[i % player_count_], kTcpArenaSlots[(i + 1) % player_count_], setup, setup + 30};
     }
 }
@@ -63,7 +64,28 @@ void LocalhostDuel::before_tick(uint32_t tick) {
     if (step == 0) face_each_other(kDefaultHuman, kTcpArenaGuest);
     for (int i = 0; i < exchange_count_; ++i) {
         const auto& exchange = exchanges_[i];
-        if (step == exchange.setup_step) face_each_other(exchange.shooter, exchange.target);
+        if (step == exchange.setup_step) {
+            face_each_other(exchange.shooter, exchange.target);
+            // Keep the other two players clear of the firing lane between exchanges.
+            _VECTOR waiting[] = {{29.451f, 1.130f, 73.102f, 1.0f}, {36.471f, 1.427f, 85.887f, 1.0f}};
+            _VECTOR rotation{};
+            int position = 0;
+            for (int j = 0; j < player_count_; ++j) {
+                const int slot = kTcpArenaSlots[j];
+                if (slot == exchange.shooter || slot == exchange.target) continue;
+                if (auto* obj = live_agent(slot)) Player_StandAtNewPosition(obj, &waiting[position++], &rotation, 0);
+            }
+        }
+        if (player_count_ <= 2 || step < exchange.fire_step || step >= exchange.fire_step + 110) continue;
+        auto* shooter = live_agent(exchange.shooter);
+        auto* target = live_agent(exchange.target);
+        if (!shooter || !target) continue;
+        // Aim inside the body hit volume even when the selected characters stand at different heights.
+        _VECTOR eye{};
+        Player_GetHeadPos(&eye, shooter, nullptr);
+        const float range = std::sqrt(Vec_SqDist2D(&eye, &target->pos));
+        auto* player = bloke_of(shooter);
+        player->pitch = player->pitch_target = std::atan2(target->pos.y - eye.y, range) / 1.5707964f;
     }
 }
 
