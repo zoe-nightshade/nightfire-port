@@ -188,7 +188,7 @@ uint32_t ModernUiApp::hidden_2d() const {
     return 0;
 }
 
-void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool arena_results_enabled) {
+void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool arena_results_enabled, bool arena_exit_only) {
     const MmSnapshot s = MenuModern_Snapshot();
     // As telas seguem o menu aberto do jogo.
     const auto follow = [&](auto& screen, MmScreen which, auto open) {
@@ -215,7 +215,7 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
         warning_.close();
     }
     arena_results_.follow(available_ && arena_results_enabled && s.screen == MmScreen::None && solo_arena::finished()
-                              ? &solo_arena::round() : nullptr);
+                              ? &solo_arena::round() : nullptr, arena_exit_only);
     const bool resume_arena = arena_setup_resume_.level != 0 && s.page == kMmFeMain;
     if (Menu_PortTakeArenaPickerRequest() || resume_arena) {
         const auto from_label = [](uint32_t label) {

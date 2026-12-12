@@ -56,7 +56,7 @@ public:
     bool active() const;
     // Um quadro de vídeo: dt em segundos; enabled: o estilo Modern em vigor (só abre telas com ele; uma tela aberta
     // fica até o menu do jogo fechar).
-    void frame(float dt, const ModernUiInput& in, bool enabled, bool arena_results_enabled);
+    void frame(float dt, const ModernUiInput& in, bool enabled, bool arena_results_enabled, bool arena_exit_only);
     // As câmeras cujo 2D some por baixo da tela (bit i = glb_viewer[i]; ~0: todo o 2D). 0 sem tela.
     uint32_t hidden_2d() const;
     // Depois de renderer.render() com a cena: o desfoque, o 2D que fica (overlay, nítido) e a tela.

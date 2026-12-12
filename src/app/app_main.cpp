@@ -43,6 +43,7 @@
 //   --out <arquivo.exe>   com --pack-disc: onde gravar (padrão: <executável>-personal.exe ao lado dele)
 //   --pack-no-movies      com --pack-disc: sem os filmes (uns 850 MB a menos)
 //   --solo-arena <hash>   abre uma arena solo do disco com um bot nas fases compatíveis
+//   --arena-host <port> / --arena-join <port>: Arena para duas instâncias em 127.0.0.1
 //   --level <hash>        começa direto nessa fase (sem o menu principal); sem ele, o menu principal do jogo
 //                         (07000048: idioma, cartão, "Press START", o menu, os codinomes e o mapa das missões)
 //   --save-dir <pasta>    a pasta do cartão de memória (os perfis; padrão: saves\ ao lado do executável). Com
@@ -186,11 +187,14 @@
 #include <cstdio>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "data/files_bin.h"
+#include "app/localhost_arena.h"
+#include "app/localhost_duel.h"
 #include "platform/arena.h"
 #include "data/texture_pack.h"
 #include "engine/break.h"
@@ -300,6 +304,7 @@ ModernUiApp* g_modern_app = nullptr;
 // A roda de armas (só do port; engine/weapon_wheel.h): a lógica a cada quadro de vídeo, o desenho Modern por cima do jogo e
 // a câmera lenta do agendador dos ticks.
 WeaponWheel g_wheel;
+nf::solo_arena::LocalhostArena* g_localhost_arena = nullptr;
 
 struct Options {
     std::wstring disc;      // --disc / --data (vazio: a procura de platform/disc_source.h)
@@ -316,6 +321,12 @@ struct Options {
     bool pack_movies = true;      // --pack-no-movies
     std::string level;      // --level (vazio: o menu principal)
     uint32_t solo_arena = 0;
+    uint16_t arena_port = 0;
+    bool arena_host = false;
+    bool arena_test_duel = false;
+    unsigned arena_delay_ms = 0;
+    int arena_score_limit = nf::solo_arena::kScoreLimit;
+    std::optional<uint32_t> arena_seed;
     std::wstring save_dir;  // --save-dir
     int width = 1600, height = 900;
     nf::WindowMode window_mode = nf::WindowMode::Windowed;  // --fullscreen: Borderless
@@ -786,6 +797,43 @@ Options parse_args(int argc, wchar_t** argv) {
         else if (a == L"--pack-no-movies") o.pack_movies = false;
         else if (a == L"--config") next();  // já lido acima
         else if (a == L"--level") o.level = narrow(next());
+        else if (a == L"--arena-host" || a == L"--arena-join") {
+            const std::wstring port = next();
+            size_t consumed = 0;
+            const unsigned long value = std::stoul(port, &consumed);
+            if (o.arena_port != 0 || consumed != port.size() || value < 1 || value > 65535) {
+                throw std::runtime_error("Choose one Arena host or join port between 1 and 65535.");
+            }
+            o.arena_port = uint16_t(value);
+            o.arena_host = a == L"--arena-host";
+        }
+        else if (a == L"--arena-seed") {
+            const std::wstring seed = next();
+            size_t consumed = 0;
+            const unsigned long value = std::stoul(seed, &consumed, 0);
+            if (seed.front() == L'-' || consumed != seed.size() || value > UINT32_MAX) {
+                throw std::runtime_error("Use an unsigned 32-bit Arena seed.");
+            }
+            o.arena_seed = uint32_t(value);
+        }
+        else if (a == L"--arena-score-limit") {
+            const std::wstring limit = next();
+            size_t consumed = 0;
+            o.arena_score_limit = std::stoi(limit, &consumed);
+            if (consumed != limit.size() || o.arena_score_limit < 1 || o.arena_score_limit > 100) {
+                throw std::runtime_error("Use an Arena score limit between 1 and 100.");
+            }
+        }
+        else if (a == L"--arena-delay-ms") {
+            const std::wstring delay = next();
+            size_t consumed = 0;
+            const int value = std::stoi(delay, &consumed);
+            if (consumed != delay.size() || value < 0 || value > 500) {
+                throw std::runtime_error("Use an Arena input delay between 0 and 500 ms.");
+            }
+            o.arena_delay_ms = unsigned(value);
+        }
+        else if (a == L"--arena-test-duel") o.arena_test_duel = true;
         else if (a == L"--solo-arena") {
             const std::wstring hash = next();
             size_t consumed = 0;
@@ -916,6 +964,23 @@ Options parse_args(int argc, wchar_t** argv) {
     }
     o.config_path = config;
     o.command_line = nf::ui::launcher_command_line(argc, argv);
+    if (o.arena_port != 0) {
+        if (!o.level.empty() || o.intro_movie || o.no_env || o.force_lightning || o.debug_menu ||
+            o.open_menu_page != 0 || o.has_at || o.has_cam || o.win >= 0.0f || o.use ||
+            !o.channels.empty() || !o.give_weapons.empty()) {
+            throw std::runtime_error("Localhost Arena uses the shared match configuration. Remove game-state debug options.");
+        }
+        if (!o.arena_host && (o.solo_arena != 0 || o.arena_seed || o.arena_test_duel ||
+                             o.arena_score_limit != nf::solo_arena::kScoreLimit)) {
+            throw std::runtime_error("The Arena host chooses the map, seed, and match rules.");
+        }
+        o.command_line = true;
+        o.can_save_settings = false;
+        nf::g_controls_persist = false;
+    } else if (o.arena_seed || o.arena_test_duel || o.arena_delay_ms != 0 ||
+               o.arena_score_limit != nf::solo_arena::kScoreLimit) {
+        throw std::runtime_error("Arena network options need --arena-host or --arena-join.");
+    }
     // O benchmark: sem limite de quadros nem VSync, e um segundo de aquecimento depois da carga se --wait não veio.
     if (o.bench > 0.0f) {
         if (!o.bench_vsync) {
@@ -1957,16 +2022,34 @@ int nf_app_main(int argc, wchar_t** argv) {
         launcher_start.shift = !opt.setup && found.ok() && !opt.command_line && !opt.show_launcher && os::key_held(nf::key::Shift);
         const nf::ui::LauncherReason launcher_reason = nf::ui::launcher_reason(launcher_start);
         const bool need_setup = launcher_reason != nf::ui::LauncherReason::None;
+        std::unique_ptr<nf::solo_arena::LocalhostArena> localhost;
+        if (opt.arena_port != 0) {
+            if (need_setup) throw std::runtime_error("Select the disc before starting a localhost Arena match.");
+            using namespace nf::solo_arena;
+            const LocalhostSetup setup{
+                opt.solo_arena == 0 ? kLocalhostSkyrail : opt.solo_arena,
+                opt.arena_seed.value_or(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count())),
+                opt.arena_test_duel ? 2 : opt.arena_score_limit, opt.arena_test_duel};
+            console_write(opt.arena_host ? "Waiting for the second Arena instance on 127.0.0.1.\n"
+                                         : "Joining the Arena host on 127.0.0.1.\n");
+            localhost = std::make_unique<LocalhostArena>(opt.arena_host, opt.arena_port, setup, opt.arena_delay_ms);
+            opt.solo_arena = localhost->setup().level;
+            char hash[9];
+            std::snprintf(hash, sizeof(hash), "%08x", opt.solo_arena);
+            opt.level = hash;
+            set_local_human(localhost->local_slot());
+        }
         if (need_setup && opt.d3d9ff) {
             os::show_error(L"Nightfire PC", pc_text(PcText::SuErrTitle) + L"\n" + nf::ui::setup_problem_text(found.check));
             return 1;
         }
         // As capturas e o --bench: só o roteiro de --input, sem som, sem VSync, o cartão em memória.
-        const bool scripted = !opt.screenshot.empty() || opt.bench > 0.0f;
+        const bool test_localhost = localhost && localhost->setup().test_duel;
+        const bool scripted = !opt.screenshot.empty() || opt.bench > 0.0f || test_localhost;
 
         Window window(L"Nightfire PC", opt.width, opt.height, opt.window_mode != nf::WindowMode::Windowed);
         // Capturas fora da tela, no tamanho pedido (a janela não passa da área de trabalho); o --bench com --offscreen.
-        const bool offscreen = !opt.screenshot.empty() || (opt.bench > 0.0f && opt.offscreen);
+        const bool offscreen = !opt.screenshot.empty() || (opt.bench > 0.0f && opt.offscreen) || test_localhost;
         const int view_w = offscreen ? opt.width : window.width();
         const int view_h = offscreen ? opt.height : window.height();
         // --renderer d3d9ff (só do port; docs/remix.md): a janela do jogo fica com o Direct3D 9 de função fixa; o
@@ -2457,7 +2540,8 @@ int nf_app_main(int argc, wchar_t** argv) {
                 DrawInfo[2] = opt.subtitles ? 1 : 0;
                 nf::game_options_rebase();  // --no-subtitles não vai para o .ini
                 GameFlow_PopState();
-                request_level(level_index, 1, opt.solo_arena != 0);
+                request_level(level_index, 1, opt.solo_arena != 0,
+                              localhost ? localhost->setup().rules() : nf::solo_arena::Rules{});
             }
             // O ResetMap_Load troca GF_LOAD_MAP por GF_LOCKS_INIT no fim da carga.
             // Um filme de abertura ou de fim (ResetMap_Load empilha GF_MOVIE no meio da carga) ainda não é a fase.
@@ -2549,6 +2633,9 @@ int nf_app_main(int argc, wchar_t** argv) {
         bool shot_taken = false;
         FILE* dump_tsv = nullptr;
         const obj_tag* dump_drone = nullptr;
+        bool localhost_started = false;
+        std::optional<nf::solo_arena::LocalhostDuel> localhost_duel;
+        unsigned localhost_waits = 0;
 
         while (window.pump()) {
             const auto now = std::chrono::steady_clock::now();
@@ -2566,6 +2653,17 @@ int nf_app_main(int argc, wchar_t** argv) {
                 psi_update_clock();
             }
             ++video_frames;
+            if (localhost && !localhost_started && loaded && GameFlow_GetState() == GF_WAIT_START) {
+                const uint32_t first_tick = GameState.frame + 1;
+                localhost->start(first_tick);
+                localhost_started = true;
+                g_localhost_arena = localhost.get();
+                Input_SetTickSource([](uint32_t tick, TickInputs& inputs) { g_localhost_arena->take(tick, inputs); },
+                                    [](uint32_t tick) { return g_localhost_arena->ready(tick); });
+                if (test_localhost) localhost_duel.emplace(first_tick);
+            }
+            const bool localhost_playing = localhost_started && !nf::solo_arena::finished();
+            if (localhost_playing) localhost->poll();
             // Com um filme tocando, o main do PS2 só roda a lógica nos VBlanks pares ((VBlankCount & ~1) - GameCount: 30
             // ticks por segundo) e decodifica o quadro antes de cada tick (psiDecodeBackgroundMovieFrame); entre os ticks
             // lê o arquivo adiante (psiSwapBGFMVFrame).
@@ -2589,8 +2687,17 @@ int nf_app_main(int argc, wchar_t** argv) {
                 GameCount += uint32_t(plan.consumed);
                 vblanks_since_draw += uint32_t(plan.consumed);
                 if (plan.run) {
+                    const uint32_t before_tick = GameState.frame;
+                    if (localhost_duel && localhost_playing && localhost->ready(before_tick + 1)) {
+                        localhost_duel->before_tick(before_tick + 1);
+                    }
                     GS_SetRefreshRate(60 / uint32_t(plan.skip), 60);
-                    gameflow_main();
+                    if (!localhost_started || localhost_playing) gameflow_main();
+                    if (localhost_playing && GameState.frame == before_tick) ++localhost_waits;
+                    if (localhost_duel && GameState.frame != before_tick && localhost_duel->after_tick(GameState.frame)) {
+                        std::printf("localhost_waits %u\n", localhost_waits);
+                        break;
+                    }
                     tick_vblank = double(GameCount);
                     ++slowmo_ticks;
                     // A média de quadros de vídeo por tick (uns 10 ticks), com histerese: a interpolação só entra com
@@ -2688,8 +2795,8 @@ int nf_app_main(int argc, wchar_t** argv) {
                     g_psi_keyboard_mouse.cursor_inside =
                         window.cursor_position(&g_psi_keyboard_mouse.cursor_x, &g_psi_keyboard_mouse.cursor_y);
                 }
-                if (window.key_pressed(key::Next)) request_level((level_index + 1) % levels.size(), 1);
-                if (window.key_pressed(key::Prior)) request_level((level_index + levels.size() - 1) % levels.size(), -1);
+                if (!localhost && window.key_pressed(key::Next)) request_level((level_index + 1) % levels.size(), 1);
+                if (!localhost && window.key_pressed(key::Prior)) request_level((level_index + levels.size() - 1) % levels.size(), -1);
                 if (window.key_pressed('V')) frame.debug_shading = !frame.debug_shading;
                 if (window.key_pressed(key::F3)) frame.wireframe = !frame.wireframe;
                 if (window.key_pressed('H')) frame.show_volumes = !frame.show_volumes;
@@ -2704,7 +2811,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                     ui_hd.toggle();
                     sync_toggles();
                 }
-                if (window.key_pressed(key::F2)) {
+                if (!localhost && window.key_pressed(key::F2)) {
                     prefer_free_cam = !prefer_free_cam;
                     // A câmera livre começa onde o jogador está olhando.
                     if (prefer_free_cam && !free_cam && view0 != nullptr) cam.from_matrix(view0->camera);
@@ -2847,9 +2954,10 @@ int nf_app_main(int argc, wchar_t** argv) {
                 }
                 // As telas Modern seguem os menus do jogo (a pausa, o fim de missão, o resultado) e só abrem com o
                 // estilo Modern em vigor.
-                modern.frame(ui_dt, mi, video.live().menu_style == nf::MenuStyle::Modern, d3d9 == nullptr);
+                modern.frame(ui_dt, mi, video.live().menu_style == nf::MenuStyle::Modern, d3d9 == nullptr, localhost != nullptr);
                 using ArenaResultAction = nf::ui::ArenaResults::Action;
                 const auto result_action = modern.take_arena_result_action();
+                if (result_action == ArenaResultAction::Exit) break;
                 if (result_action == ArenaResultAction::Replay) {
                     request_level(level_index, 1, true, nf::solo_arena::rules());
                 } else if (result_action == ArenaResultAction::MatchOptions || result_action == ArenaResultAction::MainMenu) {
@@ -2895,6 +3003,16 @@ int nf_app_main(int argc, wchar_t** argv) {
                     }
                     psiInput_SetWheelOpen(g_wheel.open());
                 }
+            }
+            if (localhost_playing && !nf::solo_arena::finished() && plan.run && localhost->can_submit()) {
+                const int local = localhost->local_slot();
+                if (localhost_duel) localhost_duel->set_local_keys(localhost->next_local_tick(), local);
+                obj_tag* player = nf::solo_arena::live_agent(local);
+                const BLData* info = player != nullptr ? bloke_of(player) : nullptr;
+                const bool aiming = info != nullptr && info->cam_mode == 0 && (anim_of(player)->flags & 1) != 0;
+                localhost->submit(Input_CollectLocalTick(local, aiming, ads_effective_zoom(info),
+                                                         aiming && info->zoom_max > 1.0f));
+                localhost->poll();
             }
             // QUIT GAME no menu principal Modern (confirmado no diálogo dele): sai como fechar a janela.
             if (modern.take_quit()) break;
@@ -3564,6 +3682,10 @@ int nf_app_main(int argc, wchar_t** argv) {
         video.set_store(nullptr);
         MenuPc_SetOptionsHook(nullptr);
         g_modern_app = nullptr;
+        if (localhost_started) {
+            Input_SetTickSource(nullptr);
+            g_localhost_arena = nullptr;
+        }
         nf::audio_out_close();  // o WAV de --audio-dump com os tamanhos certos
         return 0;
     } catch (const std::exception& e) {

@@ -471,6 +471,8 @@ endif()
 # (logo abaixo).
 set(NF_APP_SOURCES
     src/app/app_main.cpp
+    src/app/localhost_arena.cpp
+    src/app/localhost_duel.cpp
     src/render/runtime_gfx.cpp
     src/render/ui_hd_app.cpp
     src/render/ui_hd_game.cpp
@@ -478,6 +480,7 @@ set(NF_APP_SOURCES
     src/render/setup_app.cpp
 )
 if(NOT NF_HEADLESS)
+target_sources(nf_platform PRIVATE src/platform/loopback_socket.cpp)
 add_executable(nightfire WIN32
     ${NF_APP_SOURCES}
     ${NF_RENDER_BACKEND}
@@ -485,6 +488,9 @@ add_executable(nightfire WIN32
     ${NF_EXE_SOURCES}
 )
 target_link_libraries(nightfire PRIVATE nf_data nf_ui_hd nf_ui_modern nf_frame_interp ${NF_RENDER_LIBS})
+if(WIN32)
+    target_link_libraries(nf_platform PUBLIC ws2_32)
+endif()
 target_compile_definitions(nightfire PRIVATE NF_PORT_BUILD="${NF_GIT_HASH}")
 # A versão de 64 bits grava nightfire64.pdb: no zip de lançamento (tools/make_release.py) as duas ficam na mesma pasta,
 # nightfire.exe com nightfire.pdb e nightfire64.exe com nightfire64.pdb (o relatório de falhas acha o PDB pelo nome).

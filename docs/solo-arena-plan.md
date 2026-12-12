@@ -110,7 +110,24 @@ An explicit `Rules::seed` initializes the gameplay RNG and simulation clock befo
 
 Match rules can also provide per-human gameplay controls, including aim style, aim and crouch toggles, auto-center, remembered zoom, automatic weapon switching, and aim assist. These rules take precedence over the machine's preferences when set. Device bindings and sensitivity remain local.
 
-Arena drawing and HUD use a presentation RNG. Arena participants keep full animation, gravity, and collision updates, including the aiming pose that determines where projectiles start. The traces cover those scenarios and fields. Full lockstep still needs peer input exchange, session scheduling around the buffer, and a broader audit of shared game state.
+Arena drawing and HUD use a presentation RNG. Arena participants keep full animation, gravity, and collision updates, including the aiming pose that determines where projectiles start. The traces cover those scenarios and fields.
+
+### Two-instance localhost Arena
+
+Run the same build and disc in two terminals on the same computer. Start the host first, then join using the same port.
+
+```sh
+"$nightfire" --disc "$disc" --arena-host 24680 --solo-arena 07000024 --arena-score-limit 3
+"$nightfire" --disc "$disc" --arena-join 24680
+```
+
+Set `nightfire` to the app executable and `disc` to the ISO path. The host chooses the map, score limit, and seed. Omit the map to use Skyrail, or use `--arena-seed` to reproduce a match. The prototype uses two human slots, standard Arena rules, and a single first-person view per app. The result screen offers Quit Game. Starting another round needs a fresh host and guest.
+
+The app collects mapped local input on its own cadence and can queue up to 32 ticks ahead of simulation. Each simulation step waits for both participants' input and for its own frame to be sent. Traffic stays on IPv4 loopback. Mouse sensitivity and bindings are local. The prototype applies fixed in-match gameplay control options and uses the last simulated aim and zoom for local mouse sampling.
+
+Run `python3 tools/check_localhost_arena.py "$nightfire" "$disc" --logs build/localhost-duel --delay-ms 110` for a scripted Skyrail duel over actual sockets. Both app processes use the local input collector. The test checks movement, gunfire, reciprocal kills, respawns, and the final 2–1 result. It compares each simulation tick while delaying the guest's outgoing input.
+
+LAN connections, a host/join menu, session recovery, and broader determinism coverage remain open.
 
 ## Objective markers
 

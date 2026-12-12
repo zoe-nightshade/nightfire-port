@@ -1,0 +1,81 @@
+"""Run a full Skyrail Arena duel between two desktop app processes."""
+
+from __future__ import annotations
+
+import argparse
+from itertools import zip_longest
+from pathlib import Path
+import re
+import socket
+import subprocess
+import time
+
+
+def check(exe: Path, disc: Path, logs: Path, delay_ms: int) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = str(listener.getsockname()[1])
+    logs.mkdir(parents=True, exist_ok=True)
+    config = logs / "nightfire-test.ini"
+    config.write_text("[ui]\nskip_intro_videos=true\n")
+    base = [str(exe), "--disc", str(disc), "--config", str(config), "--novsync", "--height", "480"]
+    peers = [
+        ("host", ["--arena-host", port, "--arena-test-duel", "--arena-seed", "0x52cb9df2", "--width", "640"]),
+        ("guest", ["--arena-join", port, "--arena-delay-ms", str(delay_ms), "--width", "800", "--fov", "72"]),
+    ]
+    processes: list[tuple[str, subprocess.Popen]] = []
+    try:
+        for peer, args in peers:
+            with (logs / f"{peer}.log").open("w") as output:
+                processes.append((peer, subprocess.Popen(base + args, stdout=output, stderr=subprocess.STDOUT)))
+        deadline = time.monotonic() + 75
+        while any(proc.poll() is None for _, proc in processes):
+            for peer, proc in processes:
+                if proc.poll() not in (None, 0):
+                    raise RuntimeError(f"{peer} exited with {proc.returncode}")
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Desktop Arena duel timed out")
+            time.sleep(0.1)
+        for peer, proc in processes:
+            if proc.returncode != 0:
+                raise RuntimeError(f"{peer} exited with {proc.returncode}")
+    finally:
+        for _, proc in processes:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    runs = [(logs / f"{peer}.log").read_text(errors="replace") for peer, _ in peers]
+    traces = [re.findall(r"localhost_tick [^\r\n]+", run) for run in runs]
+    if not all(traces):
+        raise RuntimeError("Missing Arena tick trace")
+    for host, guest in zip_longest(*traces):
+        if host != guest:
+            raise RuntimeError(f"Arena simulations diverged\nhost  {host}\nguest {guest}")
+    results = [re.findall(r"localhost_result [^\r\n]+", run) for run in runs]
+    if results[0] != results[1] or len(results[0]) != 1:
+        raise RuntimeError(f"Expected one matching final result, got {results}")
+    waits = [re.findall(r"localhost_waits (\d+)", run) for run in runs]
+    if not all(waits) or (delay_ms > 0 and int(waits[0][0]) == 0):
+        raise RuntimeError("The delayed peer did not exercise the simulation wait")
+    print(f"{len(traces[0])} identical ticks across two desktop instances with {delay_ms} ms guest input delay")
+    print(f"{results[0][0]} (waited {waits[0][0]} host / {waits[1][0]} guest frames)")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("app_executable", type=Path)
+    parser.add_argument("disc", type=Path)
+    parser.add_argument("--logs", type=Path, required=True)
+    parser.add_argument("--delay-ms", type=int, default=110)
+    args = parser.parse_args()
+    if not 0 <= args.delay_ms <= 500:
+        parser.error("--delay-ms must be between 0 and 500")
+    try:
+        check(args.app_executable.resolve(), args.disc.resolve(), args.logs.resolve(), args.delay_ms)
+    except (OSError, RuntimeError) as error:
+        parser.exit(1, f"{error}\nLogs are in {args.logs.resolve()}\n")
+
+
+if __name__ == "__main__":
+    main()

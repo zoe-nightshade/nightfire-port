@@ -1,6 +1,7 @@
 #include "test_framework.h"
 
 #include "platform/keys.h"
+#include "ui/arena_results.h"
 #include "ui/arena_setup.h"
 
 using namespace nf::ui;
@@ -38,6 +39,26 @@ struct SetupInput {
 };
 
 }  // namespace
+
+TEST(localhost_arena_results_offer_exit_and_solo_results_offer_replay) {
+    nf::solo_arena::Round round;
+    round.begin(nf::solo_arena::Rules{});
+    ArenaResults results;
+    bool keys[256]{};
+    UiInput input{};
+    input.keys = keys;
+    const Canvas canvas = make_canvas(1280, 720);
+    const auto select = [&] {
+        keys[nf::key::Return] = false;
+        results.frame(0.016f, input, canvas, default_tokens());
+        keys[nf::key::Return] = true;
+        return results.frame(0.016f, input, canvas, default_tokens());
+    };
+    results.follow(&round, true);
+    CHECK(select() == ArenaResults::Action::Exit);
+    results.follow(&round);
+    CHECK(select() == ArenaResults::Action::Replay);
+}
 
 TEST(arena_setup_opens_playable_flow_and_launches_selected_rules) {
     using Page = ArenaSetup::Page;
