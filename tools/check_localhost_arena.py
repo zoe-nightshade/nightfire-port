@@ -1,4 +1,4 @@
-"""Run a Skyrail Arena duel and rematch between two desktop app processes."""
+"""Run a Skyrail Arena match and rematch in two to four desktop app processes."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import time
 
 
 def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Address | None,
-             desync: bool, startup: str | None) -> None:
+             desync: bool, startup: str | None, players: int) -> None:
     bind_address = str(address) if address else "127.0.0.1"
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind((bind_address, 0))
@@ -23,10 +23,12 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
     config = logs / "nightfire-test.ini"
     config.write_text("[ui]\nskip_intro_videos=true\n")
     base = [str(exe), "--disc", str(disc), "--config", str(config), "--novsync", "--height", "480"]
-    peers = [
-        ("host", ["--arena-host", endpoint, "--arena-test-duel", "--arena-seed", "0x52cb9df2", "--width", "640"]),
-        ("guest", ["--arena-join", endpoint, "--arena-delay-ms", str(delay_ms), "--width", "800", "--fov", "72"]),
-    ]
+    peers = [("host", ["--arena-host", endpoint, "--arena-test-duel", "--arena-seed", "0x52cb9df2", "--width", "640",
+                       "--arena-players", str(players)])]
+    for number in range(1, players):
+        name = "guest" if number == 1 else f"guest{number}"
+        peers.append((name, ["--arena-join", endpoint, "--arena-delay-ms", str(delay_ms if number == players - 1 else 0),
+                            "--width", str(720 + 80 * number), "--fov", str(66 + 6 * number)]))
     if desync:
         peers[1][1].append("--arena-test-desync")
     if startup:
@@ -37,7 +39,7 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
         for peer, args in peers:
             with (logs / f"{peer}.log").open("w") as output:
                 processes.append((peer, subprocess.Popen(base + args, stdout=output, stderr=subprocess.STDOUT)))
-        deadline = time.monotonic() + 100
+        deadline = time.monotonic() + (100 if players == 2 else 180)
         while any(proc.poll() is None for _, proc in processes):
             for peer, proc in processes:
                 if proc.poll() not in (None, expected_exit):
@@ -54,7 +56,7 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
                 proc.kill()
                 proc.wait()
 
-    print(f"Ran both instances using {bind_address}:{port}")
+    print(f"Ran {players} instances using {bind_address}:{port}")
 
 
 def verify_desync(runs: list[str], initial: bool = False) -> None:
@@ -90,8 +92,9 @@ def verify_desync(runs: list[str], initial: bool = False) -> None:
         print(f"Both instances detected the participant desync at tick {tick}, recorded inputs, and returned to the main menu.")
 
 
-def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None) -> None:
-    runs = [(logs / f"{peer}.log").read_text(errors="replace") for peer in ("host", "guest")]
+def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, players: int) -> None:
+    names = ["host", "guest"] + [f"guest{i}" for i in range(2, players)]
+    runs = [(logs / f"{name}.log").read_text(errors="replace") for name in names]
     if startup in ("build", "assets"):
         reason = "different simulation builds" if startup == "build" else "different game data"
         if any(reason not in run or "localhost_round" in run for run in runs):
@@ -104,13 +107,22 @@ def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None) ->
     traces = [re.findall(r"localhost_tick [^\r\n]+", run) for run in runs]
     if not all(traces):
         raise RuntimeError("Missing Arena tick trace")
-    for host, guest in zip_longest(*traces):
-        if host != guest:
-            raise RuntimeError(f"Arena simulations diverged\nhost  {host}\nguest {guest}")
+    for frames in zip_longest(*traces):
+        for name, frame in zip(names[1:], frames[1:]):
+            if frames[0] != frame:
+                raise RuntimeError(f"Arena simulations diverged\nhost  {frames[0]}\n{name} {frame}")
     results = [re.findall(r"localhost_result [^\r\n]+", run) for run in runs]
-    if results[0] != results[1] or len(results[0]) != 2:
+    if len(results[0]) != 2 or any(result != results[0] for result in results[1:]):
         raise RuntimeError(f"Expected matching results for two rounds, got {results}")
+    expected_slots = [0, 2, 1, 3][:players]
+    expected_mask = sum(1 << slot for slot in expected_slots)
+    seen_slots = []
     for run in runs:
+        roster = re.search(r"localhost_peer slot=(\d+) slots=([0-9a-f]+)", run)
+        if not roster or int(roster[2], 16) != expected_mask:
+            raise RuntimeError("A peer did not load the shared roster")
+        slot = int(roster[1])
+        seen_slots.append(slot)
         checkpoints = re.findall(r"localhost_verified round=(\d+) tick=(\d+)", run)
         for number, result in enumerate(results[0], start=1):
             result_tick = int(result.split()[1].split("=")[1])
@@ -127,16 +139,20 @@ def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None) ->
         if run.count("localhost_rematch_requested round=1") != 1:
             raise RuntimeError("Each player must request a rematch once")
         if "localhost_main_menu rounds=2" not in run:
-            raise RuntimeError("Both players must return to the main menu")
-    if "The other player left the Arena match." not in runs[1]:
-        raise RuntimeError("The guest did not detect the departed host")
+            raise RuntimeError("All players must return to the main menu")
+        exit_slot = 0 if players == 2 else expected_slots[-1]
+        if slot != exit_slot and "The other player left the Arena match." not in run:
+            raise RuntimeError("A peer did not detect the ended connection")
+    if sorted(seen_slots) != sorted(expected_slots) or seen_slots[0] != 0:
+        raise RuntimeError(f"Invalid player assignments {seen_slots}")
     waits = [re.findall(r"localhost_waits (\d+)", run) for run in runs]
     if any(len(peer) != 2 for peer in waits) or (delay_ms > 0 and any(int(n) == 0 for n in waits[0])):
         raise RuntimeError("The delayed peer did not exercise the simulation wait")
     print(f"{len(traces[0])} identical ticks across two rounds with {delay_ms} ms guest input delay")
     for i, result in enumerate(results[0]):
-        print(f"Round {i + 1}: {result} (waited {waits[0][i]} host / {waits[1][i]} guest ticks)")
-    print("Both instances returned to the main menu after the host left.")
+        waits_label = ", ".join(f"{name} {wait[i]}" for name, wait in zip(names, waits))
+        print(f"Round {i + 1}: {result} (waiting ticks: {waits_label})")
+    print(f"All {players} instances returned to the main menu after {'the host' if players == 2 else 'a guest'} left.")
     if startup == "slow":
         ready = re.search(r"localhost_ready round=1 tick=\d+ waited=(\d+)", runs[0])
         if not ready or int(ready[1]) < 15:
@@ -153,12 +169,15 @@ def main() -> None:
     parser.add_argument("--address", type=IPv4Address, help="IPv4 address assigned to this machine for a two-process test")
     parser.add_argument("--compare-only", action="store_true", help="Compare existing host.log and guest.log")
     parser.add_argument("--desync", action="store_true", help="Verify detection of a deliberate guest-side state change")
+    parser.add_argument("--players", type=int, choices=(2, 3, 4), default=2)
     parser.add_argument("--startup", choices=("slow", "build", "assets", "state"), help="Exercise a guest startup condition")
     args = parser.parse_args()
     if not 0 <= args.delay_ms <= 500:
         parser.error("--delay-ms must be between 0 and 500")
     if args.desync and args.startup:
         parser.error("Choose --desync or --startup")
+    if args.players != 2 and (args.desync or args.startup):
+        parser.error("The fault tests use two players")
     if args.compare_only:
         if args.app_executable or args.disc or args.address:
             parser.error("--compare-only accepts --logs, --delay-ms and a fault test option")
@@ -168,8 +187,8 @@ def main() -> None:
         logs = args.logs.resolve()
         if not args.compare_only:
             run_duel(args.app_executable.resolve(), args.disc.resolve(), logs, args.delay_ms, args.address,
-                     args.desync, args.startup)
-        verify_logs(logs, args.delay_ms, args.desync, args.startup)
+                     args.desync, args.startup, args.players)
+        verify_logs(logs, args.delay_ms, args.desync, args.startup, args.players)
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"{error}\nLogs are in {args.logs.resolve()}\n")
 

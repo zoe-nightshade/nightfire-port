@@ -121,21 +121,25 @@ Run the same build and disc in two terminals on the same computer. Start the hos
 "$nightfire" --disc "$disc" --arena-join 24680
 ```
 
-Set `nightfire` to the app executable and `disc` to the ISO path. The command line lets the host choose the map, score limit, and seed. Omit the map to use Skyrail, or use `--arena-seed` to reproduce a match. The current network launch flow runs two-human Arena with a single first-person view per app.
+Set `nightfire` to the app executable and `disc` to the ISO path. The command line lets the host choose the map, score limit, and seed. Omit the map to use Skyrail, or use `--arena-seed` to reproduce a match. Arena supports two to four human players with one first-person view per app.
 
-Both players can choose **Play again** on the results screen to replay with the same setup and seed. The first player to choose it can wait or return to the main menu. During a match, Escape or the controller's Start button opens the leave confirmation while the match continues. Leaving or disconnecting returns both instances to the main menu and ends the session.
+Add `--arena-players 3` or `--arena-players 4` to the host command. Run the same guest command once per additional player. The count includes the host and defaults to two. Each guest connects only to the host, which assigns a player slot and relays messages between guests.
 
-The app starts collecting mapped local input once both participants have loaded and verified the same initial state. It attempts to send each sample before rendering the same frame and can queue up to 32 ticks ahead of simulation. Each simulation step waits for both participants' input and for its own frame to be sent. A bare port uses IPv4 loopback. Mouse sensitivity and bindings are local. The app uses the last simulated aim and zoom for local mouse sampling.
+Every player can choose **Play again** on the results screen to replay with the same setup and seed. The rematch starts once everyone has agreed. During a match, Escape or the controller's Start button opens the leave confirmation while the match continues. If one player leaves or disconnects, the session ends and the remaining players return to the main menu.
+
+The app starts collecting mapped local input once all participants have loaded and verified the same initial state. It attempts to send each sample before rendering the same frame and can queue up to 32 ticks ahead of simulation. Each simulation step waits for every participant's input and for the local player's input to be sent. A bare port uses IPv4 loopback. Mouse sensitivity and bindings are local. The app uses the last simulated aim and zoom for local mouse sampling.
 
 The network game advances at most one fixed simulation tick per rendered frame. If either instance renders below 60 frames per second, the whole match can run slower than real time. The local camera preview currently omits mouse movement already queued for a future tick.
 
-The session in `src/net/arena_session.cpp` accepts complete messages from reliable, ordered logical peer links. It uses the host-assigned human slots and a monotonic timestamp supplied by the caller. The wire codec and TCP adapter handle serialization, framing, and connection setup. The current app connects two players. In-memory tests cover four human slots, delayed input, blocked sends, timeouts, early rematch readiness, and stale messages from a previous round.
+The session in `src/net/arena_session.cpp` accepts complete messages from reliable, ordered logical peer links. It uses the host-assigned human slots and a monotonic timestamp supplied by the caller. The wire codec and TCP adapter handle framing and connection setup. The host verifies that each guest sends only for its assigned slot. In-memory tests cover four human slots, delayed input, blocked sends, timeouts, early rematch readiness, and stale messages from a previous round.
 
 Run `python3 tools/check_localhost_arena.py "$nightfire" "$disc" --logs build/localhost-duel --delay-ms 110` for a scripted Skyrail duel and rematch over actual sockets. Both app processes use the local input collector. The test checks movement, gunfire, reciprocal kills, respawns, and the final 2–1 result in each round. It compares each tick while delaying the guest's outgoing input. It also checks that both players return to the main menu when the host leaves after the rematch.
 
+Add `--players 3` or `--players 4` to run a full match and rematch with more instances. The checker compares all traces and scores, verifies distinct assigned slots, and checks that everyone returns to the menu when a guest leaves.
+
 ### Direct-IP Arena on a LAN or VPN
 
-Use the same build and supported disc on both computers. Set `endpoint` to the host's IPv4 address on the shared network and a free TCP port. Use that same value on the guest. The host binds to the address you provide and waits up to 30 seconds for the guest.
+Use the same build and supported disc on every computer. Set `endpoint` to the host's IPv4 address on the shared network and a free TCP port. Use that same value on every guest. The host binds to the address you provide and gives the lobby up to 30 seconds to fill.
 
 ```sh
 endpoint=192.168.1.20:24680
@@ -158,7 +162,7 @@ Put both logs in one directory and compare them with `python3 tools/check_localh
 
 Both apps exchange the protocol version, a simulation build ID derived from shared source files, and fingerprints of the complete `ACTION.ELF` and `FILES.BIN` bytes. The fingerprints depend on game bytes, so equivalent ISO and extracted copies match. An incompatible build or game-data error appears in the terminal before the map loads.
 
-The host sends the map and the engine's full `Rules` configuration, including the roster, scenario, character and team selections, bot settings, gameplay controls, weapons, and environment options. The guest validates and acknowledges it before loading. The wire format supports the implemented scenarios and four human slots with bots. The launcher currently accepts two-human Arena. Each round, including a rematch, starts only after the peers agree on the initial simulation hash.
+The host sends the map and the engine's full `Rules` configuration, including the roster, scenario, character and team selections, bot settings, gameplay controls, weapons, and environment options. Each guest validates and acknowledges it before loading. The launcher currently accepts Arena with two to four humans. Each round, including a rematch, starts only after the peers agree on the initial simulation hash.
 
 Add `--startup slow`, `--startup build`, `--startup assets`, or `--startup state` to the desktop checker to test startup with a slow-loading guest or deliberately mismatched data. The normal scripted duel verifies that both apps use the host's selected health, duration, and Team ID settings on both rounds.
 
@@ -166,7 +170,7 @@ Add `--startup slow`, `--startup build`, `--startup assets`, or `--startup state
 
 Network Arena exchanges simulation hashes every 30 completed ticks. Checkpoints are compared in round and tick order while normal input exchange continues. The hash covers selected shared state in ten components, including gameplay RNG, player and bot state, weapons, projectiles, pickups, map objects, objectives, and match timers. Field serialization uses stable participant and object identities and excludes rendering and local preferences.
 
-When a checkpoint disagrees, both apps return to the main menu with an out-of-sync notice. Each instance writes an `arena_desync` diagnostic with the map, seed, round, first mismatching checkpoint, component hashes, and 30 ticks of consumed input per player. The first mismatching checkpoint identifies where a difference was observed, which may be later than its cause. Redirect each app's output to its own file to retain both reports on one Mac.
+When a checkpoint disagrees, the session ends and players return to the main menu. Each app that detects the mismatch shows an out-of-sync notice and writes an `arena_desync` diagnostic with the map, seed, round, first mismatching checkpoint, component hashes, and 30 ticks of consumed input per player. The first mismatching checkpoint identifies where a difference was observed, which may be later than its cause. Redirect each app's output to its own file to retain each report on one Mac.
 
 Add `--desync` to the desktop checker to inject a participant health change on the guest. Both apps should report only the participant component at the first checkpoint, record the same recent inputs, and return to the menu. The disc-backed tick checker also compares hashes across different local views and draw rates and checks that a one-tick input change alters the hash.
 

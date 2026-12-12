@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 
@@ -13,8 +14,9 @@ namespace nf::solo_arena {
 
 constexpr uint32_t kTcpArenaSkyrail = 0x07000024;
 constexpr int kTcpArenaGuest = 2;
+inline constexpr std::array<int, kMaxHumans> kTcpArenaSlots{kDefaultHuman, kTcpArenaGuest, 1, 3};
 
-// Sets up the two-player match and owns its TCP transport and session.
+// Sets up a host-relayed match and owns its TCP transport and session.
 class TcpArena {
 public:
     TcpArena(bool host, nf::TcpEndpoint endpoint, const nf::arena_net::Setup& setup,

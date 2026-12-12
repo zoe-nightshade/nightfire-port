@@ -12,10 +12,11 @@
 namespace nf::arena_net {
 namespace {
 
-constexpr uint32_t kProtocol = 0x4e464a05;
+constexpr uint32_t kProtocol = 0x4e464a06;
 constexpr uint32_t kHello = 1;
 constexpr uint32_t kSetup = 2;
 constexpr uint32_t kSetupAck = 3;
+constexpr uint32_t kPlayerSlot = 4;
 constexpr size_t kBuildDigits = 64;
 constexpr size_t kAssetWord = 2 + kBuildDigits / sizeof(uint32_t);
 constexpr unsigned kKindBits = 3;
@@ -215,6 +216,22 @@ bool decode_setup_ack(const Packet& packet) {
     return accepted != 0;
 }
 
+Packet encode_slot(int slot) {
+    if (!solo_arena::human_slot(slot)) throw std::runtime_error("Invalid Arena player slot.");
+    Packet packet{};
+    put(packet, 0, kProtocol);
+    put(packet, 1, kPlayerSlot);
+    put(packet, 2, uint32_t(slot));
+    return packet;
+}
+
+int decode_slot(const Packet& packet) {
+    require_header(packet, kPlayerSlot);
+    const auto slot = get(packet, 2);
+    if (slot >= solo_arena::kMaxHumans) throw std::runtime_error("Invalid Arena player slot.");
+    return int(slot);
+}
+
 void validate_input(const PlayerTickInput& input) {
     const auto check_float = [](float value, float limit) {
         if (!std::isfinite(value) || std::abs(value) > limit) {
@@ -279,6 +296,27 @@ Message decode_message(const Packet& packet) {
     input.weapon = weapon == UINT32_MAX ? -1 : int16_t(weapon);
     validate_input(input);
     return message;
+}
+
+RoutedPacket encode_routed(const RoutedMessage& routed) {
+    if (!solo_arena::human_slot(routed.from) || !solo_arena::human_slot(routed.to) || routed.from == routed.to) {
+        throw std::runtime_error("Invalid Arena message route.");
+    }
+    RoutedPacket packet{uint8_t(routed.from), uint8_t(routed.to)};
+    const Packet payload = encode_message(routed.message);
+    std::copy(payload.begin(), payload.end(), packet.begin() + 2);
+    return packet;
+}
+
+RoutedMessage decode_routed(const RoutedPacket& packet) {
+    const int from = packet[0];
+    const int to = packet[1];
+    if (!solo_arena::human_slot(from) || !solo_arena::human_slot(to) || from == to) {
+        throw std::runtime_error("Invalid Arena message route.");
+    }
+    Packet payload;
+    std::copy(packet.begin() + 2, packet.end(), payload.begin());
+    return {from, to, decode_message(payload)};
 }
 
 }  // namespace nf::arena_net

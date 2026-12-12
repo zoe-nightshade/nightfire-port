@@ -93,7 +93,7 @@ bool socket_wait(Handle fd, bool write, Clock::time_point deadline) {
     return false;
 }
 
-Socket connect_to_peer(bool host, TcpEndpoint endpoint) {
+sockaddr_in socket_address(TcpEndpoint endpoint) {
 #ifdef _WIN32
     static SocketRuntime winsock;
 #endif
@@ -101,37 +101,39 @@ Socket connect_to_peer(bool host, TcpEndpoint endpoint) {
     address.sin_family = AF_INET;
     address.sin_port = htons(endpoint.port);
     address.sin_addr.s_addr = htonl(endpoint.address);
+    return address;
+}
+
+Socket connect_to_peer(TcpEndpoint endpoint) {
+    const auto address = socket_address(endpoint);
     const auto* addr = reinterpret_cast<const sockaddr*>(&address);
     const auto deadline = Clock::now() + kStartupTimeout;
-    if (host) {
-        Socket listener(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
-        nonblocking(listener.get());
-        if (bind(listener.get(), addr, sizeof(address)) != 0 || listen(listener.get(), 1) != 0) {
-            const int error = socket_error();
-            throw std::system_error(error, std::system_category(), "Cannot listen for Arena on " + endpoint.text());
-        }
-        while (socket_wait(listener.get(), false, deadline)) {
-            const Handle peer = accept(listener.get(), nullptr, nullptr);
-            if (peer != kInvalid) return Socket(peer);
-            if (!waitable(socket_error())) throw std::runtime_error("Cannot accept Arena peer.");
-        }
-        throw std::runtime_error("No Arena peer joined " + endpoint.text() + " within 30 seconds.");
-    } else {
-        while (Clock::now() < deadline) {
-            Socket peer(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
-            nonblocking(peer.get());
-            if (connect(peer.get(), addr, sizeof(address)) == 0) return peer;
-            if (waitable(socket_error()) && socket_wait(peer.get(), true, deadline)) {
-                int error = 0;
-                SockLen size = sizeof(error);
-                if (getsockopt(peer.get(), SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &size) == 0 && error == 0) {
-                    return peer;
-                }
+    while (Clock::now() < deadline) {
+        Socket peer(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
+        nonblocking(peer.get());
+        if (connect(peer.get(), addr, sizeof(address)) == 0) return peer;
+        if (waitable(socket_error()) && socket_wait(peer.get(), true, deadline)) {
+            int error = 0;
+            SockLen size = sizeof(error);
+            if (getsockopt(peer.get(), SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &size) == 0 && error == 0) {
+                return peer;
             }
-            std::this_thread::sleep_for(50ms);
         }
+        std::this_thread::sleep_for(50ms);
     }
     throw std::runtime_error("Could not connect to the Arena host at " + endpoint.text() + " within 30 seconds.");
+}
+
+Socket listen_for_peers(TcpEndpoint endpoint) {
+    const auto address = socket_address(endpoint);
+    Socket listener(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
+    nonblocking(listener.get());
+    if (bind(listener.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 ||
+        listen(listener.get(), SOMAXCONN) != 0) {
+        const int error = socket_error();
+        throw std::system_error(error, std::system_category(), "Cannot listen for Arena on " + endpoint.text());
+    }
+    return listener;
 }
 
 int transferred(int n) {
@@ -146,10 +148,12 @@ int transferred(int n) {
 
 struct TcpSocket::State {
     Socket socket;
-    State(bool host, TcpEndpoint endpoint) : socket(connect_to_peer(host, endpoint)) {}
+    explicit State(Socket link) : socket(std::move(link)) {}
 };
 
-TcpSocket::TcpSocket(bool host, TcpEndpoint endpoint) : state_(std::make_unique<State>(host, endpoint)) {
+TcpSocket::TcpSocket(TcpEndpoint endpoint) : TcpSocket(std::make_unique<State>(connect_to_peer(endpoint))) {}
+
+TcpSocket::TcpSocket(std::unique_ptr<State> state) : state_(std::move(state)) {
     const Handle fd = state_->socket.get();
     nonblocking(fd);
     const int enabled = 1;
@@ -163,6 +167,27 @@ TcpSocket::TcpSocket(bool host, TcpEndpoint endpoint) : state_(std::make_unique<
 #endif
 }
 TcpSocket::~TcpSocket() = default;
+
+struct TcpListener::State {
+    TcpEndpoint endpoint;
+    Socket listener;
+    explicit State(TcpEndpoint address) : endpoint(address), listener(listen_for_peers(address)) {}
+};
+
+TcpListener::TcpListener(TcpEndpoint endpoint) : state_(std::make_unique<State>(endpoint)) {}
+TcpListener::~TcpListener() = default;
+
+std::unique_ptr<TcpSocket> TcpListener::accept(Clock::time_point deadline) {
+    const Handle listener = state_->listener.get();
+    while (socket_wait(listener, false, deadline)) {
+        const Handle peer = ::accept(listener, nullptr, nullptr);
+        if (peer != kInvalid) {
+            return std::unique_ptr<TcpSocket>(new TcpSocket(std::make_unique<TcpSocket::State>(Socket(peer))));
+        }
+        if (!waitable(socket_error())) throw std::runtime_error("Cannot accept Arena peer.");
+    }
+    throw std::runtime_error("Timed out waiting for Arena players on " + state_->endpoint.text() + ".");
+}
 
 bool TcpSocket::wait_for(bool write, Clock::time_point deadline) {
     return socket_wait(state_->socket.get(), write, deadline);

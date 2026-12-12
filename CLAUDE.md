@@ -2464,10 +2464,10 @@ Done:
   Arena match, Protection through a round reset, and a mini-tank through firing and respawn. The game loop can
   wait for a complete tick from `ArenaTickBuffer` before advancing arena simulation. Seeded matches use a fixed
   60 Hz step and shared aiming projection, with optional per-human gameplay controls in the match rules.
-- Network Arena: `--arena-host <port|IPv4:port>` and `--arena-join <port|IPv4:port>` start a two-human Arena match
-  with a shared setup and per-tick input over TCP. A bare port uses loopback. Local input collection runs while the simulation waits.
-  Both players can agree to a rematch. Leaving returns both players to the main menu.
-  `tools/check_localhost_arena.py` compares two desktop rounds with artificial input delay and verifies the return to the main menu.
+- Network Arena: `--arena-host <port|IPv4:port>` and `--arena-join <port|IPv4:port>` start a match over TCP.
+  A bare port uses loopback. The host can set `--arena-players` to two, three, or four and relays messages between guests.
+  Each app checks the shared setup and state hashes. A rematch requires every player's agreement, and leaving ends the session.
+  `tools/check_localhost_arena.py --players 4` compares desktop traces across two rounds and checks the return to the main menu.
 - Formats: `FILES.BIN`, level packs, map items, textures, static and skinned geometry, placement,
   object types, skeletons, skins, animation sequences, loadable sections (NIS cutscenes), level catalog.
 - Exporters: levels, characters (with skeleton), animation libraries to glTF; web viewer.

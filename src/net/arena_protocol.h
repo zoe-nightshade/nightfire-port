@@ -37,6 +37,14 @@ struct Message {
 // The TCP prototype uses fixed-size frames. The session only uses Message.
 using Packet = std::array<uint8_t, (2 + kActMenuStart + 5) * sizeof(uint32_t)>;
 using SetupPacket = std::array<uint8_t, 512>;
+using RoutedPacket = std::array<uint8_t, Packet{}.size() + 2>;
+
+struct RoutedMessage {
+    int from;
+    int to;
+    Message message;
+    bool operator==(const RoutedMessage&) const = default;
+};
 
 Packet encode_compatibility(const Compatibility& identity);
 Compatibility decode_compatibility(const Packet& packet);
@@ -45,8 +53,12 @@ SetupPacket encode_setup(const Setup& setup);
 Setup decode_setup(const SetupPacket& packet);
 Packet encode_setup_ack(bool accepted);
 bool decode_setup_ack(const Packet& packet);
+Packet encode_slot(int slot);
+int decode_slot(const Packet& packet);
 Packet encode_message(const Message& message);
 Message decode_message(const Packet& packet);
+RoutedPacket encode_routed(const RoutedMessage& message);
+RoutedMessage decode_routed(const RoutedPacket& packet);
 void validate_input(const PlayerTickInput& input);
 
 }  // namespace nf::arena_net

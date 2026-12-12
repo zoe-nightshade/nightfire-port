@@ -304,6 +304,19 @@ TEST(arena_startup_rejects_incompatible_simulation_and_assets) {
     CHECK(!decode_setup_ack(encode_setup_ack(false)));
 }
 
+TEST(arena_protocol_preserves_assigned_slots_and_relay_routes) {
+    for (int slot = 0; slot < kMaxHumans; ++slot) CHECK(decode_slot(encode_slot(slot)) == slot);
+    CHECK(reports_error([] { encode_slot(kMaxHumans); }, "player slot"));
+    RoutedMessage routed{3, 1, {MessageKind::Input, 2, 500, {}}};
+    routed.message.input.actions[kActFire] = 1.0f;
+    auto packet = encode_routed(routed);
+    CHECK(decode_routed(packet) == routed);
+    packet[1] = packet[0];
+    CHECK(reports_error([&] { decode_routed(packet); }, "message route"));
+    packet[1] = kMaxHumans;
+    CHECK(reports_error([&] { decode_routed(packet); }, "message route"));
+}
+
 TEST(arena_session_detects_initial_mismatch_before_accepting_inputs) {
     using namespace nf::solo_arena;
     Sessions sessions(slot_bit(0) | slot_bit(2));

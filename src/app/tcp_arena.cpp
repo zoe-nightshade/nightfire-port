@@ -2,8 +2,10 @@
 
 #include <bit>
 #include <cstdio>
+#include <deque>
 #include <span>
 #include <stdexcept>
+#include <utility>
 
 #include "engine/resetmap.h"
 #include "net/arena_session.h"
@@ -16,109 +18,227 @@ using namespace std::chrono_literals;
 using namespace nf::arena_net;
 
 constexpr auto kStartupTimeout = 30s;
-constexpr unsigned kHumanSlots = slot_bit(kDefaultHuman) | slot_bit(kTcpArenaGuest);
+constexpr size_t kMaxQueuedPackets = kMaxHumans * ArenaTickBuffer::kCapacity;
 using Deadline = std::chrono::steady_clock::time_point;
 
 void validate_setup(const Setup& setup) {
     const auto& rules = setup.rules;
+    const unsigned slots = rules.occupied_slots();
     if (!ResetMap_IsMultiplayerArena(setup.level) ||
         (setup.test_duel && (setup.level != kTcpArenaSkyrail || rules.score_limit != 2))) {
         throw std::runtime_error("Invalid network Arena map or test configuration.");
     }
-    if (rules.scenario != kArenaScenario || rules.occupied_slots() != kHumanSlots) {
-        throw std::runtime_error("This network build supports Arena with two human players.");
+    if (rules.scenario != kArenaScenario || (slots & ~kHumanMask) != 0 ||
+        !(slots & slot_bit(kDefaultHuman)) || std::popcount(slots) < 2) {
+        throw std::runtime_error("This network build supports Arena with two to four human players.");
     }
-    for (const int slot : {kDefaultHuman, kTcpArenaGuest}) {
-        if (!rules.human_controls[slot]) throw std::runtime_error("Missing shared Arena player controls.");
+    for (int slot = 0; slot < kMaxHumans; ++slot) {
+        if (rules.occupied(slot) && !rules.human_controls[slot]) {
+            throw std::runtime_error("Missing shared Arena player controls.");
+        }
     }
 }
 
-// One ordered message link over a nonblocking TCP stream. Partial transfers
-// stay here so the session can operate on complete messages.
-class TcpArenaTransport final : public ArenaTransport {
-public:
-    TcpArenaTransport(bool host, TcpEndpoint endpoint, int peer)
-        : socket_(host, endpoint), peer_(peer) {}
-
-    Setup exchange_setup(bool host, const Setup& selected, const Compatibility& identity) {
-        const auto deadline = std::chrono::steady_clock::now() + kStartupTimeout;
-        auto hello = encode_compatibility(identity);
-        transfer(hello, true, deadline);
-        transfer(hello, false, deadline);
-        check_compatibility(identity, decode_compatibility(hello));
-
-        if (host) {
-            validate_setup(selected);
-            auto packet = encode_setup(selected);
-            transfer(packet, true, deadline);
-            Packet ack{};
-            transfer(ack, false, deadline);
-            if (!decode_setup_ack(ack)) throw std::runtime_error("The Arena guest rejected the host's match setup.");
-            return selected;
-        }
-
-        SetupPacket packet{};
-        transfer(packet, false, deadline);
-        Setup setup;
-        try {
-            setup = decode_setup(packet);
-            validate_setup(setup);
-        } catch (const std::runtime_error&) {
-            auto ack = encode_setup_ack(false);
-            transfer(ack, true, deadline);
-            throw;
-        }
-        auto ack = encode_setup_ack(true);
-        transfer(ack, true, deadline);
-        return setup;
+void transfer(TcpSocket& socket, std::span<uint8_t> packet, bool write, Deadline deadline) {
+    while (!packet.empty()) {
+        if (!socket.wait_for(write, deadline)) throw std::runtime_error("Arena handshake timed out.");
+        const int count = write ? socket.write(packet) : socket.read(packet);
+        if (count == 0) throw std::runtime_error("Arena peer disconnected during setup.");
+        if (count > 0) packet = packet.subspan(size_t(count));
     }
+}
 
-    std::optional<TransportEvent> receive(int peer) override {
-        if (peer != peer_) return std::nullopt;
-        if (!announced_) {
-            announced_ = true;
-            return TransportEvent{TransportEvent::Kind::Connected};
-        }
-        while (received_ < incoming_.size()) {
-            const int count = socket_.read(std::span(incoming_).subspan(received_));
+void exchange_compatibility(TcpSocket& socket, const Compatibility& identity, Deadline deadline) {
+    auto hello = encode_compatibility(identity);
+    transfer(socket, hello, true, deadline);
+    transfer(socket, hello, false, deadline);
+    check_compatibility(identity, decode_compatibility(hello));
+}
+
+class TcpLink {
+public:
+    explicit TcpLink(std::unique_ptr<TcpSocket> socket) : socket_(std::move(socket)) {}
+
+    bool closed() const { return closed_; }
+
+    std::optional<RoutedPacket> read() {
+        while (!closed_ && received_ < incoming_.size()) {
+            const int count = socket_->read(std::span(incoming_).subspan(received_));
             if (count < 0) return std::nullopt;
-            if (count == 0) return TransportEvent{TransportEvent::Kind::Disconnected};
+            if (count == 0) {
+                closed_ = true;
+                return std::nullopt;
+            }
             received_ += size_t(count);
         }
+        if (closed_) return std::nullopt;
         received_ = 0;
-        return TransportEvent{TransportEvent::Kind::Message, decode_message(incoming_)};
+        return incoming_;
     }
 
-    Send send(int peer, const Message& message) override {
-        if (peer != peer_) return Send::Disconnected;
-        if (written_ == 0) outgoing_ = encode_message(message);
-        while (written_ < outgoing_.size()) {
-            const int count = socket_.write(std::span(outgoing_).subspan(written_));
+    void relay(const RoutedPacket& packet) {
+        if (forwarding_.size() >= kMaxQueuedPackets) throw std::runtime_error("Arena relay queue is full.");
+        forwarding_.push_back(packet);
+    }
+
+    void flush_relays() {
+        if (written_ && !writing_relay_) return;
+        while (!forwarding_.empty() && write(forwarding_.front(), true) == ArenaTransport::Send::Sent) {
+            forwarding_.pop_front();
+        }
+    }
+
+    ArenaTransport::Send send(const RoutedPacket& packet) { return write(packet, false); }
+
+private:
+    ArenaTransport::Send write(const RoutedPacket& packet, bool relay) {
+        using Send = ArenaTransport::Send;
+        if (closed_) return Send::Disconnected;
+        // The guest uses one byte stream for several logical links. A partly
+        // written packet must finish before another logical link can write.
+        if (written_ && (writing_relay_ != relay || pending_ != packet)) return Send::Blocked;
+        if (!written_) {
+            pending_ = packet;
+            writing_relay_ = relay;
+        }
+        while (written_ < pending_.size()) {
+            const int count = socket_->write(std::span(pending_).subspan(written_));
             if (count < 0) return Send::Blocked;
-            if (count == 0) return Send::Disconnected;
+            if (count == 0) {
+                closed_ = true;
+                return Send::Disconnected;
+            }
             written_ += size_t(count);
         }
         written_ = 0;
         return Send::Sent;
     }
 
-private:
-    void transfer(std::span<uint8_t> packet, bool write, Deadline deadline) {
-        while (!packet.empty()) {
-            if (!socket_.wait_for(write, deadline)) throw std::runtime_error("Arena handshake timed out.");
-            const int count = write ? socket_.write(packet) : socket_.read(packet);
-            if (count == 0) throw std::runtime_error("Arena peer disconnected during setup.");
-            if (count > 0) packet = packet.subspan(size_t(count));
+    std::unique_ptr<TcpSocket> socket_;
+    RoutedPacket incoming_{};
+    RoutedPacket pending_{};
+    std::deque<RoutedPacket> forwarding_;
+    size_t received_ = 0;
+    size_t written_ = 0;
+    bool writing_relay_ = false;
+    bool closed_ = false;
+};
+
+// The session sees a logical link to every player. Only the host accepts
+// connections. It validates guest routes against the assigned socket and relays
+// messages between guests without changing their tick or round.
+class TcpArenaTransport final : public ArenaTransport {
+public:
+    Setup host(TcpEndpoint endpoint, const Setup& selected, const Compatibility& identity) {
+        validate_setup(selected);
+        local_ = kDefaultHuman;
+        slots_ = selected.rules.occupied_slots();
+        auto setup = encode_setup(selected);
+        TcpListener listener(endpoint);
+        const auto deadline = std::chrono::steady_clock::now() + kStartupTimeout;
+        int connected = 1;
+        for (int slot : kTcpArenaSlots) {
+            if (!remote(slot)) continue;
+            auto socket = listener.accept(deadline);
+            exchange_compatibility(*socket, identity, deadline);
+            auto assignment = encode_slot(slot);
+            transfer(*socket, assignment, true, deadline);
+            transfer(*socket, setup, true, deadline);
+            Packet ack{};
+            transfer(*socket, ack, false, deadline);
+            if (!decode_setup_ack(ack)) throw std::runtime_error("An Arena guest rejected the host's match setup.");
+            links_[slot] = std::make_unique<TcpLink>(std::move(socket));
+            std::printf("Arena lobby: %d of %d players connected.\n", ++connected, std::popcount(slots_));
+        }
+        return selected;
+    }
+
+    Setup join(TcpEndpoint endpoint, const Compatibility& identity) {
+        auto socket = std::make_unique<TcpSocket>(endpoint);
+        const auto deadline = std::chrono::steady_clock::now() + kStartupTimeout;
+        exchange_compatibility(*socket, identity, deadline);
+        Packet assignment{};
+        transfer(*socket, assignment, false, deadline);
+        SetupPacket packet{};
+        transfer(*socket, packet, false, deadline);
+        Setup setup;
+        try {
+            setup = decode_setup(packet);
+            validate_setup(setup);
+            local_ = decode_slot(assignment);
+            slots_ = setup.rules.occupied_slots();
+            if (local_ == kDefaultHuman || !setup.rules.occupied(local_)) {
+                throw std::runtime_error("The host assigned an unavailable Arena slot.");
+            }
+        } catch (const std::runtime_error&) {
+            auto ack = encode_setup_ack(false);
+            transfer(*socket, ack, true, deadline);
+            throw;
+        }
+        auto ack = encode_setup_ack(true);
+        transfer(*socket, ack, true, deadline);
+        links_[kDefaultHuman] = std::make_unique<TcpLink>(std::move(socket));
+        return setup;
+    }
+
+    int local_slot() const { return local_; }
+
+    void pump() override {
+        for (int slot = 0; slot < kMaxHumans; ++slot) {
+            auto& link = links_[slot];
+            if (!link) continue;
+            for (size_t i = 0; i < kMaxQueuedPackets; ++i) {
+                const auto packet = link->read();
+                if (!packet) break;
+                const auto routed = decode_routed(*packet);
+                if (!remote(routed.from) || !(slots_ & slot_bit(routed.to)) ||
+                    (local_ == kDefaultHuman ? routed.from != slot : routed.to != local_)) {
+                    throw std::runtime_error("Unexpected Arena message route.");
+                }
+                if (routed.to == local_) {
+                    auto& inbox = incoming_[routed.from];
+                    if (inbox.size() >= kMaxQueuedPackets) throw std::runtime_error("Arena receive queue is full.");
+                    inbox.push_back(routed.message);
+                } else {
+                    links_[routed.to]->relay(*packet);
+                }
+            }
+        }
+        for (auto& link : links_) {
+            if (link) link->flush_relays();
         }
     }
 
-    TcpSocket socket_;
-    int peer_;
-    Packet incoming_{};
-    Packet outgoing_{};
-    size_t received_ = 0;
-    size_t written_ = 0;
-    bool announced_ = false;
+    std::optional<TransportEvent> receive(int peer) override {
+        if (!remote(peer)) return std::nullopt;
+        if (!(announced_ & slot_bit(peer))) {
+            announced_ |= slot_bit(peer);
+            return TransportEvent{TransportEvent::Kind::Connected};
+        }
+        auto& inbox = incoming_[peer];
+        if (!inbox.empty()) {
+            const auto message = inbox.front();
+            inbox.pop_front();
+            return TransportEvent{TransportEvent::Kind::Message, message};
+        }
+        if (link_to(peer).closed()) return TransportEvent{TransportEvent::Kind::Disconnected};
+        return std::nullopt;
+    }
+
+    Send send(int peer, const Message& message) override {
+        if (!remote(peer)) return Send::Disconnected;
+        return link_to(peer).send(encode_routed({local_, peer, message}));
+    }
+
+private:
+    bool remote(int slot) const { return slot != local_ && (slots_ & slot_bit(slot)); }
+    TcpLink& link_to(int peer) { return *links_[local_ == kDefaultHuman ? peer : kDefaultHuman]; }
+
+    std::array<std::unique_ptr<TcpLink>, kMaxHumans> links_;
+    std::array<std::deque<Message>, kMaxHumans> incoming_;
+    unsigned slots_ = 0;
+    unsigned announced_ = 0;
+    int local_ = kNoAgent;
 };
 
 }  // namespace
@@ -129,10 +249,8 @@ struct TcpArena::State {
     ArenaSession session;
 
     State(bool host, TcpEndpoint endpoint, const Setup& selected, const Compatibility& identity, unsigned delay_ms)
-        : transport(host, endpoint, host ? kTcpArenaGuest : kDefaultHuman),
-          setup(transport.exchange_setup(host, selected, identity)),
-          session(transport, host ? kDefaultHuman : kTcpArenaGuest,
-                  setup.rules.occupied_slots(), std::chrono::milliseconds(delay_ms)) {}
+        : setup(host ? transport.host(endpoint, selected, identity) : transport.join(endpoint, identity)),
+          session(transport, transport.local_slot(), setup.rules.occupied_slots(), std::chrono::milliseconds(delay_ms)) {}
 };
 
 const Rules& TcpArena::rules() const { return setup().rules; }

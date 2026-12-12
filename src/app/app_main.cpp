@@ -43,7 +43,8 @@
 //   --out <arquivo.exe>   com --pack-disc: onde gravar (padrão: <executável>-personal.exe ao lado dele)
 //   --pack-no-movies      com --pack-disc: sem os filmes (uns 850 MB a menos)
 //   --solo-arena <hash>   abre uma arena solo do disco com um bot nas fases compatíveis
-//   --arena-host <porta|IP:porta> / --arena-join <porta|IP:porta>: Arena TCP para dois jogadores
+//   --arena-host <porta|IP:porta> / --arena-join <porta|IP:porta>: Arena TCP
+//   --arena-players <2|3|4>: total de jogadores definido pelo host (padrão 2)
 //   --level <hash>        começa direto nessa fase (sem o menu principal); sem ele, o menu principal do jogo
 //                         (07000048: idioma, cartão, "Press START", o menu, os codinomes e o mapa das missões)
 //   --save-dir <pasta>    a pasta do cartão de memória (os perfis; padrão: saves\ ao lado do executável). Com
@@ -181,6 +182,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstring>
 #include <cmath>
@@ -329,6 +331,7 @@ struct Options {
     uint32_t solo_arena = 0;
     std::optional<nf::TcpEndpoint> arena_endpoint;
     bool arena_host = false;
+    std::optional<int> arena_players;
     bool arena_test_duel = false;
     bool arena_test_desync = false;
     ArenaStartupTest arena_startup_test = ArenaStartupTest::None;
@@ -813,6 +816,13 @@ Options parse_args(int argc, wchar_t** argv) {
             }
             o.arena_host = a == L"--arena-host";
         }
+        else if (a == L"--arena-players") {
+            const auto count = next();
+            if (count != L"2" && count != L"3" && count != L"4") {
+                throw std::runtime_error("Use --arena-players with 2, 3, or 4.");
+            }
+            o.arena_players = int(count.front() - L'0');
+        }
         else if (a == L"--arena-seed") {
             const std::wstring seed = next();
             size_t consumed = 0;
@@ -988,14 +998,15 @@ Options parse_args(int argc, wchar_t** argv) {
             !o.channels.empty() || !o.give_weapons.empty()) {
             throw std::runtime_error("Network Arena uses the shared match configuration. Remove game-state debug options.");
         }
-        if (!o.arena_host && (o.solo_arena != 0 || o.arena_seed || o.arena_test_duel ||
+        if (!o.arena_host && (o.arena_players || o.solo_arena != 0 || o.arena_seed || o.arena_test_duel ||
                              o.arena_score_limit != nf::solo_arena::kScoreLimit)) {
             throw std::runtime_error("The Arena host chooses the map, seed, and match rules.");
         }
         o.command_line = true;
         o.can_save_settings = false;
         nf::g_controls_persist = false;
-    } else if (o.arena_seed || o.arena_test_duel || o.arena_test_desync || o.arena_startup_test != ArenaStartupTest::None ||
+    } else if (o.arena_players || o.arena_seed || o.arena_test_duel || o.arena_test_desync ||
+               o.arena_startup_test != ArenaStartupTest::None ||
                o.arena_delay_ms != 0 ||
                o.arena_score_limit != nf::solo_arena::kScoreLimit) {
         throw std::runtime_error("Arena network options need --arena-host or --arena-join.");
@@ -2052,12 +2063,14 @@ int nf_app_main(int argc, wchar_t** argv) {
             rules.seed = opt.arena_seed.value_or(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()));
             rules.score_limit = opt.arena_test_duel ? 2 : opt.arena_score_limit;
             rules.roster[kFirstBot].enabled = false;
-            rules.roster[kTcpArenaGuest].enabled = true;
             if (opt.arena_test_duel) {
                 rules.duration_minutes = 5;
                 rules.team_id = false;
             }
-            for (const int slot : {kDefaultHuman, kTcpArenaGuest}) {
+            const int player_count = opt.arena_players.value_or(2);
+            for (int i = 0; i < player_count; ++i) {
+                const int slot = kTcpArenaSlots[i];
+                rules.roster[slot].enabled = true;
                 rules.human_controls[slot] = HumanControlOptions{};
                 if (opt.arena_test_duel) rules.roster[slot].health = 30;
             }
@@ -2068,8 +2081,9 @@ int nf_app_main(int argc, wchar_t** argv) {
                     identity.simulation.front() = identity.simulation.front() == '0' ? '1' : '0';
                 }
                 if (opt.arena_startup_test == ArenaStartupTest::DifferentAssets) identity.assets.front() ^= 1;
-                console_write((opt.arena_host ? "Waiting for an Arena player on " : "Joining the Arena host at ") +
-                              opt.arena_endpoint->text() + ".\n");
+                console_write(opt.arena_host
+                    ? "Waiting for " + std::to_string(player_count - 1) + " Arena guest(s) on " + opt.arena_endpoint->text() + ".\n"
+                    : "Joining the Arena host at " + opt.arena_endpoint->text() + ".\n");
                 network_arena = std::make_unique<TcpArena>(opt.arena_host, *opt.arena_endpoint, setup, identity,
                                                          opt.arena_delay_ms);
             } catch (const std::runtime_error& error) {
@@ -2080,7 +2094,15 @@ int nf_app_main(int argc, wchar_t** argv) {
             char hash[9];
             std::snprintf(hash, sizeof(hash), "%08x", opt.solo_arena);
             opt.level = hash;
-            set_local_human(network_arena->session().local_slot());
+            const int local = network_arena->session().local_slot();
+            set_local_human(local);
+            int number = 1;
+            for (const int slot : kTcpArenaSlots) {
+                if (slot == local) break;
+                if (network_arena->rules().occupied(slot)) ++number;
+            }
+            std::printf("Arena player %d of %d.\n", number,
+                        std::popcount(network_arena->rules().occupied_slots()));
         }
         if (need_setup && opt.d3d9ff) {
             os::show_error(L"Nightfire PC", pc_text(PcText::SuErrTitle) + L"\n" + nf::ui::setup_problem_text(found.check));
@@ -2088,6 +2110,12 @@ int nf_app_main(int argc, wchar_t** argv) {
         }
         // As capturas e o --bench: só o roteiro de --input, sem som, sem VSync, o cartão em memória.
         const bool test_localhost = network_arena && network_arena->setup().test_duel;
+        const int test_players = test_localhost ? std::popcount(network_arena->rules().occupied_slots()) : 0;
+        const int test_exit_slot = test_players > 2 ? nf::solo_arena::kTcpArenaSlots[test_players - 1] : 0;
+        if (test_localhost) {
+            std::printf("localhost_peer slot=%d slots=%02x\n", network_arena->session().local_slot(),
+                        network_arena->rules().occupied_slots());
+        }
         if ((opt.arena_test_desync || opt.arena_startup_test != ArenaStartupTest::None) && !test_localhost) {
             throw std::runtime_error("Arena fault tests require a host running --arena-test-duel.");
         }
@@ -2759,7 +2787,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                                     [](uint32_t tick) { return g_arena_session->ready(tick); });
                 ++localhost_round;
                 if (test_localhost) {
-                    localhost_duel.emplace(first_tick);
+                    localhost_duel.emplace(first_tick, test_players);
                     std::printf("localhost_round %u\n", localhost_round);
                     const auto& rules = nf::solo_arena::rules();
                     std::printf("localhost_rules round=%u duration=%d team_id=%d health=%d,%d\n", localhost_round,
@@ -3062,10 +3090,11 @@ int nf_app_main(int argc, wchar_t** argv) {
             if (localhost_duel && nf::solo_arena::finished()) {
                 using namespace std::chrono_literals;
                 const auto elapsed = now - localhost_result_at;
+                const int local = arena_session->local_slot();
                 if (localhost_round == 1) {
                     const auto delay = opt.arena_host ? 250ms : 850ms;
                     g_psi_keyboard_mouse.down[key::Return] = elapsed >= delay;
-                } else if (opt.arena_host) {
+                } else if (local == test_exit_slot) {
                     g_psi_keyboard_mouse.down[key::Escape] = elapsed >= 400ms;
                 }
             }

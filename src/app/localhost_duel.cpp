@@ -19,18 +19,16 @@
 namespace nf::solo_arena {
 namespace {
 
-constexpr std::array<int, 2> kPlayers{kDefaultHuman, kTcpArenaGuest};
-
 void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 
-void face_each_other(int shooter) {
+void face_each_other(int shooter, int target) {
     _VECTOR pos[] = {{-33.379f, 21.505f, -66.711f, 1.0f}, {-43.642f, 21.515f, -60.148f, 1.0f}};
-    if (shooter == kTcpArenaGuest) std::swap(pos[0], pos[1]);
+    const int pair[] = {shooter, target};
     for (int i = 0; i < 2; ++i) {
-        obj_tag* obj = live_agent(kPlayers[i]);
-        check(obj != nullptr, "Localhost duel: both players must be alive before the next exchange.");
+        obj_tag* obj = live_agent(pair[i]);
+        check(obj != nullptr, "Localhost duel: both combatants must be alive before the next exchange.");
         _VECTOR rot{0, std::atan2(pos[1 - i].x - pos[i].x, pos[1 - i].z - pos[i].z), 0, 0};
         Player_StandAtNewPosition(obj, &pos[i], &rot, 0);
         BLData* player = bloke_of(obj);
@@ -38,16 +36,35 @@ void face_each_other(int shooter) {
     }
 }
 
+uint32_t movement_step(int order) { return 30 + 18 * uint32_t(order); }
+
 bool shooting(uint32_t tick, uint32_t first) {
     return tick >= first && tick < first + 110 && (tick - first) % 22 < 2;
 }
 
 }  // namespace
 
+LocalhostDuel::LocalhostDuel(uint32_t first_tick, int player_count)
+    : first_tick_(first_tick), player_count_(player_count), exchange_count_(player_count + 1) {
+    if (player_count_ == 2) {
+        exchanges_[0] = {kDefaultHuman, kTcpArenaGuest, 70, 100};
+        exchanges_[1] = {kTcpArenaGuest, kDefaultHuman, 400, 430};
+        exchanges_[2] = {kDefaultHuman, kTcpArenaGuest, 725, 755};
+        return;
+    }
+    for (int i = 0; i < exchange_count_; ++i) {
+        const uint32_t setup = 125 + 235 * uint32_t(i);
+        exchanges_[i] = {kTcpArenaSlots[i % player_count_], kTcpArenaSlots[(i + 1) % player_count_], setup, setup + 30};
+    }
+}
+
 void LocalhostDuel::before_tick(uint32_t tick) {
     const uint32_t step = tick - first_tick_;
-    if (step == 0 || step == 70 || step == 725) face_each_other(kDefaultHuman);
-    if (step == 400) face_each_other(kTcpArenaGuest);
+    if (step == 0) face_each_other(kDefaultHuman, kTcpArenaGuest);
+    for (int i = 0; i < exchange_count_; ++i) {
+        const auto& exchange = exchanges_[i];
+        if (step == exchange.setup_step) face_each_other(exchange.shooter, exchange.target);
+    }
 }
 
 void LocalhostDuel::set_local_keys(uint32_t tick, int slot) const {
@@ -55,9 +72,14 @@ void LocalhostDuel::set_local_keys(uint32_t tick, int slot) const {
     auto& km = g_psi_keyboard_mouse;
     km.active = true;
     std::memset(km.down, 0, sizeof(km.down));
-    const bool host = slot == kDefaultHuman;
-    km.down['W'] = host ? (30 <= step && step < 46) : (48 <= step && step < 64);
-    km.down[nf::key::LButton] = host ? shooting(step, 100) || shooting(step, 755) : shooting(step, 430);
+    for (int i = 0; i < player_count_; ++i) {
+        const auto movement = movement_step(i);
+        if (kTcpArenaSlots[i] == slot) km.down['W'] = movement <= step && step < movement + 16;
+    }
+    for (int i = 0; i < exchange_count_; ++i) {
+        const auto& exchange = exchanges_[i];
+        if (exchange.shooter == slot && shooting(step, exchange.fire_step)) km.down[nf::key::LButton] = true;
+    }
 }
 
 bool LocalhostDuel::after_tick(uint32_t tick) {
@@ -65,8 +87,8 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
     const uint32_t step = tick - first_tick_;
     const auto bits = [](float value) { return std::bit_cast<uint32_t>(value); };
     std::printf("localhost_tick %u rng=%08x,%08x", tick, SEED_X, SEED_Y);
-    for (int i = 0; i < 2; ++i) {
-        const int slot = kPlayers[i];
+    for (int i = 0; i < player_count_; ++i) {
+        const int slot = kTcpArenaSlots[i];
         obj_tag* obj = live_agent(slot);
         saw_death_[i] |= obj == nullptr && match.deaths[slot] > 0;
         saw_respawn_[i] |= saw_death_[i] && obj != nullptr;
@@ -79,20 +101,28 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
                         bits(obj->pos.x), bits(obj->pos.y), bits(obj->pos.z), bits(obj->rot.y),
                         bits(player->pitch), bits(player->health), weapon,
                         unsigned(weapon) < kWeaponSlots ? int(player->weapons[weapon].rounds) : 0);
-            if (step == 29) movement_start_[i] = obj->pos;
+            if (step + 1 == movement_step(i)) movement_start_[i] = obj->pos;
         }
-        if (step == 65) {
+        if (step == movement_step(i) + 17) {
             check(obj != nullptr && Vec_SqDist2D(&movement_start_[i], &obj->pos) > 0.05f,
                   "Localhost duel: player did not move.");
         }
     }
     std::printf(" finished=%d winner=%d\n", match.finished(), match.winner());
-    check(step < 900, "Localhost duel: the match did not reach its score limit.");
+    check(step < exchanges_[exchange_count_ - 1].fire_step + 120, "Localhost duel: the match did not reach its score limit.");
     if (!match.finished()) return false;
-    check(saw_respawn_[0] && saw_respawn_[1], "Localhost duel: both players must die and respawn.");
-    check(match.winner() == kDefaultHuman && match.score[kDefaultHuman] == 2 && match.score[kTcpArenaGuest] == 1,
-          "Localhost duel: unexpected final score.");
-    std::printf("localhost_result tick=%u winner=%d score=2,1 deaths=1,2\n", tick, match.winner());
+    check(match.winner() == kDefaultHuman, "Localhost duel: unexpected winner.");
+    for (int i = 0; i < player_count_; ++i) {
+        const int slot = kTcpArenaSlots[i];
+        check(saw_respawn_[i], "Localhost duel: every player must die and respawn.");
+        check(match.score[slot] == (i == 0 ? 2 : 1) && match.deaths[slot] == (i == 1 ? 2 : 1),
+              "Localhost duel: unexpected final score or deaths.");
+    }
+    std::printf("localhost_result tick=%u winner=%d score=", tick, match.winner());
+    for (int i = 0; i < player_count_; ++i) std::printf("%s%d", i ? "," : "", match.score[kTcpArenaSlots[i]]);
+    std::printf(" deaths=");
+    for (int i = 0; i < player_count_; ++i) std::printf("%s%d", i ? "," : "", match.deaths[kTcpArenaSlots[i]]);
+    std::putchar('\n');
     return true;
 }
 

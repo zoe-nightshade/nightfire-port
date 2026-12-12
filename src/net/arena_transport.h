@@ -19,6 +19,7 @@ public:
     enum class Send { Sent, Blocked, Disconnected };
 
     virtual ~ArenaTransport() = default;
+    virtual void pump() {}
     virtual std::optional<TransportEvent> receive(int peer) = 0;
     // A blocked send must be retried with the same message before sending the next one.
     virtual Send send(int peer, const Message& message) = 0;

@@ -182,6 +182,7 @@ void ArenaSession::flush(Time now) {
 
 void ArenaSession::poll(Time now, bool round_finished) {
     if (round_ == 0 || desync_) return;
+    transport_.pump();
     for (int slot = 0; slot < kMaxHumans; ++slot) {
         if (remote(slot)) receive(slot, now);
     }
