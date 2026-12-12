@@ -15,6 +15,7 @@
 #include "engine/bullet.h"
 #include "engine/drone.h"
 #include "engine/input.h"
+#include "engine/mini_vehicle.h"
 #include "engine/player.h"
 #include "engine/player_weapon.h"
 #include "engine/vecmath.h"
@@ -144,6 +145,11 @@ bool active_satchel(int slot) {
     return false;
 }
 
+constexpr uint32_t kVehicleEnter = 150;
+constexpr uint32_t kVehicleExit = 250;
+constexpr uint32_t kVehicleRespawnCheck = 2070;
+constexpr uint32_t kVehicleDuelOffset = 2100;
+
 uint32_t movement_step(int order) { return 30 + 18 * uint32_t(order); }
 
 bool shooting(uint32_t tick, uint32_t first) {
@@ -165,6 +171,12 @@ LocalhostDuel::LocalhostDuel(uint32_t first_tick, int player_count, int bot_coun
         exchanges_[0] = {kDefaultHuman, kTcpArenaGuest, 70, 100};
         exchanges_[1] = {kTcpArenaGuest, kDefaultHuman, 400, 430};
         exchanges_[2] = {kDefaultHuman, kTcpArenaGuest, 725, 755};
+        if (rules().mini_vehicles != MiniVehicles::Off) {
+            for (int i = 0; i < exchange_count_; ++i) {
+                exchanges_[i].setup_step += kVehicleDuelOffset;
+                exchanges_[i].fire_step += kVehicleDuelOffset;
+            }
+        }
         return;
     }
     const int friendly = rules().team_game() ? 1 : 0;
@@ -181,6 +193,22 @@ void LocalhostDuel::before_tick(uint32_t tick) {
     if (bot_count_) return;
     const uint32_t step = tick - first_tick_;
     if (step == 0) face_each_other(kDefaultHuman, kTcpArenaGuest);
+    if (rules().mini_vehicles != MiniVehicles::Off && step == kVehicleEnter - 25) {
+        for (obj_tag* obj = control_first_object(); obj != nullptr; obj = obj->next) {
+            if (Car_IsMiniVehicle(obj)) { tested_vehicle_ = obj; break; }
+        }
+        check(tested_vehicle_ != nullptr, "Localhost vehicle: the arena has no vehicle placement.");
+        const auto state = Car_GetMatchState(tested_vehicle_);
+        vehicle_start_ = tested_vehicle_->pos;
+        vehicle_start_yaw_ = state.aim_yaw;
+        _VECTOR approach = vehicle_start_;
+        approach.x -= 0.8f;
+        approach.y += state.helicopter ? 0.0f : 0.4f;
+        auto* driver = live_agent(kTcpArenaGuest);
+        check(driver != nullptr, "Localhost vehicle: the driver is missing.");
+        vehicle_weapon_ = anim_of(driver)->weapon;
+        stand_at(kTcpArenaGuest, approach);
+    }
     if (rules().hill_game()) stage_hill_test(step);
     if (rules().capture_the_flag()) stage_flag_test(step);
     if (rules().assault_game()) stage_assault_test(step);
@@ -230,6 +258,16 @@ void LocalhostDuel::set_local_keys(uint32_t tick, int slot, bool test_look) cons
     for (int i = 0; i < exchange_count_; ++i) {
         const auto& exchange = exchanges_[i];
         if (exchange.shooter == slot && shooting(step, exchange.fire_step)) km.down[nf::key::LButton] = true;
+    }
+    if (rules().mini_vehicles != MiniVehicles::Off && slot == kTcpArenaGuest && step < kVehicleExit + 1) {
+        km.down['E'] = step == kVehicleEnter || step == kVehicleExit;
+        if (step >= 160) {
+            km.down['W'] = step < 224;
+            km.down[nf::key::Space] = rules().mini_vehicles == MiniVehicles::Helicopters && step < 190;
+            km.down[nf::key::LButton] = step >= 201 && step < 225;
+            km.down['X'] = step == 230;
+            if (step == 224) km.look_dx -= 32.0f;
+        }
     }
     if (rules().assault_game() && slot == assault_attacker()) {
         for (const uint32_t start : kAssaultSetupSteps) {
@@ -305,6 +343,13 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
         std::printf(" hill=%d,%d progress=%08x,%08x", match.hill_points[kDefaultHuman], match.hill_points[kTcpArenaGuest],
                     bits(match.hill_ticks[kDefaultHuman]), bits(match.hill_ticks[kTcpArenaGuest]));
     }
+    if (tested_vehicle_ != nullptr) {
+        const auto car = Car_GetMatchState(tested_vehicle_);
+        const auto& pos = tested_vehicle_->pos;
+        std::printf(" vehicle=%d,%d pos=%08x,%08x,%08x yaw=%08x heat=%08x rockets=%d respawn=%08x",
+                    car.helicopter, car.driver, bits(pos.x), bits(pos.y), bits(pos.z), bits(car.aim_yaw),
+                    bits(car.heat), car.rockets, bits(car.respawn));
+    }
     const bool satchel = match.assault_game() && active_satchel(assault_attacker());
     if (match.assault_game()) {
         const auto target = assault::target_state();
@@ -326,6 +371,30 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
                   match.team_scores == std::array{0, 0},
               "Localhost Team Arena: friendly fire was not blocked.");
         std::printf("localhost_friendly_fire blocked\n");
+    }
+    if (tested_vehicle_ != nullptr) {
+        const auto car = Car_GetMatchState(tested_vehicle_);
+        if (step == kVehicleEnter + 4) {
+            check(car.driver == kTcpArenaGuest, "Localhost vehicle: the guest did not take control.");
+        } else if (step == kVehicleExit - 5) {
+            const auto& pos = tested_vehicle_->pos;
+            check(car.driver == kTcpArenaGuest && Vec_SqDist2D(&vehicle_start_, &pos) > 0.05f &&
+                      (!car.helicopter || pos.y > vehicle_start_.y + 0.4f) && car.aim_yaw != vehicle_start_yaw_ &&
+                      car.heat > 0.0f && car.rockets == (car.helicopter ? 3 : 9),
+                  "Localhost vehicle: motion, mouse aim, gunfire, or rocket launch did not register.");
+            std::puts("localhost_vehicle_operated");
+        } else if (step == 325) {
+            auto* player = live_agent(kTcpArenaGuest);
+            check(player && !bloke_of(player)->ride && anim_of(player)->weapon == vehicle_weapon_ && car.respawn > 0.0f,
+                  "Localhost vehicle: exiting did not restore the player's weapon.");
+            std::puts("localhost_vehicle_exited");
+        } else if (step == kVehicleRespawnCheck) {
+            const auto& pos = tested_vehicle_->pos;
+            check(car.driver == kNoAgent && Vec_SqDist3D(&vehicle_start_, &pos) == 0.0f && car.respawn == 0.0f &&
+                      car.heat == 0.0f && car.rockets == (car.helicopter ? 4 : 10),
+                  "Localhost vehicle: it did not respawn at home with fresh ammunition.");
+            std::puts("localhost_vehicle_respawned");
+        }
     }
     uint32_t limit = kTcpArenaBotTestMinutes * 60 * 60 + 120;
     if (exchange_count_ != 0) limit = exchanges_[exchange_count_ - 1].fire_step + 120;

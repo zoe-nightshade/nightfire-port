@@ -51,6 +51,10 @@ void validate_setup(const Setup& setup) {
             throw std::runtime_error("A team match requires both MI6 and Phoenix.");
         }
     }
+    if (setup.test_duel && rules.mini_vehicles != MiniVehicles::Off &&
+        (rules.scenario != kArenaScenario || humans != 2 || bots || rules.mini_vehicles == MiniVehicles::Random)) {
+        throw std::runtime_error("The mini-vehicle test uses two human players in Arena with a fixed vehicle type.");
+    }
     if (setup.test_duel && rules.assault_game() && (humans != 2 || bots)) {
         throw std::runtime_error("The scripted Demolition and Protection tests need two human players.");
     }
@@ -59,6 +63,9 @@ void validate_setup(const Setup& setup) {
     }
     if (setup.test_duel && rules.scenario == kTeamArenaScenario && !bots && (humans == 3 || rules.friendly_fire)) {
         throw std::runtime_error("The scripted team duel needs two or four players and friendly fire off.");
+    }
+    if (setup.level == kRavine && rules.mini_vehicles != MiniVehicles::Off) {
+        throw std::runtime_error("Ravine does not support mini-vehicles.");
     }
     if (setup.level == kRavine && bots) throw std::runtime_error("Ravine does not support Arena bots.");
     for (int slot = 0; slot < kMaxHumans; ++slot) {

@@ -38,6 +38,10 @@ private:
     int bot_count_;
     int exchange_count_;
     std::array<Exchange, 6> exchanges_{};
+    obj_tag* tested_vehicle_ = nullptr;
+    _VECTOR vehicle_start_{};
+    float vehicle_start_yaw_ = 0.0f;
+    int vehicle_weapon_ = -1;
     int friendly_clip_ = 0;
     int assault_round_ = 1;
     std::array<int, 2> assault_scores_{};

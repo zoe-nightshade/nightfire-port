@@ -48,6 +48,7 @@
 //   --arena-mode <nome>: arena, team-arena, king-of-the-hill, team-king-of-the-hill, capture-the-flag,
 //                       demolition, protection
 //   --arena-round-minutes <1-60>: duração de cada round de Demolition ou Protection
+//   --arena-mini-vehicles <off|tanks|helicopters|random>: veículos definidos pelo host
 //   --arena-friendly-fire: permite dano entre membros da mesma equipe
 //   --arena-bots <0|1|2|3|4>: bots na partida, definidos pelo host (padrão 0)
 //   --arena-input-delay-ticks <0-15>: atraso de entrada em ticks definido pelo host (padrão 0)
@@ -346,6 +347,7 @@ struct Options {
     std::optional<uint32_t> arena_mode;
     bool arena_friendly_fire = false;
     std::optional<int> arena_round_minutes;
+    std::optional<nf::solo_arena::MiniVehicles> arena_mini_vehicles;
     std::optional<uint32_t> arena_character;
     std::optional<uint32_t> arena_input_delay_ticks;
     bool arena_test_duel = false;
@@ -847,6 +849,14 @@ Options parse_args(int argc, wchar_t** argv) {
             if (match == nf::solo_arena::kTcpArenaModes.end()) throw std::runtime_error("Unknown network Arena mode: " + name);
             o.arena_mode = match->scenario;
         }
+        else if (a == L"--arena-mini-vehicles") {
+            const auto name = narrow(next());
+            const auto match = std::ranges::find(nf::solo_arena::kTcpMiniVehicles, name);
+            if (match == nf::solo_arena::kTcpMiniVehicles.end()) {
+                throw std::runtime_error("Use off, tanks, helicopters, or random with --arena-mini-vehicles.");
+            }
+            o.arena_mini_vehicles = nf::solo_arena::MiniVehicles(match - nf::solo_arena::kTcpMiniVehicles.begin());
+        }
         else if (a == L"--arena-friendly-fire") o.arena_friendly_fire = true;
         else if (a == L"--arena-bots") {
             const auto count = next();
@@ -1062,7 +1072,7 @@ Options parse_args(int argc, wchar_t** argv) {
         }
         if (!o.arena_host && o.arena_bots) throw std::runtime_error("--arena-bots must be set by the Arena host.");
         if (!o.arena_host && (o.arena_players || o.arena_mode || o.arena_friendly_fire ||
-                             o.arena_round_minutes || o.solo_arena != 0 || o.arena_seed || o.arena_test_duel ||
+                             o.arena_round_minutes || o.arena_mini_vehicles || o.solo_arena != 0 || o.arena_seed || o.arena_test_duel ||
                              o.arena_score_limit != nf::solo_arena::kScoreLimit)) {
             throw std::runtime_error("The Arena host chooses the map, seed, and match rules.");
         }
@@ -1074,7 +1084,7 @@ Options parse_args(int argc, wchar_t** argv) {
         o.can_save_settings = false;
         nf::g_controls_persist = false;
     } else if (o.arena_players || o.arena_bots || o.arena_mode || o.arena_friendly_fire ||
-               o.arena_round_minutes || o.arena_character || o.arena_input_delay_ticks || o.arena_seed ||
+               o.arena_round_minutes || o.arena_mini_vehicles || o.arena_character || o.arena_input_delay_ticks || o.arena_seed ||
                o.arena_test_duel || o.arena_test_desync ||
                o.arena_test_render_stall || o.arena_test_look ||
                o.arena_startup_test != ArenaStartupTest::None ||
@@ -2145,6 +2155,7 @@ int nf_app_main(int argc, wchar_t** argv) {
             setup.input_delay_ticks = opt.arena_input_delay_ticks.value_or(0);
             auto& rules = setup.rules;
             rules.scenario = opt.arena_mode.value_or(kArenaScenario);
+            rules.mini_vehicles = opt.arena_mini_vehicles.value_or(MiniVehicles::Off);
             rules.friendly_fire = opt.arena_friendly_fire;
             rules.seed = opt.arena_seed.value_or(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()));
             const int player_count = opt.arena_players.value_or(2);
@@ -2224,6 +2235,7 @@ int nf_app_main(int argc, wchar_t** argv) {
             std::printf("Arena bots: %d.\n", network_arena->rules().bot_count());
             const auto mode = std::ranges::find(kTcpArenaModes, network_arena->rules().scenario, &TcpArenaMode::scenario);
             std::printf("Arena mode: %s.\n", mode->name.data());
+            std::printf("Arena mini-vehicles: %s.\n", kTcpMiniVehicles[int(network_arena->rules().mini_vehicles)].data());
             const uint32_t input_delay = network_arena->setup().input_delay_ticks;
             std::printf("Arena input delay: %u ticks (%.1f ms).\n", input_delay, input_delay * (1000.0 / 60.0));
             for (const int slot : kTcpArenaSlots) {

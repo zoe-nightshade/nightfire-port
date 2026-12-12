@@ -19,7 +19,7 @@ TEAM_MODES = ("team-arena", "team-king-of-the-hill", "capture-the-flag", *ASSAUL
 def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Address | None,
              desync: bool, startup: str | None, players: int, characters: list[int],
              fps: list[int] | None, render_stall: bool, input_delay_ticks: int | None,
-             look_preview: str | None, bots: int, mode: str) -> None:
+             look_preview: str | None, bots: int, mode: str, vehicles: str) -> None:
     bind_address = str(address) if address else "127.0.0.1"
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind((bind_address, 0))
@@ -31,6 +31,8 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
     base = [str(exe), "--disc", str(disc), "--config", str(config), "--novsync", "--height", "480"]
     peers = [("host", ["--arena-host", endpoint, "--arena-test-duel", "--arena-seed", "0x52cb9df2", "--width", "640",
                        "--arena-players", str(players)])]
+    if vehicles != "off":
+        peers[0][1].extend(["--arena-mini-vehicles", vehicles])
     if mode != "arena":
         peers[0][1].extend(["--arena-mode", mode])
     if bots:
@@ -186,7 +188,7 @@ def verify_diagnostics(run: str, local: int, peers: set[int], results: list[str]
 
 def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, players: int,
                 characters: list[int], fps: list[int] | None, render_stall: bool,
-                input_delay_ticks: int | None, diagnostics: bool, look_preview: str | None, bots: int, mode: str) -> None:
+                input_delay_ticks: int | None, diagnostics: bool, look_preview: str | None, bots: int, mode: str, vehicles: str) -> None:
     names = ["host", "guest"] + [f"guest{i}" for i in range(2, players)]
     runs = [(logs / f"{name}.log").read_text(errors="replace") for name in names]
     if startup in ("build", "assets"):
@@ -254,6 +256,11 @@ def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, pl
                 actual = re.findall(rf"^localhost_assault_{event} round=(\d+)$", run, re.MULTILINE)
                 if actual != rounds * 2:
                     raise RuntimeError(f"The assault fixture did not verify {event} in both matches")
+    if vehicles != "off":
+        for run in runs:
+            if f"Arena mini-vehicles: {vehicles}." not in run or any(
+                    run.count(f"localhost_vehicle_{event}") != 2 for event in ("operated", "exited", "respawned")):
+                raise RuntimeError("The vehicle fixture did not verify operation, exit, and respawn in both matches")
     seen_slots = []
     for index, run in enumerate(runs):
         roster = re.search(r"localhost_peer slot=(\d+) slots=([0-9a-f]+)", run)
@@ -334,6 +341,7 @@ def main() -> None:
     parser.add_argument("--desync", action="store_true", help="Verify detection of a deliberate guest-side state change")
     parser.add_argument("--players", type=int, choices=(2, 3, 4), default=2)
     parser.add_argument("--mode", choices=("arena", "team-arena", "king-of-the-hill", "team-king-of-the-hill", "capture-the-flag", *ASSAULT_MODES), default="arena")
+    parser.add_argument("--vehicles", choices=("off", "tanks", "helicopters"), default="off")
     parser.add_argument("--bots", type=int, choices=range(5), default=0)
     parser.add_argument("--characters", type=int, nargs="+", help="Character IDs in host and guest join order")
     parser.add_argument("--startup", choices=("slow", "build", "assets", "state"), help="Exercise a guest startup condition")
@@ -348,6 +356,8 @@ def main() -> None:
         parser.error("Choose --desync or --startup")
     if args.players != 2 and (args.desync or args.startup):
         parser.error("The fault tests use two players")
+    if args.vehicles != "off" and (args.mode != "arena" or args.players != 2 or args.bots):
+        parser.error("The mini-vehicle test uses two human players in Arena")
     if args.mode in ASSAULT_MODES and (args.players != 2 or args.bots):
         parser.error("The scripted Demolition and Protection tests need two human players")
     if args.mode in ("king-of-the-hill", "team-king-of-the-hill", "capture-the-flag") and args.players != 2 and not args.bots:
@@ -371,9 +381,9 @@ def main() -> None:
         if not args.compare_only:
             run_duel(args.app_executable.resolve(), args.disc.resolve(), logs, args.delay_ms, args.address,
                      args.desync, args.startup, args.players, characters, args.fps, args.render_stall, args.input_delay_ticks,
-                     args.look_preview, args.bots, args.mode)
+                     args.look_preview, args.bots, args.mode, args.vehicles)
         verify_logs(logs, args.delay_ms, args.desync, args.startup, args.players, characters, args.fps, args.render_stall,
-                    args.input_delay_ticks, args.diagnostics or not args.compare_only, args.look_preview, args.bots, args.mode)
+                    args.input_delay_ticks, args.diagnostics or not args.compare_only, args.look_preview, args.bots, args.mode, args.vehicles)
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"{error}\nLogs are in {args.logs.resolve()}\n")
 

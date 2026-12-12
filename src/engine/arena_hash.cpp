@@ -153,8 +153,9 @@ void world_state(Hash& hash, const obj_tag* object) {
         for (unsigned column = 0; column < 3; ++column) hash.add(object->matrix.m[row][column]);
     }
     if (Car_IsMiniVehicle(object)) {
-        const auto ammo = Car_GetAmmo(object);
-        hash.add(ammo.rockets, ammo.heat);
+        const auto car = Car_GetMatchState(object);
+        hash.add(car.helicopter, car.driver, car.attacker, car.heading, car.aim_yaw, car.pitch,
+                 car.health, car.cooldown, car.rocket_cooldown, car.heat, car.rockets, car.overheated, car.respawn);
     }
 }
 

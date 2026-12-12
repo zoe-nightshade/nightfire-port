@@ -993,10 +993,13 @@ void Player_Update(obj_tag* obj) {
             Player_Aiming(obj);
             // Só no PC: o mouse. Pilotando o míssil (subestado 10) ele vira o míssil (Bullet_PortGuidedMouse), com a
             // sensibilidade do olhar, e não o corpo: no PS2 nada gira o corpo nesse subestado.
-            float yaw, pitch;
+            float yaw = 0.0f, pitch = 0.0f;
             const bool riding = obj->unknown_f6 == kPlrRide;
-            Input_TakeLook(b->player, &yaw, &pitch, !riding && (anim_of(obj)->flags & 1) != 0,
-                           riding ? 1.0f : ads_effective_zoom(b));
+            // The vehicle consumes the operator's look input when it updates.
+            if (b->ride == nullptr || !Car_IsMiniVehicle(b->ride)) {
+                Input_TakeLook(b->player, &yaw, &pitch, !riding && (anim_of(obj)->flags & 1) != 0,
+                               riding ? 1.0f : ads_effective_zoom(b));
+            }
             if (riding) {
                 // Nos ticks depois da explosão (BLData::ride_time) o mouse não vira nada.
                 if (b->ride != nullptr) Bullet_PortGuidedMouse(b->player, yaw, pitch);

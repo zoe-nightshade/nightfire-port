@@ -21,6 +21,10 @@ constexpr int kTcpArenaBotTestMinutes = 1;
 constexpr int kTcpArenaGuest = 2;
 inline constexpr std::array<int, kMaxHumans> kTcpArenaSlots{kDefaultHuman, kTcpArenaGuest, 1, 3};
 
+inline constexpr std::array<std::string_view, kMiniVehicleModeCount> kTcpMiniVehicles{
+    "off", "tanks", "helicopters", "random",
+};
+
 struct TcpArenaMode {
     std::string_view name;
     uint32_t scenario;
