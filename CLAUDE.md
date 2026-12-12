@@ -2458,6 +2458,12 @@ Done:
 - Arena participant model: four stable human slots and four bot slots, explicit teams, shared player lifecycle,
   and a separate local presentation slot. The regular setup menu configures one human. The disc-backed participant
   probe (`nf_loader_check <disc> --arena-participants`) exercises multiple human bodies with scripted input.
+- Arena tick input: a full roster can receive gameplay input for each tick. The participant probe records
+  device input and replays movement and weapon changes with a different local camera. Seeded match loading
+  and `tools/check_arena_ticks.py` support cross-process checks of a duel, Capture the Flag, a full eight-participant
+  Arena match, Protection through a round reset, and a mini-tank through firing and respawn. The game loop can
+  wait for a complete tick from `ArenaTickBuffer` before advancing arena simulation. Seeded matches use a fixed
+  60 Hz step and shared aiming projection, with optional per-human gameplay controls in the match rules.
 - Formats: `FILES.BIN`, level packs, map items, textures, static and skinned geometry, placement,
   object types, skeletons, skins, animation sequences, loadable sections (NIS cutscenes), level catalog.
 - Exporters: levels, characters (with skeleton), animation libraries to glTF; web viewer.

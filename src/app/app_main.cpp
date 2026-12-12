@@ -2574,8 +2574,10 @@ int nf_app_main(int argc, wchar_t** argv) {
                 movie_tick ? int32_t((VBlankCount & ~1u) - GameCount) : int32_t(VBlankCount - GameCount);
             // A câmera lenta da roda de armas (só do port): com ela aberta, só a fração [game] wheel_slowmo dos VBlanks
             // vira tick (plan_tick, render/frame_interp.h); a interpolação desenha entre eles e o som segue no tempo real.
-            const float slowmo = g_wheel.slowmo() && !movie_tick ? std::clamp(nf::pc_gameplay().wheel_slowmo, 0.0f, 1.0f)
-                                                                 : 1.0f;
+            const bool seeded_arena = nf::solo_arena::session_started() && nf::solo_arena::rules().seed.has_value();
+            const float slowmo = g_wheel.slowmo() && !movie_tick && !seeded_arena
+                                 ? std::clamp(nf::pc_gameplay().wheel_slowmo, 0.0f, 1.0f)
+                                 : 1.0f;
             const TickPlan plan = plan_tick(elapsed, !loaded && !movie_tick, slowmo, &slowmo_acc);
             if (plan.due) {
                 if (plan.resync) GameCount = VBlankCount;
@@ -2948,7 +2950,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                 Camera_Update(uint16_t(presented_player()));
                 view0->updater = updater;
                 Camera_CheckLocation(uint16_t(presented_player()));
-            } else if (view0 != nullptr) {
+            } else if (view0 != nullptr && !seeded_arena) {
                 view0->fov = XMConvertToRadians(fov);
                 view0->aspect = aspect;
             }
@@ -2966,7 +2968,11 @@ int nf_app_main(int argc, wchar_t** argv) {
             }
             if (draw_requested && (!interp_mode || tick_to_draw || !frame_ready)) {
                 const double draw_t0 = bench.started ? now_seconds() : 0.0;
-                Game_Draw();
+                if (seeded_arena && view0 != nullptr && !free_cam) {
+                    Game_DrawWithWindowProjection(*view0, XMConvertToRadians(fov), aspect);
+                } else {
+                    Game_Draw();
+                }
                 tick_screen_blur = g_psi_frame.screen_blur;
                 tick_to_draw = false;
                 gfx.collect_frame(scene_cam != nullptr ? scene_cam : glb_viewer[presented_player()], draws);

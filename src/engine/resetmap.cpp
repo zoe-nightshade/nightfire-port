@@ -3,6 +3,7 @@
 
 #include "engine/lights.h"
 #include "engine/resetmap.h"
+#include "engine/solo_arena.h"
 
 #include <cstdio>
 #include <cstring>
@@ -122,6 +123,7 @@ bool ResetMap_IsSoloArena() {
 // [decomp] 0x001d5080 ResetMap_GameInit
 void ResetMap_GameInit() {
     GameState.level_file = GameState.load_file & 0xff00ffff;
+    nf::solo_arena::prepare_seeded_load();
     std::memcpy(MPSettings + 0x180, &GameState.multiplayer, 4);
     GameState.start_request = 0;
     GameState.unknown_24 = 0;

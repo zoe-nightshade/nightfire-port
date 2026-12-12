@@ -4,6 +4,7 @@
 #include <cmath>
 #include <numbers>
 
+#include "engine/anim.h"
 #include "engine/bullet.h"
 #include "engine/collide.h"
 #include "engine/explode.h"
@@ -93,6 +94,17 @@ void release(obj_tag* car, bool restoring_player) {
     Player_SetCamMode(b, 0);
     Player_ChangeSubState(player, b->prev_substate);
     Player_Enable(player, nullptr, 0);
+    if (b->health > 0.0f) {
+        ANIMOBJ_tag* anim = anim_of(player);
+        // Player_WeaponNone guardou a arma anterior ao assumir o veículo.
+        const int8_t previous = anim->prev_weapon;
+        if (unsigned(previous) < kWeaponSlots && previous != kWeaponNone &&
+            b->weapons[weapon_def(previous)->klass].have != 0) {
+            anim->next_weapon = previous;
+        } else {
+            Player_GetBestWeapon(player);
+        }
+    }
     glb_viewer[b->player]->cel = nullptr;
     Camera_CalcViewAngles(b->player, 1.0471976f);
 }

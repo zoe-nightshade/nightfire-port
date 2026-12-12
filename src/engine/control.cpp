@@ -793,7 +793,10 @@ void control_movement_object_handler(int8_t) {
     Collide_Update(DynamicObjList.next);
     settle_moved_objects();
     for (obj_tag* o = DynamicObjList.next; o != nullptr; o = o->next) {
-        if (o->unknown_fc != 0) --o->unknown_fc;
+        // A arena atualiza todos os participantes, inclusive os que a câmera local não desenhou.
+        // Colisão, gravidade e animação de drones usam este contador no modo história.
+        if (nf::solo_arena::agent_slot(o) != nf::solo_arena::kNoAgent) o->unknown_fc = 2;
+        else if (o->unknown_fc != 0) --o->unknown_fc;
         if (o->sphere_src != nullptr && GameState.skip_draw == 0) std::memset(o->sphere_src + 0x110, 0xff, 4);
         obj_tag* owner = o->owner;
         if (owner == nullptr || o->cel == owner->cel) continue;

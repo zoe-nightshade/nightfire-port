@@ -13,6 +13,7 @@
 #include "engine/gamestate.h"
 #include "engine/resetmap.h"
 #include "engine/script.h"
+#include "platform/input_bindings.h"
 #include "platform/pending.h"
 #include "platform/psi_input.h"
 #include "platform/psi_pad.h"
@@ -39,6 +40,13 @@ struct StickCurve {
 };
 constexpr StickCurve kStickCurve;
 
+TickInputs tick_inputs;
+InputTickSource tick_source = nullptr;
+InputTickReady ready_for_tick = nullptr;
+InputTickObserver tick_observer = nullptr;
+TickInputs observed_inputs;
+std::array<int16_t, tick_inputs.size()> queued_weapons{-1, -1, -1, -1};
+
 void Input_Check4Combo() { pending_call("Input_Check4Combo"); }
 }  // namespace
 
@@ -53,6 +61,7 @@ namespace {
 
 // [decomp] 0x0017edd8 Input_Init
 void Input_Init() {
+    queued_weapons.fill(-1);
     for (PlayerInput_tag& p : PlayerSetting) {
         std::memset(&p, 0, sizeof(p));
         p.unknown_0c = 1;
@@ -77,43 +86,147 @@ void Input_Init() {
 // jogo, que Input_Check4Combo, ainda não portada, usaria); psiInputReady é vazia no PS2.
 void Input_Ready() {
     FreezeGame = 0;
+    queued_weapons.fill(-1);
+    tick_inputs = {};
     Input_ClearAllActions(-1);
     DList_Init(&ComboKeysList, 0x18, 10);
     psiInputReady();
 }
 
-// [decomp] 0x0017ee88 Input_Update
-// Zera os valores, pede à plataforma os controles e as ações, compensa os analógicos (a
-// configuração 2 e 5 usa o analógico esquerdo de outro jeito), inverte a visão se pedido e calcula
-// o estado de cada ação.
-static InputActionSource action_source = nullptr;
+namespace {
 
-void Input_SetActionSource(InputActionSource source) { action_source = source; }
+PlayerTickInput* supplied_input(int player) {
+    return tick_source != nullptr && unsigned(player) < tick_inputs.size() ? &tick_inputs[player] : nullptr;
+}
 
-void Input_Update() {
+float finite_or_zero(float value) { return std::isfinite(value) ? value : 0.0f; }
+
+PlayerTickInput* observed_input(int player) {
+    return tick_observer != nullptr && unsigned(player) < observed_inputs.size() ? &observed_inputs[player] : nullptr;
+}
+
+void sample_devices() {
     for (PlayerInput_tag& p : PlayerSetting) std::memset(p.actions, 0, sizeof(p.actions));
     psiInput_PollDevices();
     uint16_t players;
     std::memcpy(&players, MPSettings + 0x1ac, 2);
     if (GameState.level_file == 0x7000048) players = 4;
     psiInput_MapInputs(PlayerSetting, players);
-    if (action_source != nullptr) {
-        for (int player = 0; player < 4; ++player) action_source(player, PlayerSetting[player].actions);
+}
+
+void shape_actions(PlayerInput_tag& p) {
+    float* a = p.actions;
+    if (p.style == 2 || p.style == 5) {
+        StickCompensation2(&a[kActAimX], &a[kActAimY]);
+        StickCompensation3(&a[kActTurn], &a[kActForward]);
+    } else {
+        StickCompensation2(&a[kActAimX], &a[kActAimY]);
+        StickCompensation2(&a[kActTurn], &a[kActLookY]);
+        StickCompensation3(&a[kActStrafe], &a[kActForward]);
     }
-    for (PlayerInput_tag& p : PlayerSetting) {
-        float* a = p.actions;
-        if (p.style == 2 || p.style == 5) {
-            StickCompensation2(&a[kActAimX], &a[kActAimY]);
-            StickCompensation3(&a[kActTurn], &a[kActForward]);
+    if (p.invert_look != 0) {
+        a[kActAimY] = -a[kActAimY];
+        a[kActLookY] = -a[kActLookY];
+    }
+}
+
+}  // namespace
+
+void Input_SetTickSource(InputTickSource source, InputTickReady ready) {
+    tick_source = source;
+    ready_for_tick = source != nullptr ? ready : nullptr;
+    tick_inputs = {};
+    queued_weapons.fill(-1);
+}
+
+bool Input_IsTickReady(uint32_t tick) {
+    return ready_for_tick == nullptr || ready_for_tick(tick);
+}
+
+void Input_SetTickObserver(InputTickObserver observer) {
+    tick_observer = observer;
+    observed_inputs = {};
+}
+
+void Input_FinishTick() {
+    if (tick_observer != nullptr) tick_observer(GameState.frame, observed_inputs);
+}
+
+void Input_TakeLook(int player, float* yaw, float* pitch, bool aiming, float zoom) {
+    if (auto* input = supplied_input(player)) {
+        *yaw = finite_or_zero(input->yaw);
+        *pitch = finite_or_zero(input->pitch);
+        input->yaw = input->pitch = 0.0f;
+    } else {
+        psiInput_TakeMouseLook(player, yaw, pitch, aiming, zoom);
+    }
+    if (auto* input = observed_input(player)) {
+        input->yaw += *yaw;
+        input->pitch += *pitch;
+    }
+}
+
+bool Input_PortPressed(int player, int action) {
+    bool pressed;
+    if (const auto* input = supplied_input(player)) {
+        pressed = unsigned(action) < nf::kPortWeaponWheel && (input->pressed & (1u << action)) != 0;
+    } else {
+        pressed = psiInput_PortPressed(player, action);
+    }
+    if (pressed && unsigned(action) < nf::kPortWeaponWheel) {
+        if (auto* input = observed_input(player)) input->pressed |= 1u << action;
+    }
+    return pressed;
+}
+
+void Input_SetWheelZoom(int player, bool on) {
+    if (tick_source == nullptr) psiInput_SetWheelZoom(player, on);
+}
+
+float Input_TakeWheelZoom(int player) {
+    float steps;
+    if (auto* input = supplied_input(player)) {
+        steps = finite_or_zero(input->zoom_steps);
+        input->zoom_steps = 0.0f;
+    } else {
+        steps = psiInput_TakeWheelZoom(player);
+    }
+    if (auto* input = observed_input(player)) input->zoom_steps += steps;
+    return steps;
+}
+
+void Input_QueueWeapon(int player, int16_t weapon) {
+    if (tick_source == nullptr && unsigned(player) < queued_weapons.size()) queued_weapons[player] = weapon;
+}
+
+int Input_RequestedWeapon(int player) {
+    return unsigned(player) < tick_inputs.size() ? tick_inputs[player].weapon : -1;
+}
+
+// [decomp] 0x0017ee88 Input_Update
+// Calcula as bordas e a repetição a partir das ações mapeadas. A fonte por tick é opcional no port.
+void Input_Update() {
+    tick_inputs = {};
+    if (tick_observer != nullptr) observed_inputs = {};
+    if (tick_source != nullptr) {
+        tick_source(GameState.frame, tick_inputs);
+    } else {
+        sample_devices();
+        for (size_t i = 0; i < queued_weapons.size(); ++i) tick_inputs[i].weapon = queued_weapons[i];
+        queued_weapons.fill(-1);
+    }
+    for (int player = 0; player < 4; ++player) {
+        auto& p = PlayerSetting[player];
+        if (tick_source != nullptr) {
+            p.connected = 1;
+            const auto& actions = tick_inputs[player].actions;
+            for (int i = 0; i < kActionCount; ++i) {
+                p.actions[i] = unsigned(i) < actions.size() ? finite_or_zero(actions[i]) : 0.0f;
+            }
         } else {
-            StickCompensation2(&a[kActAimX], &a[kActAimY]);
-            StickCompensation2(&a[kActTurn], &a[kActLookY]);
-            StickCompensation3(&a[kActStrafe], &a[kActForward]);
+            shape_actions(p);
         }
-        if (p.invert_look != 0) {
-            a[kActAimY] = -a[kActAimY];
-            a[kActLookY] = -a[kActLookY];
-        }
+        float* a = p.actions;
         p.any = 0;
         for (int i = 0; i < kActionCount; ++i) {
             const float v = a[i];
@@ -139,6 +252,10 @@ void Input_Update() {
                        !((flags & kActionPressed) != 0 && (lock & 4) != 0)) {
                 p.lock[i] = lock | 0x10;
             }
+        }
+        if (auto* input = observed_input(player)) {
+            std::memcpy(input->actions.data(), p.actions, sizeof(float) * input->actions.size());
+            input->weapon = tick_inputs[player].weapon;
         }
     }
     Input_Check4Combo();

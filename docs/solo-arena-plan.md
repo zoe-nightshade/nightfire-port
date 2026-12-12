@@ -15,7 +15,7 @@ Skyrail, Fort Knox, Snow Blind, Phoenix Base, Atlantis, Missile Silo, and Sub Pe
 - **Fixed Gun Emplacements**. Turn this on to add mounted guns where the map has placements. Approach a gun and press Action to mount it. Aim and fire with your normal controls, then press Action to dismount.
 - **Explosive Scenery**. Turn this on to add the map's destructible props, including explosive barrels.
 - **Grapple**. This option is under **Environment** and is on by default. Press **1** with default keyboard bindings or select the grapple on the weapon wheel. Aim at a map anchor and hold Fire to pull yourself toward it.
-- **Mini-Vehicles**. Choose **Off**, **Tanks**, **Helicopters**, or **Random**. Random picks a type at each vehicle placement. Approach a vehicle and press Action to take remote control. While you drive or fly, your agent stays behind and can take damage. Use movement controls to drive the tank and aim controls to turn its turret. For helicopters, use movement controls to fly, look controls to turn, Jump to climb, and Crouch to descend. Press Fire to shoot or Fire mode / attachment to launch a rocket. The ammo display shows the remaining rockets and gun heat. Press Action again to leave remote control and destroy the vehicle. Each vehicle returns to its original position after 30 seconds. Sub Pen has no vehicle placements. Ravine leaves vehicles off.
+- **Mini-Vehicles**. Choose **Off**, **Tanks**, **Helicopters**, or **Random**. Random picks a type at each vehicle placement. Approach a vehicle and press Action to take remote control. While you drive or fly, your agent stays behind and can take damage. Use movement controls to drive the tank and aim controls to turn its turret. For helicopters, use movement controls to fly, look controls to turn, Jump to climb, and Crouch to descend. Press Fire to shoot or Fire mode / attachment to launch a rocket. The ammo display shows the remaining rockets and gun heat. Press Action again to leave remote control and destroy the vehicle. Your agent re-equips the weapon they were carrying. Each vehicle returns to its original position after 30 seconds. Sub Pen has no vehicle placements. Ravine leaves vehicles off.
 
 
 The radar rotates with your view and shows a grey dot for each living opponent when radar is enabled. Contacts beyond 50 metres appear at its edge. The Arena HUD shows your credited kills and deaths. An environmental death counts as a death without awarding a kill.
@@ -94,7 +94,23 @@ A competitive match can start with two humans and no bots. Bot navigation still 
 
 Run `nf_loader_check <disc> --arena-participants` to exercise real player objects through scripted gameplay input. The probe checks movement, reciprocal kills and respawns from both local viewpoints, a four-human and four-bot roster, friendly fire, a human flag capture, a Protection round reset, and a bot-free match on Ravine.
 
-The menu still needs controller assignment for additional human slots. The scripted probe sets the local slot before loading each match. The port keeps a single viewport, and it still shares engine state such as aim options and some camera and audio effects across players. Presentation RNG for arena drawing and HUD is separate from gameplay RNG. Full lockstep also needs a shared per-tick input format, an audit of the remaining gameplay globals and RNG calls, and a way to compare simulation state across processes.
+The menu still needs controller assignment for additional human slots. The scripted probe sets the local slot before loading each match. The port keeps a single viewport, and it still shares engine state such as aim options and some camera and audio effects across players.
+
+### Tick input and simulation checks
+
+`PlayerTickInput` contains mapped gameplay actions, effective look deltas, zoom steps, and one-shot weapon commands. A supplied tick provides all human slots and uses the same gameplay code and button-edge handling as device input. The engine can also observe the effective input from the local keyboard, mouse, and controller. Menu navigation, pause, and the weapon wheel overlay stay local. Arena weapon-wheel selections enter the simulation on the next tick. The disc-backed participant probe replays a captured sequence with a different local camera and checks movement, aim, and weapon selection.
+
+Run `python3 tools/check_arena_ticks.py <path-to-nf_loader_check> <disc>` to compare a duel, Capture the Flag with a bot, an eight-participant Arena match, Protection through a round reset and final result, and a mini-tank through driving, firing, and respawn. Each scenario runs through the normal game loop in separate processes with different local viewpoints, window projections, draw rates, input arrival times, and pre-match RNG and clock history. The probe compares participant state, projectiles, scores, respawns, RNG, and objectives on every tick. It checks that changing one input tick changes the trace and that changing the match seed changes the starting spawn assignments.
+
+With a universal macOS build on Apple Silicon, add `--secondary-arch x86_64` to run the second process through Rosetta.
+
+An explicit `Rules::seed` initializes the gameplay RNG and simulation clock before loading the arena. Seeded matches use a fixed 60 Hz simulation step and a shared aiming projection. A future match coordinator can provide the same seed to each peer. The ordinary menu leaves the seed unset.
+
+`ArenaTickBuffer` accepts input for the participating humans in any arrival order and releases complete ticks in sequence. The game loop can wait for the next complete tick without advancing the match clock. The participant probe exercises a delayed input and a complete future tick through the normal game loop. The ordinary menu continues to use immediate local input.
+
+Match rules can also provide per-human gameplay controls, including aim style, aim and crouch toggles, auto-center, remembered zoom, automatic weapon switching, and aim assist. These rules take precedence over the machine's preferences when set. Device bindings and sensitivity remain local.
+
+Arena drawing and HUD use a presentation RNG. Arena participants keep full animation, gravity, and collision updates, including the aiming pose that determines where projectiles start. The traces cover those scenarios and fields. Full lockstep still needs peer input exchange, session scheduling around the buffer, and a broader audit of shared game state.
 
 ## Objective markers
 

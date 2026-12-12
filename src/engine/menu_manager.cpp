@@ -26,7 +26,9 @@
 #include "engine/input.h"
 #include "engine/memory.h"
 #include "engine/modules.h"
+#include "engine/resetmap.h"
 #include "engine/script.h"
+#include "engine/solo_arena.h"
 #include "engine/sprite.h"
 #include "engine/txt.h"
 #include "platform/pending.h"
@@ -960,7 +962,11 @@ void MenuManager_Monitor() {
     }
     if (0 < --counter_152) return;
     const uint32_t players = mp_word(0x1ac);
-    const auto connected = [](uint32_t i) { return PlayerSetting[i].connected != 0; };
+    // Na arena o controle físico 0 pertence ao participante apresentado, que pode estar em outro slot.
+    const auto connected = [](uint32_t i) {
+        const int player = ResetMap_IsSoloArena() && i == 0 ? nf::solo_arena::local_human() : int(i);
+        return PlayerSetting[player].connected != 0;
+    };
     for (uint32_t i = 0; i < players; ++i) {
         if (player_index != -1) {
             if (!connected(i) && int32_t(i) < player_index) player_index = int16_t(i);

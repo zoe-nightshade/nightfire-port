@@ -479,6 +479,18 @@ void configure(const Rules& settings) {
 }
 const Rules& rules() { return match_rules; }
 
+void prepare_seeded_load() {
+    if (!ResetMap_IsSoloArena() || !match_rules.seed) return;
+    // O gerador tem duas cadeias. Cada metade da seed começa como um estado não nulo.
+    const uint32_t seed = *match_rules.seed;
+    SEED_X = (seed & 0xffffu) + 1;
+    SEED_Y = (seed >> 16) + 1;
+    GameState.frame = 0;
+    GameState.ticks = 0;
+    GameState.video_frames = 0;
+    GS_SetRefreshRate(60, 60);
+}
+
 void register_spawn(const _VECTOR& pos, const _VECTOR& rot, uint16_t group) {
     // Arena usa os dois grupos de equipe e os pontos neutros. O grupo 2 é ignorado pelo original.
     if (group == 2 || spawn_count >= kMaxSpawnPoints) return;
@@ -492,6 +504,12 @@ int local_human() { return presented_human; }
 
 void set_local_human(int slot) {
     if (human_slot(slot)) presented_human = slot;
+}
+
+const HumanControlOptions* human_control_options(int slot) {
+    if (!ResetMap_IsSoloArena() || !human_slot(slot)) return nullptr;
+    const auto& options = match_rules.human_controls[slot];
+    return options ? &*options : nullptr;
 }
 
 bool session_started() { return started && ResetMap_IsSoloArena(); }

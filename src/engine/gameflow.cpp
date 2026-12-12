@@ -9,6 +9,7 @@
 #include "engine/menu_frontend.h"
 #include "engine/modules.h"
 #include "engine/resetmap.h"
+#include "engine/solo_arena.h"
 #include "engine/view.h"
 #include "platform/psi.h"
 
@@ -130,8 +131,15 @@ void draw() {
 // No resto dos casos roda Game_Run (a não ser em SkipCodeFrame) e desenha, se o estado deixar.
 // No PC o desenho passa pelo gancho g_gameflow_hooks.draw.
 void GameFlow_Main() {
+    const uint32_t state = GameFlow_GetState();
+    const bool advancing = sloflag == 0 && !GS_IsPaused(-1);
+    const bool in_level = state == GF_RUNNING || (state == GF_WAIT_START && GameState.start_request == 0);
+    if (advancing && in_level && SkipCodeFrame == 0 && nf::solo_arena::session_started()) {
+        if (!Input_IsTickReady(GameState.frame + 1)) return;
+        if (nf::solo_arena::rules().seed) GS_SetRefreshRate(60, 60);
+    }
     ++GameState.ticks;
-    if (sloflag == 0 && !GS_IsPaused(-1)) {
+    if (advancing) {
         ++GameState.frame;
         GameState.video_frames += VIDEO_FRAME_RATE / FRAME_RATE_INT;
     }
@@ -139,7 +147,7 @@ void GameFlow_Main() {
     if (0x1f < pulse) pulse = uint8_t(0x3f - pulse);
     GameState.pulse = uint8_t(pulse << 1);
     viewer_tag* fade_view = glb_viewer[6];
-    switch (GameFlow_GetState()) {
+    switch (state) {
         case GF_BOOT:
             GameState.video_frames = 1;
             GameState.frame = 1;

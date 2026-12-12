@@ -5,9 +5,11 @@
 //
 // Uso: nf_loader_check [pasta com ACTION.ELF e FILES.BIN] [hash da fase]
 //       nf_loader_check <disco> --arena-participants
+//       nf_loader_check <disco> --arena-tick-trace <duel|ctf|skirmish|protection|vehicle> <0|2>
 
 #include <filesystem>
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -26,6 +28,8 @@
 #include "platform/sfx_iop.h"
 #include "platform/crash_report.h"
 #include "platform/crt_compat.h"
+#include "platform/gamepad.h"
+#include "platform/psi_input.h"
 #include "data/files_bin.h"
 #include "data/level_pak.h"
 #include "data/map_item.h"
@@ -35,6 +39,9 @@
 #include "engine/ainetwork.h"
 #include "engine/arena_assault.h"
 #include "engine/arena_flags.h"
+#include "engine/arena_tick_buffer.h"
+#include "engine/mini_vehicle.h"
+#include "engine/player_ads.h"
 #include "engine/anim.h"
 #include "engine/break.h"
 #include "engine/build.h"
@@ -205,21 +212,92 @@ int load_level(uint32_t pack, bool arena = false) {
 struct ArenaProbeInput {
     int moving = -1;
     int firing = -1;
+    int using_action = -1;
 };
 ArenaProbeInput arena_probe_input;
+enum class ArenaTrace { Duel, CaptureFlag, Skirmish, Protection, Vehicle };
+int arena_trace_local = -1;
+ArenaTrace arena_trace = ArenaTrace::Duel;
+bool arena_perturb_input = false;
+bool arena_perturb_seed = false;
+bool arena_input_perturbed = false;
+nf::solo_arena::ArenaTickBuffer arena_trace_buffer;
 
-void arena_probe_actions(int player, float* actions) {
-    std::fill_n(actions, kActionCount, 0.0f);
-    if (player == arena_probe_input.moving) actions[kActForward] = 1.0f;
-    if (player == arena_probe_input.firing) actions[kActFire] = 1.0f;
+void arena_probe_actions(uint32_t, TickInputs& inputs) {
+    if (const int slot = arena_probe_input.moving; nf::solo_arena::human_slot(slot)) {
+        inputs[slot].actions[kActForward] = 1.0f;
+        if (arena_perturb_input && !arena_input_perturbed && slot == 2) {
+            inputs[slot].yaw = 0.03125f;
+            if (arena_trace == ArenaTrace::Vehicle) inputs[slot].actions[kActTurn] = 0.25f;
+            arena_input_perturbed = true;
+        }
+    }
+    if (const int slot = arena_probe_input.firing; nf::solo_arena::human_slot(slot)) {
+        inputs[slot].actions[kActFire] = 1.0f;
+    }
+    if (const int slot = arena_probe_input.using_action; nf::solo_arena::human_slot(slot)) {
+        inputs[slot].actions[kActUse] = 1.0f;
+    }
 }
 
-void arena_probe_tick(int ticks = 1) {
-    for (int tick = 0; tick < ticks; ++tick) {
-        ++GameState.frame;
-        ++VBlankCount;
-        Game_Run();
-        Game_Draw();
+// Só os campos usados na prova. A ordem é a do roster e todos os floats são impressos bit a bit.
+void arena_probe_trace() {
+    using namespace nf::solo_arena;
+    const Round& match = round();
+    const auto bits = [](float value) { return std::bit_cast<uint32_t>(value); };
+    std::printf("arena_tick %u match rng=%08x,%08x slots=%02x teams=%d,%d reason=%d winner=%d\n",
+                GameState.frame, SEED_X, SEED_Y, match.participants, match.team_scores[0], match.team_scores[1],
+                int(match.result().reason), match.winner());
+    for (int slot = 0; slot < kAgentCount; ++slot) {
+        if (!match.participates(slot)) continue;
+        obj_tag* obj = human_slot(slot) ? glb_players[slot] : live_agent(slot);
+        std::printf("arena_tick %u slot=%d team=%u kills=%d deaths=%d captures=%d respawn=%08x spawn=%d",
+                    GameState.frame, slot, unsigned(match.teams[slot]), match.score[slot], match.deaths[slot],
+                    match.captures[slot], bits(match.respawn[slot]), match.spawn_index[slot]);
+        if (obj != nullptr) {
+            const int weapon = anim_of(obj)->weapon;
+            std::printf(" type=%u pos=%08x,%08x,%08x yaw=%08x weapon=%d",
+                        unsigned(obj->type), bits(obj->pos.x), bits(obj->pos.y), bits(obj->pos.z), bits(obj->rot.y), weapon);
+            if (human_slot(slot)) {
+                const BLData* human = bloke_of(obj);
+                const viewer_tag* view = glb_viewer[slot];
+                std::printf(" pitch=%08x health=%08x armour=%08x clip=%d view=%08x,%08x,%08x",
+                            bits(human->pitch), bits(human->health), bits(human->armour),
+                            unsigned(weapon) < kWeaponSlots ? int(human->weapons[weapon].rounds) : 0,
+                            bits(view->fov), bits(view->aspect), bits(view->proj_x));
+            } else {
+                const auto* bot = static_cast<const Drone_tag*>(obj->data);
+                std::printf(" health=%08x target=%d last_shot=%u", bits(bot->health),
+                            agent_slot(bot->opponent), bot->last_shot);
+            }
+        }
+        std::putchar('\n');
+    }
+    for (obj_tag* obj = control_first_object(); obj != nullptr; obj = obj->next) {
+        if (Car_IsMiniVehicle(obj)) {
+            const auto ammo = Car_GetAmmo(obj);
+            std::printf("arena_tick %u vehicle=%u pos=%08x,%08x,%08x yaw=%08x,%08x rockets=%d heat=%d\n",
+                        GameState.frame, obj->created, bits(obj->pos.x), bits(obj->pos.y), bits(obj->pos.z),
+                        bits(obj->matrix.m[2][0]), bits(obj->matrix.m[2][2]), ammo.rockets, ammo.heat);
+        }
+        if (obj->type != 5) continue;
+        const BU_tag* bullet = bullet_of(obj);
+        std::printf("arena_tick %u projectile=%u owner=%d state=%u pos=%08x,%08x,%08x dir=%08x,%08x,%08x\n",
+                    GameState.frame, obj->created, agent_slot(bullet->from), unsigned(obj->state),
+                    bits(obj->pos.x), bits(obj->pos.y), bits(obj->pos.z),
+                    bits(bullet->dir.x), bits(bullet->dir.y), bits(bullet->dir.z));
+    }
+    if (match.capture_the_flag()) {
+        for (Team team : {Team::MI6, Team::Phoenix}) {
+            if (const obj_tag* flag = ctf::flag_object(team)) {
+                std::printf("arena_tick %u flag=%u carrier=%d pos=%08x,%08x,%08x\n", GameState.frame, unsigned(team),
+                            ctf::flag_carrier(team), bits(flag->pos.x), bits(flag->pos.y), bits(flag->pos.z));
+            }
+        }
+    }
+    if (match.assault_game()) {
+        std::printf("arena_tick %u assault=%d health=%d intermission=%d\n",
+                    GameState.frame, match.assault_round, assault::target_percent(), match.between_assault_rounds());
     }
 }
 
@@ -227,9 +305,49 @@ void arena_probe_check(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
+void arena_trace_draw() {
+    viewer_tag& local = *glb_viewer[arena_trace_local];
+    if (arena_trace_local != 2) Game_DrawWithWindowProjection(local, 0.9f, 1.25f);
+    else if (GameState.frame % 2 == 0) Game_DrawWithWindowProjection(local, 1.2f, 2.0f);
+}
+
+void arena_probe_tick(int ticks = 1) {
+    using namespace nf::solo_arena;
+    for (int tick = 0; tick < ticks; ++tick) {
+        ++VBlankCount;
+        if (arena_trace_local < 0) {
+            ++GameState.frame;
+            ++GameState.ticks;
+            Game_Run();
+            Game_Draw();
+            continue;
+        }
+        const uint32_t next = GameState.frame + 1;
+        const bool delayed = arena_trace_local == 2;
+        if (delayed) {
+            GameFlow_Main();
+            arena_probe_check(GameState.frame + 1 == next, "tick adiantado sem entrada");
+            GS_SetRefreshRate(30, 60);
+        }
+        TickInputs scripted;
+        arena_probe_actions(next, scripted);
+        for (int i = 0; i < kMaxHumans; ++i) {
+            const int slot = delayed ? kMaxHumans - 1 - i : i;
+            if (round().participates(slot)) {
+                arena_probe_check(arena_trace_buffer.submit(next, slot, scripted[slot]) == ArenaTickBuffer::Submit::Accepted,
+                                  "entrada por tick aceitada");
+            }
+        }
+        GameFlow_Main();
+        arena_probe_check(GameState.frame == next && FRAME_RATE_INT == 60, "tick aberto apenas com a entrada completa");
+        arena_probe_trace();
+    }
+}
+
 nf::solo_arena::Rules arena_probe_rules() {
     using namespace nf::solo_arena;
     Rules rules;
+    rules.seed = arena_perturb_seed ? 0x269bc381u : 0x52cb9df2u;
     rules.roster[2].enabled = true;
     rules.roster[kFirstBot].enabled = false;
     rules.roster[kDefaultHuman].health = 30;
@@ -241,14 +359,19 @@ void load_arena_probe(uint32_t map, int local, const nf::solo_arena::Rules& rule
     using namespace nf::solo_arena;
     while (GameFlow_Depth() > 0) GameFlow_PopState();
     IsWarmReset = 0;
-    SEED_X = 0x1f123bb5;
-    SEED_Y = 0x159a55e5;
-    GameState.frame = 0;
+    // Simula processos que passaram tempos diferentes no menu e consumiram outros sorteios.
+    SEED_X = 0x1f123bb5u + uint32_t(local);
+    SEED_Y = 0x159a55e5u - uint32_t(local);
+    GameState.frame = 500u + uint32_t(local) * 31u;
+    GameState.ticks = GameState.frame;
+    DrawInfo[1] = local == 2 ? 1 : 0;
     VBlankCount = 0;
+    GS_SetRefreshRate(60, 60);
     set_local_human(local);
     configure(rules);
     ResetMap_SetSoloArena(map);
     load_level(map, true);
+    if (arena_trace_local >= 0) arena_trace_buffer.reset(GameState.frame + 1, round().participants);
 }
 
 std::vector<int> arena_probe_duel(int local) {
@@ -313,15 +436,18 @@ std::vector<int> arena_probe_duel(int local) {
     return result;
 }
 
-void arena_probe_objectives() {
+void arena_probe_capture_flag(int local, bool with_bot) {
     using namespace nf::solo_arena;
     constexpr uint32_t skyrail = 0x07000024;
     auto rules = arena_probe_rules();
     rules.roster[2].team = Team::Phoenix;
     rules.roster[3] = {.enabled = true, .team = Team::Phoenix, .skin = kPlayerBondSkin};
     rules.scenario = kCaptureTheFlagScenario;
-    rules.score_limit = 1;
-    load_arena_probe(skyrail, kDefaultHuman, rules);
+    rules.score_limit = with_bot ? 2 : 1;
+    if (with_bot) rules.roster[kFirstBot] = {.enabled = true, .team = Team::MI6};
+    load_arena_probe(skyrail, local, rules);
+    arena_probe_tick(8);
+    if (with_bot) arena_probe_check(live_agent(kFirstBot) != nullptr, "bot da partida de bandeira");
     obj_tag* carrier = live_agent(2);
     const obj_tag* flag = ctf::flag_object(Team::MI6);
     arena_probe_check(carrier != nullptr && flag != nullptr, "portador e bandeira");
@@ -338,13 +464,87 @@ void arena_probe_objectives() {
     stand_at(flag);
     arena_probe_check(ctf::flag_carrier(Team::MI6) == 2, "segundo humano carrega a bandeira");
     stand_at(ctf::bot_goal(2, false));  // O destino do portador é a base da sua equipe.
-    arena_probe_check(round().winning_team() == Team::Phoenix && round().captures[2] == 1,
+    arena_probe_check(round().team_scores[int(Team::Phoenix)] == 1 && round().captures[2] == 1,
                       "segundo humano marca a captura");
+    if (with_bot) {
+        arena_probe_input.moving = kDefaultHuman;
+        arena_probe_tick(32);
+        arena_probe_input.moving = 2;
+        arena_probe_tick(32);
+        arena_probe_input.moving = kNoAgent;
+        arena_probe_tick(300);
+    }
+}
 
+void arena_probe_skirmish(int local) {
+    using namespace nf::solo_arena;
+    auto rules = arena_probe_rules();
+    for (auto& participant : rules.roster) {
+        participant.enabled = true;
+        participant.health = 100;
+    }
+    rules.score_limit = 4;
+    load_arena_probe(0x07000026, local, rules);
+    arena_probe_tick(8);
+    arena_probe_input.moving = 2;
+    arena_probe_tick(40);
+    arena_probe_input.moving = kNoAgent;
+    for (int tick = 0; tick < 3600 && !round().finished(); ++tick) arena_probe_tick();
+    int bot_kills = 0;
+    for (int slot = kFirstBot; slot < kAgentCount; ++slot) bot_kills += round().score[slot];
+    arena_probe_check(bot_kills >= rules.score_limit && round().finished(), "bots lutam até o fim da Arena");
+    arena_probe_tick(30);
+    std::printf("Arena: quatro bots lutaram até o placar final, %d baixas.\n", bot_kills);
+}
+
+void arena_probe_vehicle(int local) {
+    using namespace nf::solo_arena;
+    auto config = arena_probe_rules();
+    config.mini_vehicles = MiniVehicles::Tanks;
+    load_arena_probe(0x07000026, local, config);
+    obj_tag* car = control_first_object();
+    while (car != nullptr && !Car_IsMiniVehicle(car)) car = car->next;
+    arena_probe_check(car != nullptr, "minitanque carregado do mapa");
+    obj_tag* driver = live_agent(2);
+    arena_probe_check(driver != nullptr, "piloto da prova de veículo");
+    const _VECTOR home = car->pos;
+    _VECTOR pose{home.x - 0.8f, home.y + 0.4f, home.z, 1.0f};
+    _VECTOR facing{};
+    Player_StandAtNewPosition(driver, &pose, &facing, 0);
+    arena_probe_tick(16);
+    const int8_t weapon = anim_of(driver)->weapon;
+    arena_probe_input.using_action = 2;
+    arena_probe_tick();
+    arena_probe_input.using_action = kNoAgent;
+    arena_probe_check(bloke_of(driver)->ride == car, "segundo humano assume o minitanque com o comando de uso");
+    arena_probe_input.moving = 2;
+    arena_probe_input.firing = 2;
+    arena_probe_tick(36);
+    arena_probe_input = {};
+    arena_probe_check(Vec_SqDist2D(&home, &car->pos) > 0.05f && Car_GetAmmo(car).heat > 0,
+                      "movimento e tiros do minitanque");
+    arena_probe_input.using_action = 2;
+    arena_probe_tick();
+    arena_probe_input.using_action = kNoAgent;
+    arena_probe_check(bloke_of(driver)->ride == nullptr && anim_of(driver)->next_weapon == weapon,
+                      "sair do minitanque devolve controle e arma");
+    arena_probe_tick(1810);
+    arena_probe_check(Vec_SqDist2D(&home, &car->pos) == 0.0f && Car_GetAmmo(car).heat == 0,
+                      "minitanque reaparece na posição original");
+    arena_probe_check(anim_of(driver)->weapon == weapon, "arma anterior fica equipada");
+    std::puts("Arena: minitanque dirigido pelo segundo humano, com disparos e reaparecimento.");
+}
+
+void arena_probe_protection(int local) {
+    using namespace nf::solo_arena;
+    constexpr uint32_t skyrail = 0x07000024;
+    auto rules = arena_probe_rules();
+    rules.roster[2].team = Team::Phoenix;
+    rules.roster[3] = {.enabled = true, .team = Team::Phoenix, .skin = kPlayerBondSkin};
     rules.scenario = kProtectionScenario;
     rules.score_limit = 2;
-    load_arena_probe(skyrail, kDefaultHuman, rules);
-    carrier = live_agent(2);
+    load_arena_probe(skyrail, local, rules);
+    obj_tag* carrier = live_agent(2);
     arena_probe_check(carrier != nullptr && assault::target() != nullptr, "alvo do round");
     MP_ApplyDamage(assault::target(), 2500.0f, carrier);
     arena_probe_tick();
@@ -354,12 +554,165 @@ void arena_probe_objectives() {
     arena_probe_check(round().assault_round == 2 && live_agent(kDefaultHuman) != nullptr &&
                       live_agent(2) != nullptr && live_agent(3) != nullptr && assault::target_percent() == 100,
                       "todos os humanos reiniciados entre rounds");
-    std::puts("Arena: fogo amigo, captura humana e transição entre rounds verificados.");
+    arena_probe_input.moving = 2;
+    arena_probe_tick(30);
+    arena_probe_input.moving = kNoAgent;
+    MP_ApplyDamage(assault::target(), 2500.0f, live_agent(2));
+    arena_probe_tick();
+    arena_probe_check(round().finished() && round().team_scores[int(Team::Phoenix)] == 2,
+                      "limite de pontos termina a partida");
+    std::puts("Arena: reinício de round e resultado final verificados em Protection.");
+}
+
+void arena_probe_live_inputs() {
+    using namespace nf::solo_arena;
+    constexpr uint32_t skyrail = 0x07000024;
+    constexpr int controlled = 2;
+    constexpr int8_t desired = 0x0a;
+    static std::vector<TickInputs> captured;
+    const auto prepare = [&](int local) {
+        load_arena_probe(skyrail, local, arena_probe_rules());
+        obj_tag* player = live_agent(controlled);
+        arena_probe_check(player != nullptr, "jogador da captura de entrada");
+        Player_EquipWeapon(bloke_of(player), desired, 12);
+        return player;
+    };
+    const auto state = [](obj_tag* player) {
+        return std::tuple(player->pos.x, player->pos.y, player->pos.z, player->rot.y,
+                          bloke_of(player)->pitch, anim_of(player)->weapon);
+    };
+
+    Input_SetTickSource(nullptr);
+    // Este verificador pula bootup_bootup. No app ele inicializa a entrada e o número de controles locais.
+    constexpr uint32_t one_local_controller = 1;
+    std::memcpy(MPSettings + 0x1ac, &one_local_controller, sizeof(one_local_controller));
+    Input_Init();
+    obj_tag* player = prepare(controlled);
+    captured.clear();
+    Input_SetTickObserver([](uint32_t, const TickInputs& inputs) { captured.push_back(inputs); });
+    arena_probe_tick(40);
+    WeaponWheel wheel;
+    const int8_t initial_weapon = anim_of(player)->weapon;
+    wheel.frame(0.016f, true, 0, 0, 0, 0, player);
+    arena_probe_check(wheel.open(), "roda de armas local na arena");
+    const WheelSlot* start = wheel.slots(false);
+    const WheelSlot* end = start + wheel.count(false);
+    const WheelSlot* slot = std::find_if(start, end, [initial_weapon](const WheelSlot& item) {
+        return item.usable && item.weapon != initial_weapon && !item.current;
+    });
+    arena_probe_check(slot != end, "arma alternativa disponível na roda");
+    const int8_t selected = slot->weapon;
+    const float angle = weapon_wheel_item_angle(int(slot - start), wheel.count(false), false);
+    wheel.frame(0.016f, false, 0, 0, std::sin(angle), std::cos(angle), player);
+    arena_probe_check(wheel.last_choice() == selected && anim_of(player)->next_weapon == initial_weapon,
+                      "a roda envia a escolha para o tick seguinte");
+    arena_probe_tick(45);
+    arena_probe_check(captured[40][controlled].weapon == selected && anim_of(player)->weapon == selected,
+                      "a escolha gravada troca a arma no tick");
+
+    g_psi_keyboard_mouse.active = true;
+    g_psi_keyboard_mouse.down['W'] = true;
+    g_psi_keyboard_mouse.look_dx = 8.0f;
+    arena_probe_tick(12);
+    g_psi_keyboard_mouse = {};
+    arena_probe_check(captured[85][controlled].actions[kActForward] == 1.0f &&
+                      captured[85][controlled].yaw != 0.0f, "entrada real capturada para o slot local");
+
+    nf::ScriptedPadSource pad;
+    pad.state[0].connected = true;
+    pad.state[0].lx = 32767;
+    nf::set_pad_source(&pad);
+    arena_probe_tick(8);
+    nf::set_pad_source(nullptr);
+    arena_probe_check(captured.back()[controlled].actions[kActStrafe] != 0.0f &&
+                      captured.back()[kDefaultHuman].actions[kActStrafe] == 0.0f,
+                      "controle físico não move o humano remoto");
+    const auto expected = state(player);
+    Input_SetTickObserver(nullptr);
+
+    Input_SetTickSource([](uint32_t tick, TickInputs& inputs) {
+        if (tick > 0 && tick <= captured.size()) inputs = captured[tick - 1];
+    });
+    player = prepare(kDefaultHuman);
+    arena_probe_tick(int(captured.size()));
+    arena_probe_check(state(player) == expected, "a entrada capturada reproduz pose e arma com outra câmera local");
+    Input_SetTickSource(nullptr);
+    std::puts("Arena: teclado, mouse, controle e roda reproduziram o movimento e a troca de arma com outra câmera.");
+}
+
+void arena_probe_delayed_tick() {
+    using namespace nf::solo_arena;
+    using Submit = ArenaTickBuffer::Submit;
+    static ArenaTickBuffer buffer;
+    load_arena_probe(0x07000024, kDefaultHuman, arena_probe_rules());
+    const uint32_t start = GameState.frame;
+    const uint32_t ticks = GameState.ticks;
+    const uint32_t draws = GameState.draws;
+    const uint32_t video = GameState.video_frames;
+    const uint32_t seed_x = SEED_X, seed_y = SEED_Y;
+    buffer.reset(start + 1, round().participants);
+    Input_SetTickSource([](uint32_t tick, TickInputs& input) { buffer.take(tick, input); },
+                        [](uint32_t tick) { return buffer.ready(tick); });
+    PlayerTickInput moving;
+    moving.actions[kActForward] = 1.0f;
+    arena_probe_check(buffer.submit(start + 2, 2, {}) == Submit::Accepted &&
+                      buffer.submit(start + 2, 0, {}) == Submit::Accepted &&
+                      buffer.submit(start + 1, 0, {}) == Submit::Accepted, "entradas antecipadas guardadas");
+    for (int i = 0; i < 3; ++i) GameFlow_Main();
+    arena_probe_check(GameState.frame == start && GameState.ticks == ticks && GameState.draws == draws &&
+                      SEED_X == seed_x && SEED_Y == seed_y, "entrada atrasada não avança a simulação");
+    arena_probe_check(buffer.submit(start + 1, 2, moving) == Submit::Accepted, "entrada atrasada aceita");
+    GS_SetRefreshRate(30, 60);  // O apresentador perdeu um quadro de vídeo.
+    GameFlow_Main();
+    arena_probe_check(GameState.frame == start + 1 && GameState.ticks == ticks + 1 &&
+                      GameState.video_frames == video + 1 && FRAME_RATE_INT == 60 &&
+                      Input_Actionf(2, kActForward, kActionDown) == 1.0f, "tick completo com intervalo fixo de 60 Hz");
+    GameFlow_Main();
+    arena_probe_check(GameState.frame == start + 2 && Input_Action(2, kActForward, kActionDown) == 0,
+                      "entrada antecipada aplicada só após o tick anterior");
+    GameFlow_Main();
+    arena_probe_check(GameState.frame == start + 2, "a espera continua no próximo tick incompleto");
+    Input_SetTickSource(nullptr);
+    std::puts("Arena: o jogo esperou a entrada atrasada e aplicou os ticks na ordem.");
+}
+
+void arena_probe_shared_controls() {
+    using namespace nf::solo_arena;
+    auto config = arena_probe_rules();
+    config.human_controls[0] = HumanControlOptions{.aim_toggle = true};
+    config.human_controls[2] = HumanControlOptions{.modern_aim = true};
+    load_arena_probe(0x07000024, 0, config);
+    const uint8_t local_aim[2] = {PlayerSetting[0].aim_toggle, PlayerSetting[2].aim_toggle};
+    const AimStyle local_style = ads_style();
+    PlayerSetting[0].aim_toggle = 0;
+    PlayerSetting[2].aim_toggle = 1;
+    ads_set_style(AimStyle::Classic);
+    Input_SetTickSource([](uint32_t tick, TickInputs& input) {
+        if (30 < tick && tick <= 60) {
+            input[0].actions[kActAimMode] = 1.0f;
+            input[2].actions[kActAimMode] = 1.0f;
+        }
+    });
+    obj_tag* first = live_agent(0);
+    obj_tag* second = live_agent(2);
+    arena_probe_check(first && second, "dois humanos com controles compartilhados");
+    arena_probe_tick(60);
+    arena_probe_check((anim_of(first)->flags & 1) != 0 && (anim_of(second)->flags & 1) != 0,
+                      "ambos os estilos miram enquanto o comando está apertado");
+    arena_probe_tick(16);
+    arena_probe_check((anim_of(first)->flags & 1) != 0 && (anim_of(second)->flags & 1) == 0 &&
+                      !ads_move_while_aiming(first) && ads_move_while_aiming(second),
+                      "opções da partida decidem alternância e estilo de mira por slot");
+    Input_SetTickSource(nullptr);
+    PlayerSetting[0].aim_toggle = local_aim[0];
+    PlayerSetting[2].aim_toggle = local_aim[1];
+    ads_set_style(local_style);
+    std::puts("Arena: as opções de mira por participante prevaleceram sobre as preferências locais.");
 }
 
 int check_arena_participants() {
     using namespace nf::solo_arena;
-    Input_SetActionSource(arena_probe_actions);
+    Input_SetTickSource(arena_probe_actions);
     const auto first = arena_probe_duel(kDefaultHuman);
     const auto second = arena_probe_duel(2);
     arena_probe_check(first == second, "escolha local não muda o duelo e os renascimentos");
@@ -375,10 +728,13 @@ int check_arena_participants() {
     arena_probe_check(MP_GetRadarObjects(live_agent(kDefaultHuman), &contacts) == 7, "sete contatos no radar");
     std::puts("Arena: quatro humanos e quatro bots vivos no mesmo mapa.");
 
-    arena_probe_objectives();
+    arena_probe_capture_flag(kDefaultHuman, false);
+    arena_probe_protection(kDefaultHuman);
     load_arena_probe(kRavine, kDefaultHuman, arena_probe_rules());
     arena_probe_check(active() && live_agent(0) != nullptr && live_agent(2) != nullptr, "Ravine sem bots");
-    Input_SetActionSource(nullptr);
+    arena_probe_live_inputs();
+    arena_probe_delayed_tick();
+    arena_probe_shared_controls();
     ResetMap_SetSoloArena(0);
     std::puts("Arena: apresentação independente e Ravine com dois humanos verificadas.");
     return 0;
@@ -1760,6 +2116,24 @@ int main_body(int argc, char** argv) {
             campaign_detail = true;
         } else if (a == "--arena-participants") {
             arena_participants = true;
+        } else if (a == "--arena-tick-trace") {
+            const std::string scenario = i + 1 < argc ? argv[++i] : "";
+            const std::string slot = i + 1 < argc ? argv[++i] : "";
+            if ((scenario != "duel" && scenario != "ctf" && scenario != "skirmish" && scenario != "protection" &&
+                 scenario != "vehicle") ||
+                (slot != "0" && slot != "2")) {
+                std::fprintf(stderr, "Use --arena-tick-trace <duel|ctf|skirmish|protection|vehicle> <0|2>.\n");
+                return 2;
+            }
+            arena_trace_local = slot == "0" ? 0 : 2;
+            if (scenario == "ctf") arena_trace = ArenaTrace::CaptureFlag;
+            if (scenario == "skirmish") arena_trace = ArenaTrace::Skirmish;
+            if (scenario == "protection") arena_trace = ArenaTrace::Protection;
+            if (scenario == "vehicle") arena_trace = ArenaTrace::Vehicle;
+        } else if (a == "--arena-perturb-input") {
+            arena_perturb_input = true;
+        } else if (a == "--arena-perturb-seed") {
+            arena_perturb_seed = true;
         } else if (a == "--miras") {
             // Só do port: as miras das armas na mão (tests/sights_measure.h), sem os testes de jogo.
             sights::enable();
@@ -1812,8 +2186,22 @@ int main_body(int argc, char** argv) {
     if (!hd_pack.empty()) std::printf("pacote HD: %zu arquivos\n", hd_pack.files());
     int levels = 0, failures = 0, hd_found = 0, hd_total = 0;
     g_psi_gfx_backend.create_entity = &decode_entity;
-    if (arena_participants) {
+    if (arena_participants || arena_trace_local >= 0) {
         try {
+            if (arena_trace_local >= 0) {
+                Input_SetTickSource([](uint32_t tick, TickInputs& input) { arena_trace_buffer.take(tick, input); },
+                                    [](uint32_t tick) { return arena_trace_buffer.ready(tick); });
+                g_gameflow_hooks.draw = arena_trace_draw;
+                switch (arena_trace) {
+                    case ArenaTrace::Duel: arena_probe_duel(arena_trace_local); break;
+                    case ArenaTrace::CaptureFlag: arena_probe_capture_flag(arena_trace_local, true); break;
+                    case ArenaTrace::Skirmish: arena_probe_skirmish(arena_trace_local); break;
+                    case ArenaTrace::Protection: arena_probe_protection(arena_trace_local); break;
+                    case ArenaTrace::Vehicle: arena_probe_vehicle(arena_trace_local); break;
+                }
+                Input_SetTickSource(nullptr);
+                return 0;
+            }
             return check_arena_participants();
         } catch (const std::runtime_error& error) {
             std::fprintf(stderr, "Arena: %s\n", error.what());

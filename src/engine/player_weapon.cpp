@@ -17,6 +17,7 @@
 
 #include "engine/lights.h"
 #include "engine/player_weapon.h"
+#include "engine/weapon_wheel.h"
 
 #include <algorithm>
 #include <cmath>
@@ -117,7 +118,9 @@ void reset_zoom(obj_tag* obj) {
     ANIMOBJ_tag* anim = anim_of(obj);
     const weapon_definition_tag* d = weapon_def(anim->weapon);
     b->zoom_target = 1.0f;
-    if (PlayerSetting[b->player].keep_zoom != 0 && (anim->flags & 1) != 0) b->zoom_target = b->weapons[d->klass].zoom;
+    const auto* controls = nf::solo_arena::human_control_options(b->player);
+    const bool keep_zoom = controls ? controls->keep_zoom : PlayerSetting[b->player].keep_zoom != 0;
+    if (keep_zoom && (anim->flags & 1) != 0) b->zoom_target = b->weapons[d->klass].zoom;
     const float max = d->zoom_max;
     b->zoom_max = max;
     if (max < b->zoom_target) b->zoom_target = max;
@@ -262,7 +265,9 @@ uint32_t Player_EquipWeapon(BLData* b, int16_t weapon, int16_t rounds) {
     int16_t& a = ammo_of(b, d->ammo_type);
     const int16_t max = ammo_max(d->ammo_type);
     a = a < max ? a : max;
-    if (PlayerSetting[b->player].auto_switch != 0 && Player_IsBetterWeapon(player, int16_t(w))) {
+    const auto* controls = nf::solo_arena::human_control_options(b->player);
+    const bool auto_switch = controls ? controls->auto_switch : PlayerSetting[b->player].auto_switch != 0;
+    if (auto_switch && Player_IsBetterWeapon(player, int16_t(w))) {
         anim_of(player)->next_weapon = int8_t(w);
     }
     if (w == 0x52) {
@@ -1031,6 +1036,9 @@ void Player_Weapon(obj_tag* obj) {
     obj->mode |= 0x20;
     const int16_t s = int16_t(obj->unknown_f6);
     const int8_t player = b->player;
+    if (const int requested = Input_RequestedWeapon(player); unsigned(requested) < kWeaponSlots) {
+        weapon_wheel_select(obj, int8_t(requested));
+    }
     bool aim_input = true;
     if (s == kPlrClimb) {
         int16_t ladder_kind;
@@ -1041,7 +1049,9 @@ void Player_Weapon(obj_tag* obj) {
     }
     if (aim_input) {
         const uint8_t was = uint8_t(anim->flags);
-        if (PlayerSetting[player].aim_toggle == 0) {
+        const auto* controls = nf::solo_arena::human_control_options(player);
+        const bool aim_toggle = controls ? controls->aim_toggle : PlayerSetting[player].aim_toggle != 0;
+        if (!aim_toggle) {
             anim->flags &= 0xfffe;
             if (Input_Action(player, kActAimMode, kActionDown) != 0) anim->flags |= 1;
         } else if (Input_Action(player, kActAimMode, kActionPressed) != 0) {
@@ -1124,7 +1134,7 @@ void Player_Weapon(obj_tag* obj) {
     }
     // Só do port: os espaços dos aparelhos (gadget_1 ... gadget_5, teclas 1 a 5).
     for (int n = 0; n < nf::kPortGadgetSlots; ++n) {
-        if (psiInput_PortPressed(player, nf::kPortGadget1 + n)) {
+        if (Input_PortPressed(player, nf::kPortGadget1 + n)) {
             Player_PortSelectGadget(obj, n + 1);
             break;
         }
@@ -1729,9 +1739,9 @@ void Player_Zoom(obj_tag* obj) {
     // desfoque); a classe guarda o alvo, como o direcional faz com o zoom.
     constexpr float kWheelZoomTicks = 9.0f;
     const bool wheel_zoom = (anim_of(obj)->flags & 1) != 0 && 1.0f < b->zoom_max;
-    psiInput_SetWheelZoom(b->player, wheel_zoom);
+    Input_SetWheelZoom(b->player, wheel_zoom);
     if (wheel_zoom) {
-        const float notches = psiInput_TakeWheelZoom(b->player);
+        const float notches = Input_TakeWheelZoom(b->player);
         if (notches != 0.0f) {
             const float hi = std::min(b->zoom_max, 50.0f);
             b->zoom_target = std::clamp(b->zoom_target * nf::fm::pow(1.025f, kWheelZoomTicks * notches), 1.0f, hi);
@@ -1872,9 +1882,10 @@ void Check_AutoAim(obj_tag* obj, obj_tag* target, float* best) {
 void Player_AutoAim(obj_tag* obj) {
     BLData* b = bloke(obj);
     ANIMOBJ_tag* anim = anim_of(obj);
-    uint8_t on = mp_flag(0x180) == 0 ? PlayerSetting[b->player].autoaim : PlayerSetting[b->player].autoaim_mp;
-    if (uint8_t(anim->weapon - 0x50) < 2) on = 1;
-    if (on != 0 && (anim->flags & 1) == 0) {
+    const auto* controls = nf::solo_arena::human_control_options(b->player);
+    const auto& settings = PlayerSetting[b->player];
+    const bool on = controls ? controls->autoaim : (mp_flag(0x180) == 0 ? settings.autoaim : settings.autoaim_mp) != 0;
+    if ((on || uint8_t(anim->weapon - 0x50) < 2) && (anim->flags & 1) == 0) {
         float best = Autoaim_Range;
         if (uint32_t(uint8_t(anim->weapon)) - 0x50u < 2u) {
             best = weapon_def(anim->weapon)->range;
@@ -2056,7 +2067,7 @@ void Player_WeaponFiring(obj_tag* obj, int8_t force) {
     // Só do port: o comando "reload" (R). A recarga do bloco de cima, sem Player_Activate (nada é usado: uma porta na
     // frente não abre) e sem a regra da luneta (mirando com ela, o usar não recarrega; a recarga tira a mira pelos
     // estados 6-8 em Player_Weapon, como a recarga automática do pente vazio).
-    if (Input_Action(player, kActFire, kActionDown) == 0 && psiInput_PortPressed(player, nf::kPortReload) &&
+    if (Input_Action(player, kActFire, kActionDown) == 0 && Input_PortPressed(player, nf::kPortReload) &&
         int16_t(obj->unknown_f6) != kPlrRide && gun->state == 0 && Player_ReloadAmmoType(obj, 1) != 0) {
         b->burst = burst;
         gun->state = 6;

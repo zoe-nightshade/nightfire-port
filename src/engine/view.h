@@ -180,6 +180,7 @@ void View_DrawSky(viewer_tag* viewer, uint8_t layer);
 // O objeto (e as partes de um objeto animado) não aparece em câmera nenhuma.
 void View_SetDrawInNoViews(obj_tag* obj);
 void Game_Draw();
+void Game_DrawWithWindowProjection(viewer_tag& view, float fov, float aspect);
 
 // ---- chamados pelo desenho e ainda não portados (stubs em modules_stubs.cpp) ----
 struct light_tag;

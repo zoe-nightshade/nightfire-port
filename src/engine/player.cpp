@@ -995,8 +995,8 @@ void Player_Update(obj_tag* obj) {
             // sensibilidade do olhar, e não o corpo: no PS2 nada gira o corpo nesse subestado.
             float yaw, pitch;
             const bool riding = obj->unknown_f6 == kPlrRide;
-            psiInput_TakeMouseLook(b->player, &yaw, &pitch, !riding && (anim_of(obj)->flags & 1) != 0,
-                                   riding ? 1.0f : ads_effective_zoom(b));
+            Input_TakeLook(b->player, &yaw, &pitch, !riding && (anim_of(obj)->flags & 1) != 0,
+                           riding ? 1.0f : ads_effective_zoom(b));
             if (riding) {
                 // Nos ticks depois da explosão (BLData::ride_time) o mouse não vira nada.
                 if (b->ride != nullptr) Bullet_PortGuidedMouse(b->player, yaw, pitch);
@@ -1129,7 +1129,8 @@ void Player_SSWalk(BLData* b, obj_tag* obj) {
     else if (0.8f <= std::fabs(speed + speed)) cls = 2;
     if (cls != 0 && cls != d->walk_class) {
         d->walk_class = cls;
-        if (PlayerSetting[d->player].auto_center != 0) d->look_state = 2;
+        const auto* controls = nf::solo_arena::human_control_options(d->player);
+        if (controls ? controls->auto_center : PlayerSetting[d->player].auto_center != 0) d->look_state = 2;
     }
     Player_HandleJump(obj, b, &WldGravity);
     MATRIX m;
@@ -1165,12 +1166,14 @@ void Player_SSCrouch(BLData* b, obj_tag* obj) {
     d->pitch_target = 0.0f;
     if (std::fabs(fwd) <= 0.2f) cls = 1;
     else if (0.8f <= std::fabs(fwd)) cls = 2;
+    const auto* controls = nf::solo_arena::human_control_options(b->player);
     if (cls != 0 && cls != d->walk_class) {
         d->walk_class = cls;
-        if (PlayerSetting[d->player].auto_center != 0) d->look_state = 2;
+        if (controls ? controls->auto_center : PlayerSetting[d->player].auto_center != 0) d->look_state = 2;
     }
     bool stand;
-    if (PlayerSetting[b->player].crouch_toggle == 0) {
+    const bool crouch_toggle = controls ? controls->crouch_toggle : PlayerSetting[b->player].crouch_toggle != 0;
+    if (!crouch_toggle) {
         stand = Input_Action(b->player, kActCrouch, kActionDown) == 0;
     } else {
         const uint8_t crouch = uint8_t(Input_Action(b->player, kActCrouch, kActionPressed));

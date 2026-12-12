@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 
 #include "engine/weapon_set.h"
 
@@ -89,8 +90,19 @@ struct BotSettings {
     int recovery = 100;
 };
 
+struct HumanControlOptions {
+    bool aim_toggle = false;
+    bool crouch_toggle = true;
+    bool auto_center = true;
+    bool keep_zoom = true;
+    bool auto_switch = true;
+    bool autoaim = false;
+    bool modern_aim = false;
+};
+
 struct Rules {
     uint32_t scenario = kArenaScenario;
+    std::optional<uint32_t> seed;  // Fixada por uma partida que precisa repetir a mesma simulação.
     int score_limit = kScoreLimit;
     int duration_minutes = 0;
     int lives = kTopAgentLives;
@@ -99,6 +111,7 @@ struct Rules {
         {.skin = kPlayerBondSkin}, {.skin = kPlayerBondSkin}, {.skin = kPlayerBondSkin},
         {.enabled = true, .team = Team::Phoenix}, {.team = Team::MI6}, {.team = Team::Phoenix}, {.team = Team::MI6}
     }};
+    std::array<std::optional<HumanControlOptions>, kMaxHumans> human_controls{};
     std::array<BotSettings, kMaxBots> bots{};
     bool end_top_agent_on_solo_elimination = true;
     bool professional = false;
@@ -142,6 +155,7 @@ struct Launch {
 
 void configure(const Rules& rules);
 const Rules& rules();
+void prepare_seeded_load();
 void register_spawn(const _VECTOR& pos, const _VECTOR& rot, uint16_t group);
 int spawn_point_count();
 int spawn_group(int index);
@@ -228,6 +242,7 @@ private:
 // Seleção da apresentação local antes da carga, independente da configuração e do placar.
 int local_human();
 void set_local_human(int slot);
+const HumanControlOptions* human_control_options(int slot);
 bool session_started();
 bool active();
 int lethal_attacker(int slot);

@@ -79,7 +79,10 @@ int current_device() {
     return psiInput_ActiveDevice();
 }
 
-bool modern_now() { return ads_modern_for(ads_style(), current_device()); }
+bool modern_now(int player) {
+    if (const auto* controls = nf::solo_arena::human_control_options(player)) return controls->modern_aim;
+    return ads_modern_for(ads_style(), current_device());
+}
 
 // A pele da arma na mão (nula sem objeto de animação).
 const ANIMSKIN_tag* gun_skin(const BLData* b) {
@@ -314,7 +317,7 @@ float ads_effective_zoom(const BLData* b) {
 bool ads_fixed_crosshair(obj_tag* obj) {
     if (obj == nullptr || obj->data == nullptr) return false;
     const BLData* b = static_cast<const BLData*>(obj->data);
-    if (!nf::solo_arena::human_slot(b->player) || !modern_now()) return false;
+    if (!nf::solo_arena::human_slot(b->player) || !modern_now(b->player)) return false;
     return fixed_weapon(obj);
 }
 
@@ -323,7 +326,7 @@ bool ads_hide_crosshair(const BLData* b) { return b != nullptr && ads_weight(b->
 bool ads_move_while_aiming(obj_tag* obj) {
     if (obj == nullptr || obj->data == nullptr) return false;
     const BLData* b = static_cast<const BLData*>(obj->data);
-    return nf::solo_arena::human_slot(b->player) && modern_now();
+    return nf::solo_arena::human_slot(b->player) && modern_now(b->player);
 }
 
 void ads_tick(obj_tag* player, const _VECTOR* sway) {
@@ -337,7 +340,7 @@ void ads_tick(obj_tag* player, const _VECTOR* sway) {
     ANIMOBJ_tag* anim = anim_of(player);
     obj_tag* gun = b->gun;
     const ANIMSKIN_tag* skin = gun_skin(b);
-    g.active = modern_now();
+    g.active = modern_now(b->player);
     const AdsSightEntry* e = g.active ? entry_for(player) : nullptr;
     g.fixed = g.active && fixed_weapon(player);
     const uint16_t gs = gun->state;
