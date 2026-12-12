@@ -1,6 +1,7 @@
 #include "net/arena_session.h"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace nf::arena_net {
@@ -15,6 +16,8 @@ using namespace std::chrono_literals;
 
 constexpr auto kInputTimeout = 15s;
 constexpr auto kLoadTimeout = 45s;
+constexpr auto kProbeInterval = 1s;
+constexpr auto kProbeTimeout = 3s;
 constexpr uint32_t kHashInterval = 30;
 constexpr size_t kMaxPendingHashes = 8;
 static_assert(kMaxInputDelayTicks < ArenaSession::kMaxInputLeadTicks &&
@@ -67,14 +70,62 @@ void ArenaSession::start(uint32_t first_tick, const solo_arena::SimulationHashes
         peer.next_input = peer.next_sent = next_local_;
         peer.next_hash = next_hash_;
         peer.last_receive = now;
+        peer.timing = {};
+        peer.next_probe_at = now;
+        peer.probe_sent_at.reset();
+        peer.probe_id = 0;
+        peer.previous_rtt_ms = 0.0;
+        peer.probe_queued = peer.reply_queued = false;
     }
     queue_for_peers({MessageKind::Ready, round_, first_, {}, initial}, now);
 }
 
+void ArenaSession::queue(Peer& peer, const Message& message, Time send_at) {
+    peer.outgoing.push_back({message, send_at});
+    peer.timing.peak_send_queue = std::max(peer.timing.peak_send_queue, peer.outgoing.size());
+}
+
 void ArenaSession::queue_for_peers(const Message& message, Time send_at) {
     for (int slot = 0; slot < kMaxHumans; ++slot) {
-        if (remote(slot)) peers_[slot].outgoing.push_back({message, send_at});
+        if (remote(slot)) queue(peers_[slot], message, send_at);
     }
+}
+
+void ArenaSession::queue_probes(Time now) {
+    for (int slot = 0; slot < kMaxHumans; ++slot) {
+        if (!remote(slot)) continue;
+        auto& peer = peers_[slot];
+        if (peer.closed || peer.rematch_received) continue;
+        if (peer.probe_sent_at && now - *peer.probe_sent_at >= kProbeTimeout) peer.probe_sent_at.reset();
+        if (peer.probe_queued || peer.probe_sent_at || now < peer.next_probe_at) continue;
+        peer.probe_queued = true;
+        queue(peer, {MessageKind::Ping, round_, ++peer.probe_id, {}}, now);
+    }
+}
+
+void ArenaSession::receive_probe(Peer& peer, const Message& message, Time now) {
+    // Probes are advisory and may still be in flight when a round ends.
+    if (message.round != round_ || !peer.ready || peer.rematch_received || rematch_requested_) return;
+    if (message.kind == MessageKind::Ping) {
+        if (!peer.reply_queued) {
+            peer.reply_queued = true;
+            queue(peer, {MessageKind::Pong, round_, message.tick, {}}, now);
+        }
+        return;
+    }
+    if (!peer.probe_sent_at || message.tick != peer.probe_id) return;
+    const auto elapsed = now - *peer.probe_sent_at;
+    peer.probe_sent_at.reset();
+    if (elapsed >= kProbeTimeout) return;
+    const double rtt_ms = std::chrono::duration<double, std::milli>(elapsed).count();
+    auto& timing = peer.timing;
+    ++timing.rtt_samples;
+    timing.mean_rtt_ms += (rtt_ms - timing.mean_rtt_ms) / timing.rtt_samples;
+    if (timing.rtt_samples > 1) {
+        const double variation = std::abs(rtt_ms - peer.previous_rtt_ms);
+        timing.jitter_ms += (variation - timing.jitter_ms) / (timing.rtt_samples - 1);
+    }
+    peer.previous_rtt_ms = rtt_ms;
 }
 
 void ArenaSession::request_rematch(Time now) {
@@ -130,6 +181,9 @@ void ArenaSession::receive_message(int slot, const Message& message) {
             checkpoint(message.tick).from_peer[slot] = message.hashes;
             peer.next_hash += kHashInterval;
             return;
+        case MessageKind::Ping:
+        case MessageKind::Pong:
+            break;
     }
     throw std::runtime_error("Invalid Arena message type.");
 }
@@ -139,15 +193,21 @@ void ArenaSession::receive(int slot, Time now) {
     while (!peer.closed) {
         const auto event = transport_.receive(slot);
         if (!event) return;
-        peer.last_receive = now;
         switch (event->kind) {
             case TransportEvent::Kind::Connected:
                 if (peer.connected) throw std::runtime_error("Arena peer connected twice.");
                 peer.connected = true;
+                peer.last_receive = now;
                 break;
             case TransportEvent::Kind::Message:
                 if (!peer.connected) throw std::runtime_error("Arena message arrived before connection.");
-                receive_message(slot, event->message);
+                if (event->message.kind == MessageKind::Ping || event->message.kind == MessageKind::Pong) {
+                    receive_probe(peer, event->message, now);
+                } else {
+                    // Diagnostic traffic never extends a gameplay timeout.
+                    peer.last_receive = now;
+                    receive_message(slot, event->message);
+                }
                 break;
             case TransportEvent::Kind::Disconnected:
                 peer.closed = true;
@@ -171,6 +231,12 @@ void ArenaSession::send(int slot, Time now) {
                 if (message.kind == MessageKind::Rematch) peer.rematch_sent = true;
                 if (message.kind == MessageKind::Ready) checkpoint(first_ - 1).sent |= slot_bit(slot);
                 if (message.kind == MessageKind::Hash) checkpoint(message.tick).sent |= slot_bit(slot);
+                if (message.kind == MessageKind::Ping) {
+                    peer.probe_queued = false;
+                    peer.probe_sent_at = now;
+                    peer.next_probe_at = now + kProbeInterval;
+                }
+                if (message.kind == MessageKind::Pong) peer.reply_queued = false;
                 peer.outgoing.pop_front();
                 break;
         }
@@ -196,6 +262,7 @@ void ArenaSession::poll(Time now, bool round_finished) {
     for (int slot = 0; slot < kMaxHumans; ++slot) {
         if (remote(slot)) receive(slot, now);
     }
+    if (!round_finished && verified_through_ && !rematch_requested_ && !peer_closed()) queue_probes(now);
     flush(now);
     // A peer that already found the mismatch may close after sending its hash.
     verify_checkpoints();
@@ -229,6 +296,17 @@ bool ArenaSession::can_submit() const {
         if (remote(slot) && (!peers_[slot].ready || peers_[slot].closed)) return false;
     }
     return true;
+}
+
+InputWait ArenaSession::input_wait() const {
+    InputWait wait{.missing_local = next_local_ == next_play_};
+    for (int slot = 0; slot < kMaxHumans; ++slot) {
+        if (!remote(slot)) continue;
+        const Peer& peer = peers_[slot];
+        if (peer.next_input == next_play_) wait.missing_peers |= slot_bit(slot);
+        if (!wait.missing_local && peer.next_sent == next_play_) wait.pending_sends |= slot_bit(slot);
+    }
+    return wait;
 }
 
 void ArenaSession::submit(const PlayerTickInput& input, Time now) {

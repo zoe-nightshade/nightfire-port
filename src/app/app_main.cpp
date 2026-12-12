@@ -198,6 +198,7 @@
 #include <vector>
 
 #include "data/files_bin.h"
+#include "app/arena_diagnostics.h"
 #include "app/arena_pacing.h"
 #include "app/tcp_arena.h"
 #include "app/localhost_duel.h"
@@ -2781,6 +2782,7 @@ int nf_app_main(int argc, wchar_t** argv) {
         const obj_tag* dump_drone = nullptr;
         bool network_arena_started = false;
         std::optional<nf::solo_arena::ArenaPacing> arena_pacing;
+        std::optional<nf::arena_net::ArenaRoundDiagnostics> arena_diagnostics;
         std::chrono::steady_clock::time_point arena_loaded_at{};
         uint64_t arena_start_frame_count = 0;
         uint32_t arena_extra_ticks = 0;
@@ -2796,7 +2798,37 @@ int nf_app_main(int argc, wchar_t** argv) {
         bool injected_desync = false;
         bool network_arena_pause_down = false;
         std::chrono::steady_clock::time_point localhost_result_at{};
+        const auto log_arena_diagnostics = [&](const char* status) {
+            if (!arena_diagnostics) return;
+            const auto end = std::chrono::steady_clock::now();
+            auto& stats = *arena_diagnostics;
+            stats.observe_wait(end, {});
+            const auto& session = network_arena->session();
+            const auto frames = frame_count - arena_start_frame_count;
+            const auto seconds = std::chrono::duration<double>(end - arena_pacing->start()).count();
+            const auto ms = [](auto elapsed) { return std::chrono::duration<double, std::milli>(elapsed).count(); };
+            std::printf("arena_stats round=%u slot=%d status=%s seconds=%.3f ticks=%u frames=%llu tps=%.2f fps=%.2f "
+                        "input_delay_ticks=%u input_lead_avg=%.2f input_lead_peak=%u stalls=%u stall_ms=%.2f "
+                        "longest_stall_ms=%.2f missing_local_ms=%.2f longest_render_ms=%.2f\n",
+                        localhost_round, session.local_slot(), status, seconds, stats.ticks,
+                        static_cast<unsigned long long>(frames), seconds > 0.0 ? stats.ticks / seconds : 0.0,
+                        seconds > 0.0 ? frames / seconds : 0.0, network_arena->setup().input_delay_ticks,
+                        stats.ticks ? double(stats.input_lead_total) / stats.ticks : 0.0, arena_peak_input_lead,
+                        stats.stalls, ms(stats.total_stall), ms(stats.longest_stall), ms(stats.missing_local),
+                        stats.longest_render_seconds * 1000.0);
+            for (const int slot : nf::solo_arena::kTcpArenaSlots) {
+                if (!network_arena->rules().occupied(slot) || slot == session.local_slot()) continue;
+                const auto& peer = session.peer_timing(slot);
+                std::printf("arena_peer_stats round=%u peer=%d rtt_samples=%u rtt_ms=%.2f jitter_ms=%.2f "
+                            "missing_input_ms=%.2f pending_send_ms=%.2f send_queue_peak=%zu\n",
+                            localhost_round, slot, peer.rtt_samples, peer.mean_rtt_ms, peer.jitter_ms,
+                            ms(stats.missing_input[slot]), ms(stats.pending_send[slot]), peer.peak_send_queue);
+            }
+            std::fflush(stdout);
+            arena_diagnostics.reset();
+        };
         const auto stop_network_arena_round = [&] {
+            log_arena_diagnostics("interrupted");
             Input_SetTickSource(nullptr);
             g_arena_session = nullptr;
             network_arena_started = false;
@@ -3293,6 +3325,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                 arena_pacing.emplace(std::chrono::steady_clock::now(), GameState.frame + 1,
                                      network_arena->setup().input_delay_ticks);
                 arena_start_frame_count = frame_count;
+                arena_diagnostics.emplace();
                 arena_extra_ticks = arena_max_batch = arena_peak_input_lead = 0;
                 arena_wait_vblank = VBlankCount - 1;
             }
@@ -3320,13 +3353,17 @@ int nf_app_main(int argc, wchar_t** argv) {
                 for (; ran < budget && !nf::solo_arena::finished(); ++ran) {
                     const uint32_t tick = GameState.frame + 1;
                     if (!arena_session->ready(tick)) {
+                        arena_diagnostics->observe_wait(scheduled_at, arena_session->input_wait());
                         if (std::exchange(arena_wait_vblank, VBlankCount) != VBlankCount) ++localhost_waits;
                         break;
                     }
+                    arena_diagnostics->observe_wait(scheduled_at, {});
+                    const uint32_t input_lead = arena_session->local_input_lead();
                     if (localhost_duel) localhost_duel->before_tick(tick);
                     GS_SetRefreshRate(60, 60);
                     gameflow_main();
                     if (GameState.frame != tick) break;
+                    arena_diagnostics->record_tick(input_lead);
                     ++GameCount;
                     ++vblanks_since_draw;
                     ++slowmo_ticks;
@@ -3362,6 +3399,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                                     arena_extra_ticks, arena_max_batch, network_arena->setup().input_delay_ticks,
                                     arena_peak_input_lead);
                     }
+                    if (nf::solo_arena::finished()) log_arena_diagnostics("finished");
                     free_cam = prefer_free_cam || glb_players[presented_player()] == nullptr;
                 }
             }
@@ -3875,6 +3913,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                 bench.frame_present = (now_seconds() - present_t0) * 1000.0;
                 bench.present_ms += bench.frame_present;
             }
+            if (arena_diagnostics) arena_diagnostics->record_render(now_seconds() - render_start);
             // Só do PC: o limite de quadros ([video] fps_cap, --fps-cap): espera o prazo do próximo quadro (o relógio
             // simulado e as capturas não esperam).
             if (cap_network_render) {

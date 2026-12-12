@@ -130,8 +130,39 @@ def verify_pacing(runs: list[str], names: list[str], fps: list[int] | None, rend
             print(f"{name} round {round_}: {ticks} ticks/s at {frames} FPS, {catchup} catch-up ticks{lead}")
 
 
+def verify_diagnostics(run: str, local: int, peers: set[int], results: list[str],
+                       first_tick: int, expect_remote_wait: bool, expect_render_stall: bool) -> None:
+    def records(prefix: str) -> list[dict[str, str]]:
+        return [dict(field.split("=", 1) for field in line.split()[1:])
+                for line in run.splitlines() if line.startswith(prefix + " ")]
+
+    summaries = records("arena_stats")
+    links = records("arena_peer_stats")
+    if len(summaries) != len(results) or len(links) != len(results) * len(peers):
+        raise RuntimeError(f"Missing round or peer diagnostics for slot {local}")
+    for number, (summary, result) in enumerate(zip(summaries, results), start=1):
+        result_tick = int(result.split()[1].split("=", 1)[1])
+        if (summary["round"], summary["slot"], summary["status"], int(summary["ticks"])) != (
+                str(number), str(local), "finished", result_tick - first_tick + 1):
+            raise RuntimeError(f"Invalid round diagnostics for slot {local}")
+        round_links = [link for link in links if link["round"] == str(number)]
+        if {int(link["peer"]) for link in round_links} != peers or len(round_links) != len(peers):
+            raise RuntimeError(f"Incorrect peer diagnostics for slot {local}")
+        if any(int(link["rtt_samples"]) < 1 or min(float(link["rtt_ms"]), float(link["jitter_ms"])) < 0
+               for link in round_links):
+            raise RuntimeError(f"Missing RTT or jitter samples for slot {local}")
+        if not 0 <= float(summary["longest_stall_ms"]) <= float(summary["stall_ms"]):
+            raise RuntimeError(f"Invalid stall durations for slot {local}")
+        if expect_remote_wait and not any(float(link["missing_input_ms"]) > 0 for link in round_links):
+            raise RuntimeError("The host diagnostics did not attribute any wait to a delayed peer")
+        if number == 1 and expect_render_stall and float(summary["longest_render_ms"]) < 100:
+            raise RuntimeError("The guest diagnostics missed the injected render stall")
+    print(f"Slot {local} reported RTT and stall diagnostics for both rounds.")
+
+
 def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, players: int,
-                characters: list[int], fps: list[int] | None, render_stall: bool, input_delay_ticks: int | None) -> None:
+                characters: list[int], fps: list[int] | None, render_stall: bool,
+                input_delay_ticks: int | None, diagnostics: bool) -> None:
     names = ["host", "guest"] + [f"guest{i}" for i in range(2, players)]
     runs = [(logs / f"{name}.log").read_text(errors="replace") for name in names]
     if startup in ("build", "assets"):
@@ -163,7 +194,7 @@ def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, pl
         if len({(skin, label) for _, skin, label in rosters[0]}) != len(set(characters)):
             raise RuntimeError("Arena did not preserve the selected character variety")
     seen_slots = []
-    for run in runs:
+    for index, run in enumerate(runs):
         roster = re.search(r"localhost_peer slot=(\d+) slots=([0-9a-f]+)", run)
         if not roster or int(roster[2], 16) != expected_mask:
             raise RuntimeError("A peer did not load the shared roster")
@@ -189,6 +220,10 @@ def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, pl
         exit_slot = 0 if players == 2 else expected_slots[-1]
         if slot != exit_slot and "The other player left the Arena match." not in run:
             raise RuntimeError("A peer did not detect the ended connection")
+        if diagnostics:
+            verify_diagnostics(run, slot, set(expected_slots) - {slot}, results[0], first_tick,
+                               slot == 0 and delay_ms * 60 > (input_delay_ticks or 0) * 1000,
+                               index == 1 and render_stall)
     if sorted(seen_slots) != sorted(expected_slots) or seen_slots[0] != 0:
         raise RuntimeError(f"Invalid player assignments {seen_slots}")
     waits = [re.findall(r"localhost_waits (\d+)", run) for run in runs]
@@ -225,6 +260,7 @@ def main() -> None:
     parser.add_argument("--startup", choices=("slow", "build", "assets", "state"), help="Exercise a guest startup condition")
     parser.add_argument("--fps", type=int, nargs="+", help="Render caps in host and guest process order")
     parser.add_argument("--render-stall", action="store_true", help="Pause rendering for 120 ms on the first guest")
+    parser.add_argument("--diagnostics", action="store_true", help="Validate per-round diagnostics in existing logs")
     args = parser.parse_args()
     if not 0 <= args.delay_ms <= 500:
         parser.error("--delay-ms must be between 0 and 500")
@@ -250,7 +286,7 @@ def main() -> None:
             run_duel(args.app_executable.resolve(), args.disc.resolve(), logs, args.delay_ms, args.address,
                      args.desync, args.startup, args.players, characters, args.fps, args.render_stall, args.input_delay_ticks)
         verify_logs(logs, args.delay_ms, args.desync, args.startup, args.players, characters, args.fps, args.render_stall,
-                    args.input_delay_ticks)
+                    args.input_delay_ticks, args.diagnostics or not args.compare_only)
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"{error}\nLogs are in {args.logs.resolve()}\n")
 

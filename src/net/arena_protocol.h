@@ -26,7 +26,7 @@ struct Compatibility {
     bool operator==(const Compatibility&) const = default;
 };
 
-enum class MessageKind : uint32_t { Ready = 1, Input, Rematch, Hash };
+enum class MessageKind : uint32_t { Ready = 1, Input, Rematch, Hash, Ping, Pong };
 
 struct Message {
     MessageKind kind = MessageKind::Ready;

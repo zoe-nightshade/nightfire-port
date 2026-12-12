@@ -25,6 +25,21 @@ struct RecordedInput {
     TickInputs inputs;
 };
 
+struct InputWait {
+    unsigned missing_peers = 0;
+    unsigned pending_sends = 0;
+    bool missing_local = false;
+
+    bool blocked() const { return missing_peers || pending_sends || missing_local; }
+};
+
+struct PeerTiming {
+    uint32_t rtt_samples = 0;
+    double mean_rtt_ms = 0.0;
+    double jitter_ms = 0.0;
+    size_t peak_send_queue = 0;
+};
+
 // Drives a host-assigned roster through ready, lockstep play, and unanimous rematch.
 // The caller provides monotonic time and owns the transport and the game.
 class ArenaSession {
@@ -49,6 +64,8 @@ public:
     bool can_submit() const;
     uint32_t next_local_tick() const { return next_local_; }
     uint32_t local_input_lead() const { return next_local_ - next_play_; }
+    InputWait input_wait() const;
+    const PeerTiming& peer_timing(int slot) const { return peers_[slot].timing; }
     void submit(const PlayerTickInput& input, Time now);
     bool ready(uint32_t tick) const;
     void take(uint32_t tick, TickInputs& inputs);
@@ -67,6 +84,11 @@ private:
         std::deque<Outgoing> outgoing;
         Time last_receive{};
         std::optional<Message> next_round_ready;
+        PeerTiming timing;
+        Time next_probe_at{};
+        std::optional<Time> probe_sent_at;
+        uint32_t probe_id = 0;
+        double previous_rtt_ms = 0.0;
         uint32_t next_input = 0;
         uint32_t next_sent = 0;
         uint32_t next_hash = 0;
@@ -75,6 +97,8 @@ private:
         bool ready = false;
         bool rematch_received = false;
         bool rematch_sent = false;
+        bool probe_queued = false;
+        bool reply_queued = false;
     };
     struct Checkpoint {
         uint32_t tick;
@@ -84,7 +108,10 @@ private:
     };
 
     bool remote(int slot) const { return (remote_slots_ & solo_arena::slot_bit(slot)) != 0; }
+    void queue(Peer& peer, const Message& message, Time send_at);
     void queue_for_peers(const Message& message, Time send_at);
+    void queue_probes(Time now);
+    void receive_probe(Peer& peer, const Message& message, Time now);
     void receive_message(int slot, const Message& message);
     void receive(int slot, Time now);
     void send(int slot, Time now);

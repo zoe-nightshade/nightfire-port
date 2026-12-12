@@ -149,6 +149,18 @@ For a mixed-rate pacing check, use `--players 4 --fps 30 45 60 120 --render-stal
 
 In the Apple Silicon localhost check, the four processes matched all 2,922 ticks across two rounds at 59.4 ticks per second with the 250 ms send delay and 120 ms render stall. The two-player check without artificial delay sustained 60.1 ticks per second with the host rendering at about 30 FPS. The previous one-tick-per-frame loop had a 30-tick-per-second ceiling at that render rate.
 
+### Round diagnostics
+
+Redirect each process's terminal output to its own log. An `arena_stats` line appears when an active round finishes or is interrupted. It includes the effective tick and render rates, configured input delay, mean and peak queued local ticks, total and longest input stall, and longest render pass. The mean input lead is sampled just before executing a tick, so it includes the input for that tick.
+
+An `arena_peer_stats` line for each other player reports the mean round-trip time, jitter, and times spent waiting for that player's input or waiting to send local input to that player. Jitter here is the mean absolute change between successive round trips. Guest-to-guest probes pass through the host. These are application-level timings and include polling, relay, and response queue delays. The TCP session does not report packet loss.
+
+Input stalls start when the app observes a due simulation tick blocked on input. It checks at each poll and counts overlapping blockers once in the round's total. Per-peer wait times can overlap. A match can sustain nearly 60 ticks per second while often waiting on an overdue tick. The longest render pass gives a separate measure of rendering work or a blocked presentation. If rendering interrupts polling during an input stall, the observed stall includes that time.
+
+The desktop checker validates the round and peer reports in new runs. Use `--compare-only --diagnostics` to check saved logs. To compare buffering, use `--fps 30 45 --delay-ms 40 --input-delay-ticks 0` and repeat with `--input-delay-ticks 3`. Use `--render-stall` to check attribution during a 120 ms render delay.
+
+In a same-Mac comparison with 40 ms of artificial input delivery delay, the host recorded 25.3 seconds of observed input wait across two rounds with zero buffering and 0.23 seconds with a three-tick buffer. Both settings produced the same simulation trace.
+
 ### Direct-IP Arena on a LAN or VPN
 
 Use the same build and supported disc on every computer. Set `endpoint` to the host's IPv4 address on the shared network and a free TCP port. Use that same value on every guest. The host binds to the address you provide and gives the lobby up to two minutes to fill after the host confirms their character.

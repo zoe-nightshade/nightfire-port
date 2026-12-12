@@ -12,7 +12,7 @@
 namespace nf::arena_net {
 namespace {
 
-constexpr uint32_t kProtocol = 0x4e464a08;
+constexpr uint32_t kProtocol = 0x4e464a09;
 constexpr uint32_t kHello = 1;
 constexpr uint32_t kSetup = 2;
 constexpr uint32_t kSetupAck = 3;
@@ -289,7 +289,7 @@ Packet encode_message(const Message& message) {
 Message decode_message(const Packet& packet) {
     const uint32_t header = get(packet, 0);
     const uint32_t kind = header & kKindMask;
-    if (kind == 0 || kind > uint32_t(MessageKind::Hash) || (header >> kKindBits) == 0) {
+    if (kind == 0 || kind > uint32_t(MessageKind::Pong) || (header >> kKindBits) == 0) {
         throw std::runtime_error("Invalid Arena message header.");
     }
     Message message{MessageKind(kind), header >> kKindBits, get(packet, 1), {}};

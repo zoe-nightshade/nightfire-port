@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <string_view>
 
+#include "app/arena_diagnostics.h"
 #include "app/arena_pacing.h"
 #include "net/arena_session.h"
 #include "platform/tcp_endpoint.h"
@@ -25,6 +26,7 @@ struct MemoryNetwork {
     struct Link {
         std::deque<Delivery> incoming;
         std::chrono::milliseconds input_delay{};
+        std::chrono::milliseconds probe_delay{};
         bool blocked = false;
     };
 
@@ -54,7 +56,9 @@ public:
     Send send(int peer, const Message& message) override {
         const auto& link = network_.links[slot_][peer];
         if (link.blocked) return Send::Blocked;
-        const auto delay = message.kind == MessageKind::Input ? link.input_delay : 0ms;
+        auto delay = 0ms;
+        if (message.kind == MessageKind::Input) delay = link.input_delay;
+        if (message.kind == MessageKind::Ping || message.kind == MessageKind::Pong) delay = link.probe_delay;
         network_.deliver(slot_, peer, {TransportEvent::Kind::Message, message}, delay);
         return Send::Sent;
     }
@@ -108,6 +112,59 @@ bool reports_error(Action action, std::string_view expected) {
 }
 
 }  // namespace
+
+TEST(arena_diagnostics_measures_overlapping_tick_blockers_without_double_counting) {
+    ArenaRoundDiagnostics stats;
+    const ArenaSession::Time start{};
+    stats.observe_wait(start, {.missing_peers = slot_bit(2)});
+    stats.observe_wait(start + 10ms, {.missing_peers = slot_bit(2) | slot_bit(3), .pending_sends = slot_bit(1)});
+    stats.observe_wait(start + 24ms, {.missing_peers = slot_bit(3)});
+    stats.observe_wait(start + 30ms, {});
+    stats.observe_wait(start + 35ms, {.missing_local = true});
+    stats.observe_wait(start + 40ms, {});
+    CHECK(stats.stalls == 2);
+    CHECK(stats.total_stall == 35ms);
+    CHECK(stats.longest_stall == 30ms);
+    CHECK(stats.missing_input[2] == 24ms);
+    CHECK(stats.missing_input[3] == 20ms);
+    CHECK(stats.pending_send[1] == 14ms);
+    CHECK(stats.missing_local == 5ms);
+}
+
+TEST(arena_session_measures_round_trip_latency_and_jitter_per_peer) {
+    Sessions sessions(slot_bit(0) | slot_bit(2));
+    sessions.network.links[0][2].probe_delay = 5ms;
+    sessions.network.links[2][0].probe_delay = 10ms;
+    sessions.start(1);
+    sessions.pump();
+    sessions.pump();
+    sessions.pump();
+    const ArenaSession::Time start{};
+    const auto pump_at = [&](std::chrono::milliseconds at) {
+        sessions.network.now = start + at;
+        sessions.pump();
+    };
+    pump_at(5ms);
+    pump_at(10ms);
+    pump_at(15ms);
+    CHECK(sessions[0].peer_timing(2).rtt_samples == 1);
+    CHECK(sessions[0].peer_timing(2).mean_rtt_ms == 15.0);
+    sessions.network.links[0][2].probe_delay = 20ms;
+    pump_at(1s);
+    pump_at(1010ms);
+    pump_at(1020ms);
+    pump_at(1030ms);
+    for (int slot : {0, 2}) {
+        const auto& timing = sessions[slot].peer_timing(2 - slot);
+        CHECK(timing.rtt_samples == 2);
+        CHECK(timing.mean_rtt_ms == 22.5);
+        CHECK(timing.jitter_ms == 15.0);
+    }
+    const Message invalid_pong{MessageKind::Pong, 2, 2, {}};
+    sessions.network.deliver(2, 0, {TransportEvent::Kind::Message, invalid_pong});
+    sessions.pump();
+    CHECK(sessions[0].peer_timing(2).rtt_samples == 2);
+}
 
 TEST(arena_pacing_keeps_60_hz_at_different_render_rates) {
     using nf::solo_arena::ArenaPacing;
@@ -242,6 +299,8 @@ TEST(arena_session_exchanges_four_participants_inputs_with_asymmetric_latency) {
     }
     for (int i = 0; i < 3; ++i) sessions.pump();
     CHECK(!sessions[0].ready(first));
+    CHECK(sessions[0].input_wait().missing_peers == slot_bit(3));
+    CHECK(!sessions[0].input_wait().pending_sends);
     CHECK(sessions[1].ready(first));
     sessions.network.now += 69ms;
     sessions.pump();
@@ -274,6 +333,8 @@ TEST(arena_session_waits_for_a_blocked_send_and_drains_final_input_on_disconnect
     sessions.pump();
     CHECK(!sessions[0].ready(1));
     CHECK(!sessions[2].ready(1));
+    CHECK(sessions[0].input_wait().pending_sends == slot_bit(2));
+    CHECK(sessions[2].input_wait().missing_peers == slot_bit(0));
     sessions.network.links[0][2].blocked = false;
     sessions[0].flush(sessions.network.now);
     sessions[2].poll(sessions.network.now, false);
@@ -302,6 +363,8 @@ TEST(arena_session_uses_the_supplied_clock_for_startup_and_input_timeouts) {
     CHECK(sessions[0].can_submit());
     CHECK(sessions[1].can_submit());
     sessions.network.now += 14s;
+    const Message ping{MessageKind::Ping, 1, 1, {}};
+    sessions.network.deliver(1, 0, {TransportEvent::Kind::Message, ping});
     sessions[0].poll(sessions.network.now, false);
     sessions.network.now += 1s;
     CHECK(reports_error([&] { sessions[0].poll(sessions.network.now, false); }, "Timed out"));
@@ -384,6 +447,10 @@ TEST(arena_protocol_round_trips_setup_and_input_and_rejects_invalid_data) {
     Message checkpoint{MessageKind::Hash, 9, 60, {}};
     for (size_t i = 0; i < checkpoint.hashes.parts.size(); ++i) checkpoint.hashes.parts[i] = 0xfedcba9876543210ull - i;
     CHECK(decode_message(encode_message(checkpoint)) == checkpoint);
+    for (const auto kind : {MessageKind::Ping, MessageKind::Pong}) {
+        const Message probe{kind, 7, 500, {}};
+        CHECK(decode_message(encode_message(probe)) == probe);
+    }
 }
 
 TEST(arena_protocol_round_trips_the_rules_used_by_each_scenario) {
