@@ -43,7 +43,7 @@
 //   --out <arquivo.exe>   com --pack-disc: onde gravar (padrão: <executável>-personal.exe ao lado dele)
 //   --pack-no-movies      com --pack-disc: sem os filmes (uns 850 MB a menos)
 //   --solo-arena <hash>   abre uma arena solo do disco com um bot nas fases compatíveis
-//   --arena-host <port> / --arena-join <port>: Arena para duas instâncias em 127.0.0.1
+//   --arena-host <porta|IP:porta> / --arena-join <porta|IP:porta>: Arena TCP para dois jogadores
 //   --level <hash>        começa direto nessa fase (sem o menu principal); sem ele, o menu principal do jogo
 //                         (07000048: idioma, cartão, "Press START", o menu, os codinomes e o mapa das missões)
 //   --save-dir <pasta>    a pasta do cartão de memória (os perfis; padrão: saves\ ao lado do executável). Com
@@ -194,7 +194,7 @@
 #include <vector>
 
 #include "data/files_bin.h"
-#include "app/localhost_arena.h"
+#include "app/tcp_arena.h"
 #include "app/localhost_duel.h"
 #include "net/arena_session.h"
 #include "platform/arena.h"
@@ -323,7 +323,7 @@ struct Options {
     bool pack_movies = true;      // --pack-no-movies
     std::string level;      // --level (vazio: o menu principal)
     uint32_t solo_arena = 0;
-    uint16_t arena_port = 0;
+    std::optional<nf::TcpEndpoint> arena_endpoint;
     bool arena_host = false;
     bool arena_test_duel = false;
     unsigned arena_delay_ms = 0;
@@ -800,13 +800,11 @@ Options parse_args(int argc, wchar_t** argv) {
         else if (a == L"--config") next();  // já lido acima
         else if (a == L"--level") o.level = narrow(next());
         else if (a == L"--arena-host" || a == L"--arena-join") {
-            const std::wstring port = next();
-            size_t consumed = 0;
-            const unsigned long value = std::stoul(port, &consumed);
-            if (o.arena_port != 0 || consumed != port.size() || value < 1 || value > 65535) {
-                throw std::runtime_error("Choose one Arena host or join port between 1 and 65535.");
+            if (o.arena_endpoint) throw std::runtime_error("Choose either --arena-host or --arena-join once.");
+            o.arena_endpoint = nf::parse_tcp_endpoint(narrow(next()));
+            if (!o.arena_endpoint) {
+                throw std::runtime_error("Use a port (1-65535) or an IPv4 address and port, for example 192.168.1.20:24680.");
             }
-            o.arena_port = uint16_t(value);
             o.arena_host = a == L"--arena-host";
         }
         else if (a == L"--arena-seed") {
@@ -966,11 +964,11 @@ Options parse_args(int argc, wchar_t** argv) {
     }
     o.config_path = config;
     o.command_line = nf::ui::launcher_command_line(argc, argv);
-    if (o.arena_port != 0) {
+    if (o.arena_endpoint) {
         if (!o.level.empty() || o.intro_movie || o.no_env || o.force_lightning || o.debug_menu ||
             o.open_menu_page != 0 || o.has_at || o.has_cam || o.win >= 0.0f || o.use ||
             !o.channels.empty() || !o.give_weapons.empty()) {
-            throw std::runtime_error("Localhost Arena uses the shared match configuration. Remove game-state debug options.");
+            throw std::runtime_error("Network Arena uses the shared match configuration. Remove game-state debug options.");
         }
         if (!o.arena_host && (o.solo_arena != 0 || o.arena_seed || o.arena_test_duel ||
                              o.arena_score_limit != nf::solo_arena::kScoreLimit)) {
@@ -2024,29 +2022,29 @@ int nf_app_main(int argc, wchar_t** argv) {
         launcher_start.shift = !opt.setup && found.ok() && !opt.command_line && !opt.show_launcher && os::key_held(nf::key::Shift);
         const nf::ui::LauncherReason launcher_reason = nf::ui::launcher_reason(launcher_start);
         const bool need_setup = launcher_reason != nf::ui::LauncherReason::None;
-        std::unique_ptr<nf::solo_arena::LocalhostArena> localhost;
-        if (opt.arena_port != 0) {
-            if (need_setup) throw std::runtime_error("Select the disc before starting a localhost Arena match.");
+        std::unique_ptr<nf::solo_arena::TcpArena> network_arena;
+        if (opt.arena_endpoint) {
+            if (need_setup) throw std::runtime_error("Select the disc before starting a network Arena match.");
             using namespace nf::solo_arena;
             const nf::arena_net::Setup setup{
-                opt.solo_arena == 0 ? kLocalhostSkyrail : opt.solo_arena,
+                opt.solo_arena == 0 ? kTcpArenaSkyrail : opt.solo_arena,
                 opt.arena_seed.value_or(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count())),
                 opt.arena_test_duel ? 2 : opt.arena_score_limit, opt.arena_test_duel};
-            console_write(opt.arena_host ? "Waiting for the second Arena instance on 127.0.0.1.\n"
-                                         : "Joining the Arena host on 127.0.0.1.\n");
-            localhost = std::make_unique<LocalhostArena>(opt.arena_host, opt.arena_port, setup, opt.arena_delay_ms);
-            opt.solo_arena = localhost->setup().level;
+            console_write((opt.arena_host ? "Waiting for an Arena player on " : "Joining the Arena host at ") +
+                          opt.arena_endpoint->text() + ".\n");
+            network_arena = std::make_unique<TcpArena>(opt.arena_host, *opt.arena_endpoint, setup, opt.arena_delay_ms);
+            opt.solo_arena = network_arena->setup().level;
             char hash[9];
             std::snprintf(hash, sizeof(hash), "%08x", opt.solo_arena);
             opt.level = hash;
-            set_local_human(localhost->session().local_slot());
+            set_local_human(network_arena->session().local_slot());
         }
         if (need_setup && opt.d3d9ff) {
             os::show_error(L"Nightfire PC", pc_text(PcText::SuErrTitle) + L"\n" + nf::ui::setup_problem_text(found.check));
             return 1;
         }
         // As capturas e o --bench: só o roteiro de --input, sem som, sem VSync, o cartão em memória.
-        const bool test_localhost = localhost && localhost->setup().test_duel;
+        const bool test_localhost = network_arena && network_arena->setup().test_duel;
         const bool scripted = !opt.screenshot.empty() || opt.bench > 0.0f || test_localhost;
 
         Window window(L"Nightfire PC", opt.width, opt.height, opt.window_mode != nf::WindowMode::Windowed);
@@ -2543,7 +2541,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                 nf::game_options_rebase();  // --no-subtitles não vai para o .ini
                 GameFlow_PopState();
                 request_level(level_index, 1, opt.solo_arena != 0,
-                              localhost ? localhost->rules() : nf::solo_arena::Rules{});
+                              network_arena ? network_arena->rules() : nf::solo_arena::Rules{});
             }
             // O ResetMap_Load troca GF_LOAD_MAP por GF_LOCKS_INIT no fim da carga.
             // Um filme de abertura ou de fim (ResetMap_Load empilha GF_MOVIE no meio da carga) ainda não é a fase.
@@ -2635,23 +2633,23 @@ int nf_app_main(int argc, wchar_t** argv) {
         bool shot_taken = false;
         FILE* dump_tsv = nullptr;
         const obj_tag* dump_drone = nullptr;
-        bool localhost_started = false;
+        bool network_arena_started = false;
         std::optional<nf::solo_arena::LocalhostDuel> localhost_duel;
         unsigned localhost_waits = 0;
         unsigned localhost_round = 0;
-        bool localhost_pause_down = false;
+        bool network_arena_pause_down = false;
         std::chrono::steady_clock::time_point localhost_result_at{};
-        const auto stop_localhost_round = [&] {
+        const auto stop_network_arena_round = [&] {
             Input_SetTickSource(nullptr);
             g_arena_session = nullptr;
-            localhost_started = false;
+            network_arena_started = false;
             localhost_duel.reset();
             localhost_waits = 0;
             g_psi_keyboard_mouse.look_dx = g_psi_keyboard_mouse.look_dy = g_psi_keyboard_mouse.wheel = 0.0f;
         };
-        const auto leave_localhost = [&](bool disconnected) {
-            stop_localhost_round();
-            localhost.reset();
+        const auto leave_network_arena = [&](bool disconnected) {
+            stop_network_arena_round();
+            network_arena.reset();
             nf::solo_arena::set_local_human(nf::solo_arena::kDefaultHuman);
             window.release_mouse();
             if (disconnected) modern.arena_connection_lost();
@@ -2678,16 +2676,16 @@ int nf_app_main(int argc, wchar_t** argv) {
                 psi_update_clock();
             }
             ++video_frames;
-            auto* arena_session = localhost ? &localhost->session() : nullptr;
-            if (test_localhost && !localhost && loaded && GameState.level_file == 0x07000048 &&
+            auto* arena_session = network_arena ? &network_arena->session() : nullptr;
+            if (test_localhost && !network_arena && loaded && GameState.level_file == 0x07000048 &&
                 modern.front().active() && GameState.ticks - loaded_frame >= 30) {
                 std::printf("localhost_main_menu rounds=%u\n", localhost_round);
                 break;
             }
-            if (arena_session && !localhost_started && loaded && GameFlow_GetState() == GF_WAIT_START) {
+            if (arena_session && !network_arena_started && loaded && GameFlow_GetState() == GF_WAIT_START) {
                 const uint32_t first_tick = GameState.frame + 1;
                 arena_session->start(first_tick, now);
-                localhost_started = true;
+                network_arena_started = true;
                 g_arena_session = arena_session;
                 Input_SetTickSource([](uint32_t tick, TickInputs& inputs) { g_arena_session->take(tick, inputs); },
                                     [](uint32_t tick) { return g_arena_session->ready(tick); });
@@ -2697,18 +2695,18 @@ int nf_app_main(int argc, wchar_t** argv) {
                     std::printf("localhost_round %u\n", localhost_round);
                 }
             }
-            const bool localhost_playing = localhost_started && !nf::solo_arena::finished();
-            if (localhost_started) {
+            const bool network_arena_playing = network_arena_started && !nf::solo_arena::finished();
+            if (network_arena_started) {
                 try {
-                    arena_session->poll(now, !localhost_playing);
+                    arena_session->poll(now, !network_arena_playing);
                 } catch (const std::runtime_error& error) {
                     std::fprintf(stderr, "%s\n", error.what());
-                    leave_localhost(true);
+                    leave_network_arena(true);
                     continue;
                 }
                 if (arena_session->rematch_ready()) {
-                    const auto rules = localhost->rules();
-                    stop_localhost_round();
+                    const auto rules = network_arena->rules();
+                    stop_network_arena_round();
                     request_level(level_index, 1, true, rules);
                     start_pending_level();
                     continue;
@@ -2738,12 +2736,12 @@ int nf_app_main(int argc, wchar_t** argv) {
                 vblanks_since_draw += uint32_t(plan.consumed);
                 if (plan.run) {
                     const uint32_t before_tick = GameState.frame;
-                    if (localhost_duel && localhost_playing && arena_session->ready(before_tick + 1)) {
+                    if (localhost_duel && network_arena_playing && arena_session->ready(before_tick + 1)) {
                         localhost_duel->before_tick(before_tick + 1);
                     }
                     GS_SetRefreshRate(60 / uint32_t(plan.skip), 60);
-                    if (!localhost_started || localhost_playing) gameflow_main();
-                    if (localhost_playing && GameState.frame == before_tick) ++localhost_waits;
+                    if (!network_arena_started || network_arena_playing) gameflow_main();
+                    if (network_arena_playing && GameState.frame == before_tick) ++localhost_waits;
                     if (localhost_duel && GameState.frame != before_tick && localhost_duel->after_tick(GameState.frame)) {
                         std::printf("localhost_waits %u\n", localhost_waits);
                         localhost_result_at = now;
@@ -2846,8 +2844,8 @@ int nf_app_main(int argc, wchar_t** argv) {
                     g_psi_keyboard_mouse.cursor_inside =
                         window.cursor_position(&g_psi_keyboard_mouse.cursor_x, &g_psi_keyboard_mouse.cursor_y);
                 }
-                if (!localhost && window.key_pressed(key::Next)) request_level((level_index + 1) % levels.size(), 1);
-                if (!localhost && window.key_pressed(key::Prior)) request_level((level_index + levels.size() - 1) % levels.size(), -1);
+                if (!network_arena && window.key_pressed(key::Next)) request_level((level_index + 1) % levels.size(), 1);
+                if (!network_arena && window.key_pressed(key::Prior)) request_level((level_index + levels.size() - 1) % levels.size(), -1);
                 if (window.key_pressed('V')) frame.debug_shading = !frame.debug_shading;
                 if (window.key_pressed(key::F3)) frame.wireframe = !frame.wireframe;
                 if (window.key_pressed('H')) frame.show_volumes = !frame.show_volumes;
@@ -2862,7 +2860,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                     ui_hd.toggle();
                     sync_toggles();
                 }
-                if (!localhost && window.key_pressed(key::F2)) {
+                if (!network_arena && window.key_pressed(key::F2)) {
                     prefer_free_cam = !prefer_free_cam;
                     // A câmera livre começa onde o jogador está olhando.
                     if (prefer_free_cam && !free_cam && view0 != nullptr) cam.from_matrix(view0->camera);
@@ -2977,14 +2975,14 @@ int nf_app_main(int argc, wchar_t** argv) {
                     g_psi_keyboard_mouse.down[key::Escape] = elapsed >= 400ms;
                 }
             }
-            if (localhost_started) {
+            if (network_arena_started) {
                 const auto* pad = psiInput_PlayerPad();
                 const bool escape = scripted ? g_psi_keyboard_mouse.down[key::Escape] : window.key_down(key::Escape);
                 const bool pause = escape || (pad != nullptr && (pad->buttons & nf::kPadStart) != 0);
-                const bool pause_pressed = !std::exchange(localhost_pause_down, pause) && pause;
+                const bool pause_pressed = !std::exchange(network_arena_pause_down, pause) && pause;
                 if (pause_pressed && !modern.arena_leave_active()) {
                     if (!modern.available() || d3d9 != nullptr) {
-                        leave_localhost(false);
+                        leave_network_arena(false);
                         continue;
                     }
                     if (!nf::solo_arena::finished()) modern.open_arena_leave();
@@ -3032,11 +3030,11 @@ int nf_app_main(int argc, wchar_t** argv) {
                 const auto result_mode = !arena_session ? ArenaResultMode::Solo :
                     arena_session->rematch_pending() ? ArenaResultMode::WaitingForPeer : ArenaResultMode::Connected;
                 modern.frame(ui_dt, mi, video.live().menu_style == nf::MenuStyle::Modern,
-                             d3d9 == nullptr && (!localhost || localhost_started), result_mode);
+                             d3d9 == nullptr && (!network_arena || network_arena_started), result_mode);
                 using ArenaResultAction = nf::ui::ArenaResults::Action;
                 const auto result_action = modern.take_arena_result_action();
-                if (localhost && (modern.take_arena_leave() || result_action == ArenaResultAction::MainMenu)) {
-                    leave_localhost(false);
+                if (network_arena && (modern.take_arena_leave() || result_action == ArenaResultAction::MainMenu)) {
+                    leave_network_arena(false);
                     continue;
                 }
                 if (result_action == ArenaResultAction::Replay) {
@@ -3090,7 +3088,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                     psiInput_SetWheelOpen(g_wheel.open());
                 }
             }
-            if (localhost_playing && !nf::solo_arena::finished() && plan.run && arena_session->can_submit()) {
+            if (network_arena_playing && !nf::solo_arena::finished() && plan.run && arena_session->can_submit()) {
                 const int local = arena_session->local_slot();
                 if (localhost_duel) localhost_duel->set_local_keys(arena_session->next_local_tick(), local);
                 obj_tag* player = nf::solo_arena::live_agent(local);
@@ -3767,8 +3765,8 @@ int nf_app_main(int argc, wchar_t** argv) {
         video.set_store(nullptr);
         MenuPc_SetOptionsHook(nullptr);
         g_modern_app = nullptr;
-        if (localhost_started) {
-            stop_localhost_round();
+        if (network_arena_started) {
+            stop_network_arena_round();
         }
         nf::audio_out_close();  // o WAV de --audio-dump com os tamanhos certos
         return 0;

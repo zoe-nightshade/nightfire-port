@@ -1,0 +1,34 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+
+#include "engine/solo_arena.h"
+#include "net/arena_protocol.h"
+#include "platform/tcp_endpoint.h"
+
+namespace nf::arena_net { class ArenaSession; }
+
+namespace nf::solo_arena {
+
+constexpr uint32_t kTcpArenaSkyrail = 0x07000024;
+constexpr int kTcpArenaGuest = 2;
+
+// Sets up the two-player match and owns its TCP transport and session.
+class TcpArena {
+public:
+    TcpArena(bool host, nf::TcpEndpoint endpoint, const nf::arena_net::Setup& setup, unsigned delay_ms);
+    ~TcpArena();
+    TcpArena(const TcpArena&) = delete;
+    TcpArena& operator=(const TcpArena&) = delete;
+
+    const nf::arena_net::Setup& setup() const;
+    Rules rules() const;
+    nf::arena_net::ArenaSession& session();
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
+
+}  // namespace nf::solo_arena

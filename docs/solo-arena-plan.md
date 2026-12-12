@@ -125,13 +125,32 @@ Set `nightfire` to the app executable and `disc` to the ISO path. The host choos
 
 Both players can choose **Play again** on the results screen to replay with the same setup and seed. The first player to choose it can wait or return to the main menu. During a match, Escape or the controller's Start button opens the leave confirmation while the match continues. Leaving or disconnecting returns both instances to the main menu and ends the session.
 
-The app collects mapped local input on its own cadence and can queue up to 32 ticks ahead of simulation. Each simulation step waits for both participants' input and for its own frame to be sent. Traffic stays on IPv4 loopback. Mouse sensitivity and bindings are local. The prototype applies fixed in-match gameplay control options and uses the last simulated aim and zoom for local mouse sampling.
+The app collects mapped local input on its own cadence and can queue up to 32 ticks ahead of simulation. Each simulation step waits for both participants' input and for its own frame to be sent. A bare port uses IPv4 loopback. Mouse sensitivity and bindings are local. The prototype applies fixed in-match gameplay control options and uses the last simulated aim and zoom for local mouse sampling.
 
-The session in `src/net/arena_session.cpp` accepts complete messages from reliable, ordered logical peer links. It uses the host-assigned human slots and a monotonic timestamp supplied by the caller. The wire codec and the localhost TCP adapter handle serialization, framing, and connection setup. The current app still connects two players. In-memory tests cover four human slots, delayed input, blocked sends, timeouts, early rematch readiness, and stale messages from a previous round.
+The session in `src/net/arena_session.cpp` accepts complete messages from reliable, ordered logical peer links. It uses the host-assigned human slots and a monotonic timestamp supplied by the caller. The wire codec and TCP adapter handle serialization, framing, and connection setup. The current app connects two players. In-memory tests cover four human slots, delayed input, blocked sends, timeouts, early rematch readiness, and stale messages from a previous round.
 
 Run `python3 tools/check_localhost_arena.py "$nightfire" "$disc" --logs build/localhost-duel --delay-ms 110` for a scripted Skyrail duel and rematch over actual sockets. Both app processes use the local input collector. The test checks movement, gunfire, reciprocal kills, respawns, and the final 2–1 result in each round. It compares each tick while delaying the guest's outgoing input. It also checks that both players return to the main menu when the host leaves after the rematch.
 
-Direct-IP testing over TCP on two Apple Silicon Macs is the next networking milestone. Both peers must use the same protocol version. A host/join menu, reconnecting to an interrupted match, and broader determinism coverage remain open.
+### Direct-IP Arena on a LAN or VPN
+
+Use the same build and supported disc on both computers. Set `endpoint` to the host's IPv4 address on the shared network and a free TCP port. Use that same value on the guest. The host binds to the address you provide and waits up to 30 seconds for the guest.
+
+```sh
+endpoint=192.168.1.20:24680
+# Host
+"$nightfire" --disc "$disc" --arena-host "$endpoint" --solo-arena 07000024 --arena-score-limit 3
+# Guest
+"$nightfire" --disc "$disc" --arena-join "$endpoint"
+```
+
+For a native two-process test on one machine, add `--address 192.168.1.20` to the checker above, using an address assigned to that machine. To run the deterministic test on two machines, start these commands on the host and guest respectively.
+
+```sh
+"$nightfire" --disc "$disc" --arena-host "$endpoint" --arena-test-duel --arena-seed 0x52cb9df2 --novsync --width 640 --height 480 > host.log 2>&1
+"$nightfire" --disc "$disc" --arena-join "$endpoint" --arena-delay-ms 110 --novsync --width 800 --height 480 --fov 72 > guest.log 2>&1
+```
+
+Put both logs in one directory and compare them with `python3 tools/check_localhost_arena.py --compare-only --logs <directory> --delay-ms 110`. A two-machine playtest, a host/join menu, reconnecting to an interrupted match, and broader determinism coverage remain open.
 
 ## Objective markers
 

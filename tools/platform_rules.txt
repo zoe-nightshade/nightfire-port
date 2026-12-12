@@ -30,8 +30,8 @@ src/*_posix.h
 src/*_macos.cpp
 src/*_macos.h
 src/*_macos.mm
-# TCP loopback backend compartilhado pelo POSIX e pelo Winsock.
-src/platform/loopback_socket.cpp
+# Backend TCP compartilhado pelo POSIX e pelo Winsock.
+src/platform/tcp_socket.cpp
 # O renderizador do macOS (etapa 3d; docs/port.md, "macOS: o renderizador Metal").
 src/*_metal.mm
 src/*_metal.h

@@ -9,10 +9,11 @@
 #include <unistd.h>
 #endif
 
-#include "platform/loopback_socket.h"
+#include "platform/tcp_socket.h"
 
 #include <cerrno>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -33,7 +34,7 @@ bool waitable(int error) { return error == WSAEWOULDBLOCK || error == WSAEINPROG
 void close_socket(Handle s) { closesocket(s); }
 void nonblocking(Handle s) {
     u_long enabled = 1;
-    if (ioctlsocket(s, FIONBIO, &enabled) != 0) throw std::runtime_error("Cannot configure localhost socket.");
+    if (ioctlsocket(s, FIONBIO, &enabled) != 0) throw std::runtime_error("Cannot configure Arena socket.");
 }
 struct SocketRuntime {
     SocketRuntime() {
@@ -51,14 +52,14 @@ bool disconnected(int error) { return error == ECONNRESET || error == EPIPE; }
 bool waitable(int error) { return error == EAGAIN || error == EWOULDBLOCK || error == EINPROGRESS || error == EINTR; }
 void close_socket(Handle s) { close(s); }
 void nonblocking(Handle s) {
-    if (fcntl(s, F_SETFL, O_NONBLOCK) < 0) throw std::runtime_error("Cannot configure localhost socket.");
+    if (fcntl(s, F_SETFL, O_NONBLOCK) < 0) throw std::runtime_error("Cannot configure Arena socket.");
 }
 #endif
 
 class Socket {
 public:
     explicit Socket(Handle value) : handle(value) {
-        if (handle == kInvalid) throw std::runtime_error("Cannot open localhost socket.");
+        if (handle == kInvalid) throw std::runtime_error("Cannot open Arena socket.");
     }
     Socket(Socket&& other) noexcept : handle(std::exchange(other.handle, kInvalid)) {}
     ~Socket() { if (handle != kInvalid) close_socket(handle); }
@@ -72,7 +73,7 @@ private:
 
 bool socket_wait(Handle fd, bool write, Clock::time_point deadline) {
 #ifndef _WIN32
-    if (fd >= FD_SETSIZE) throw std::runtime_error("Too many open files for the localhost socket.");
+    if (fd >= FD_SETSIZE) throw std::runtime_error("Too many open files for the Arena socket.");
 #endif
     while (Clock::now() < deadline) {
         fd_set sockets;
@@ -87,32 +88,34 @@ bool socket_wait(Handle fd, bool write, Clock::time_point deadline) {
         fd_set exceptions = sockets;
         const int result = select(count, write ? nullptr : &sockets, write ? &sockets : nullptr, &exceptions, &timeout);
         if (result > 0) return true;
-        if (result < 0 && !waitable(socket_error())) throw std::runtime_error("Localhost socket wait failed.");
+        if (result < 0 && !waitable(socket_error())) throw std::runtime_error("Arena socket wait failed.");
     }
     return false;
 }
 
-Socket connect_to_peer(bool host, uint16_t port) {
+Socket connect_to_peer(bool host, TcpEndpoint endpoint) {
 #ifdef _WIN32
     static SocketRuntime winsock;
 #endif
     sockaddr_in address{};
     address.sin_family = AF_INET;
-    address.sin_port = htons(port);
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(endpoint.port);
+    address.sin_addr.s_addr = htonl(endpoint.address);
     const auto* addr = reinterpret_cast<const sockaddr*>(&address);
     const auto deadline = Clock::now() + kStartupTimeout;
     if (host) {
         Socket listener(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
         nonblocking(listener.get());
         if (bind(listener.get(), addr, sizeof(address)) != 0 || listen(listener.get(), 1) != 0) {
-            throw std::runtime_error("Cannot listen on the requested localhost Arena port.");
+            const int error = socket_error();
+            throw std::system_error(error, std::system_category(), "Cannot listen for Arena on " + endpoint.text());
         }
         while (socket_wait(listener.get(), false, deadline)) {
             const Handle peer = accept(listener.get(), nullptr, nullptr);
             if (peer != kInvalid) return Socket(peer);
-            if (!waitable(socket_error())) throw std::runtime_error("Cannot accept localhost Arena peer.");
+            if (!waitable(socket_error())) throw std::runtime_error("Cannot accept Arena peer.");
         }
+        throw std::runtime_error("No Arena peer joined " + endpoint.text() + " within 30 seconds.");
     } else {
         while (Clock::now() < deadline) {
             Socket peer(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
@@ -128,7 +131,7 @@ Socket connect_to_peer(bool host, uint16_t port) {
             std::this_thread::sleep_for(50ms);
         }
     }
-    throw std::runtime_error("Timed out waiting for the other localhost Arena instance.");
+    throw std::runtime_error("Could not connect to the Arena host at " + endpoint.text() + " within 30 seconds.");
 }
 
 int transferred(int n) {
@@ -136,40 +139,40 @@ int transferred(int n) {
     const int error = socket_error();
     if (waitable(error)) return -1;
     if (disconnected(error)) return 0;
-    throw std::runtime_error("Localhost Arena connection failed.");
+    throw std::runtime_error("Arena TCP connection failed.");
 }
 
 }  // namespace
 
-struct LoopbackSocket::State {
+struct TcpSocket::State {
     Socket socket;
-    State(bool host, uint16_t port) : socket(connect_to_peer(host, port)) {}
+    State(bool host, TcpEndpoint endpoint) : socket(connect_to_peer(host, endpoint)) {}
 };
 
-LoopbackSocket::LoopbackSocket(bool host, uint16_t port) : state_(std::make_unique<State>(host, port)) {
+TcpSocket::TcpSocket(bool host, TcpEndpoint endpoint) : state_(std::make_unique<State>(host, endpoint)) {
     const Handle fd = state_->socket.get();
     nonblocking(fd);
     const int enabled = 1;
     if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&enabled), sizeof(enabled)) != 0) {
-        throw std::runtime_error("Cannot configure localhost Arena TCP connection.");
+        throw std::runtime_error("Cannot configure Arena TCP connection.");
     }
 #ifdef SO_NOSIGPIPE
     if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled)) != 0) {
-        throw std::runtime_error("Cannot configure localhost Arena socket signals.");
+        throw std::runtime_error("Cannot configure Arena socket signals.");
     }
 #endif
 }
-LoopbackSocket::~LoopbackSocket() = default;
+TcpSocket::~TcpSocket() = default;
 
-bool LoopbackSocket::wait_for(bool write, Clock::time_point deadline) {
+bool TcpSocket::wait_for(bool write, Clock::time_point deadline) {
     return socket_wait(state_->socket.get(), write, deadline);
 }
 
-int LoopbackSocket::read(std::span<uint8_t> bytes) {
+int TcpSocket::read(std::span<uint8_t> bytes) {
     return transferred(int(recv(state_->socket.get(), reinterpret_cast<char*>(bytes.data()), int(bytes.size()), 0)));
 }
 
-int LoopbackSocket::write(std::span<const uint8_t> bytes) {
+int TcpSocket::write(std::span<const uint8_t> bytes) {
 #ifdef MSG_NOSIGNAL
     constexpr int flags = MSG_NOSIGNAL;
 #else

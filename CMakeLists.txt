@@ -123,6 +123,7 @@ endif()
 # confere que nada do sistema aparece fora deles).
 add_library(nf_platform STATIC
     src/platform/pending.cpp
+    src/platform/tcp_endpoint.cpp
     src/platform/psi.cpp
     src/platform/psi_file.cpp
     src/platform/psi_woman.cpp
@@ -471,7 +472,7 @@ endif()
 # (logo abaixo).
 set(NF_APP_SOURCES
     src/app/app_main.cpp
-    src/app/localhost_arena.cpp
+    src/app/tcp_arena.cpp
     src/app/localhost_duel.cpp
     src/render/runtime_gfx.cpp
     src/render/ui_hd_app.cpp
@@ -483,7 +484,7 @@ add_library(nf_arena_net STATIC src/net/arena_protocol.cpp src/net/arena_session
 target_include_directories(nf_arena_net PUBLIC src)
 target_compile_options(nf_arena_net PRIVATE ${NF_OPTIONS})
 if(NOT NF_HEADLESS)
-target_sources(nf_platform PRIVATE src/platform/loopback_socket.cpp)
+target_sources(nf_platform PRIVATE src/platform/tcp_socket.cpp)
 add_executable(nightfire WIN32
     ${NF_APP_SOURCES}
     ${NF_RENDER_BACKEND}

@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "net/arena_session.h"
+#include "platform/tcp_endpoint.h"
 
 namespace {
 
@@ -228,4 +229,24 @@ TEST(arena_protocol_round_trips_setup_and_input_and_rejects_invalid_data) {
     CHECK(decode_message(encode_message(message)) == message);
     message.input.yaw = std::numeric_limits<float>::infinity();
     CHECK(reports_error([&] { decode_message(encode_message(message)); }, "input value"));
+}
+
+TEST(arena_tcp_endpoint_supports_loopback_lan_and_vpn_addresses) {
+    const auto local = nf::parse_tcp_endpoint("24680");
+    CHECK((local == nf::TcpEndpoint{nf::TcpEndpoint::kLoopback, 24680}));
+    CHECK(local && local->text() == "127.0.0.1:24680");
+    const auto lan = nf::parse_tcp_endpoint("192.168.1.20:65535");
+    CHECK((lan == nf::TcpEndpoint{0xc0a80114, 65535}));
+    CHECK(lan && lan->text() == "192.168.1.20:65535");
+    const auto vpn = nf::parse_tcp_endpoint("100.64.0.21:1");
+    CHECK(vpn && vpn->text() == "100.64.0.21:1");
+}
+
+TEST(arena_tcp_endpoint_rejects_invalid_and_wildcard_endpoints) {
+    for (const std::string_view text : {"", "0", "65536", "+8000", " 8000", "127.0.0.1:",
+                                         "localhost:8000", "[::1]:8000", "192.168.300.1:8000",
+                                         "192.168.1.1.2:8000", "192.168..1:8000", "192.168.1.1:8000x",
+                                         "0.0.0.0:8000", "224.0.0.1:8000", "255.255.255.255:8000"}) {
+        CHECK(!nf::parse_tcp_endpoint(text));
+    }
 }

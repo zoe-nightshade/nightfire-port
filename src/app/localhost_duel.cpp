@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <utility>
 
-#include "app/localhost_arena.h"
+#include "app/tcp_arena.h"
 #include "engine/anim.h"
 #include "engine/player.h"
 #include "engine/player_weapon.h"
@@ -19,7 +19,7 @@
 namespace nf::solo_arena {
 namespace {
 
-constexpr std::array<int, 2> kPlayers{kDefaultHuman, kLocalhostGuest};
+constexpr std::array<int, 2> kPlayers{kDefaultHuman, kTcpArenaGuest};
 
 void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
@@ -27,7 +27,7 @@ void check(bool ok, const char* message) {
 
 void face_each_other(int shooter) {
     _VECTOR pos[] = {{-33.379f, 21.505f, -66.711f, 1.0f}, {-43.642f, 21.515f, -60.148f, 1.0f}};
-    if (shooter == kLocalhostGuest) std::swap(pos[0], pos[1]);
+    if (shooter == kTcpArenaGuest) std::swap(pos[0], pos[1]);
     for (int i = 0; i < 2; ++i) {
         obj_tag* obj = live_agent(kPlayers[i]);
         check(obj != nullptr, "Localhost duel: both players must be alive before the next exchange.");
@@ -47,7 +47,7 @@ bool shooting(uint32_t tick, uint32_t first) {
 void LocalhostDuel::before_tick(uint32_t tick) {
     const uint32_t step = tick - first_tick_;
     if (step == 0 || step == 70 || step == 725) face_each_other(kDefaultHuman);
-    if (step == 400) face_each_other(kLocalhostGuest);
+    if (step == 400) face_each_other(kTcpArenaGuest);
 }
 
 void LocalhostDuel::set_local_keys(uint32_t tick, int slot) const {
@@ -90,7 +90,7 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
     check(step < 900, "Localhost duel: the match did not reach its score limit.");
     if (!match.finished()) return false;
     check(saw_respawn_[0] && saw_respawn_[1], "Localhost duel: both players must die and respawn.");
-    check(match.winner() == kDefaultHuman && match.score[kDefaultHuman] == 2 && match.score[kLocalhostGuest] == 1,
+    check(match.winner() == kDefaultHuman && match.score[kDefaultHuman] == 2 && match.score[kTcpArenaGuest] == 1,
           "Localhost duel: unexpected final score.");
     std::printf("localhost_result tick=%u winner=%d score=2,1 deaths=1,2\n", tick, match.winner());
     return true;
