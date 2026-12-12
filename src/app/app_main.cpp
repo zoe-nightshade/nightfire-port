@@ -2659,6 +2659,10 @@ int nf_app_main(int argc, wchar_t** argv) {
             request_level(size_t(front - levels.begin()), 1);
             start_pending_level();
         };
+        const auto recover_arena_connection = [&](const std::runtime_error& error) {
+            std::fprintf(stderr, "%s\n", error.what());
+            leave_network_arena(true);
+        };
 
         while (window.pump()) {
             const auto now = std::chrono::steady_clock::now();
@@ -2700,8 +2704,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                 try {
                     arena_session->poll(now, !network_arena_playing);
                 } catch (const std::runtime_error& error) {
-                    std::fprintf(stderr, "%s\n", error.what());
-                    leave_network_arena(true);
+                    recover_arena_connection(error);
                     continue;
                 }
                 if (arena_session->rematch_ready()) {
@@ -3094,8 +3097,15 @@ int nf_app_main(int argc, wchar_t** argv) {
                 obj_tag* player = nf::solo_arena::live_agent(local);
                 const BLData* info = player != nullptr ? bloke_of(player) : nullptr;
                 const bool aiming = info != nullptr && info->cam_mode == 0 && (anim_of(player)->flags & 1) != 0;
+                const auto sampled_at = std::chrono::steady_clock::now();
                 arena_session->submit(Input_CollectLocalTick(local, aiming, ads_effective_zoom(info),
-                                                             aiming && info->zoom_max > 1.0f), now);
+                                                             aiming && info->zoom_max > 1.0f), sampled_at);
+                try {
+                    arena_session->flush(sampled_at);
+                } catch (const std::runtime_error& error) {
+                    recover_arena_connection(error);
+                    continue;
+                }
             }
             // QUIT GAME no menu principal Modern (confirmado no diálogo dele): sai como fechar a janela.
             if (modern.take_quit()) break;

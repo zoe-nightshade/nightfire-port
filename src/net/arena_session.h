@@ -24,6 +24,8 @@ public:
     int local_slot() const { return local_slot_; }
     void start(uint32_t first_tick, Time now);
     void poll(Time now, bool round_finished);
+    // Try sending newly queued input without waiting for the next receive poll.
+    void flush(Time now);
     // The game calls this only once its round has finished.
     void request_rematch(Time now);
     bool rematch_pending() const { return rematch_requested_; }

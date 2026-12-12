@@ -113,6 +113,8 @@ TEST(arena_session_exchanges_four_participants_inputs_with_asymmetric_latency) {
     sessions.network.links[3][0].input_delay = 70ms;
     const uint32_t first = UINT32_MAX;
     sessions.start(first);
+    sessions.pump();
+    sessions.pump();
     TickInputs expected;
     for (int slot = 0; slot < kMaxHumans; ++slot) {
         expected[slot].yaw = float(slot + 1);
@@ -154,7 +156,8 @@ TEST(arena_session_waits_for_a_blocked_send_and_drains_final_input_on_disconnect
     CHECK(!sessions[0].ready(1));
     CHECK(!sessions[2].ready(1));
     sessions.network.links[0][2].blocked = false;
-    sessions.pump();
+    sessions[0].flush(sessions.network.now);
+    sessions[2].poll(sessions.network.now, false);
     CHECK(sessions[0].ready(1));
     CHECK(sessions[2].ready(1));
     sessions.network.deliver(2, 0, {TransportEvent::Kind::Disconnected});
@@ -172,9 +175,13 @@ TEST(arena_session_uses_the_supplied_clock_for_startup_and_input_timeouts) {
     sessions[0].poll(sessions.network.now, false);
     sessions.network.now += 14s;
     sessions[0].poll(sessions.network.now, false);
+    CHECK(!sessions[0].can_submit());
+    CHECK(sessions[0].next_local_tick() == 1);
     sessions[1].start(1, sessions.network.now);
     sessions.pump();
     sessions.pump();
+    CHECK(sessions[0].can_submit());
+    CHECK(sessions[1].can_submit());
     sessions.network.now += 14s;
     sessions[0].poll(sessions.network.now, false);
     sessions.network.now += 1s;
@@ -202,6 +209,8 @@ TEST(arena_session_requires_all_rematch_votes_and_accepts_early_ready) {
     CHECK(sessions[1].rematch_ready());
     sessions[1].start(2, sessions.network.now);
     sessions[2].start(2, sessions.network.now);
+    sessions.pump();
+    sessions.pump();
     for (int i = 0; i < 3; ++i) sessions[i].submit({}, sessions.network.now);
     for (int i = 0; i < 3; ++i) sessions.pump();
     for (int i = 0; i < 3; ++i) {

@@ -128,8 +128,6 @@ void ArenaSession::send(int slot, Time now) {
     Peer& peer = peers_[slot];
     while (peer.connected && !peer.outgoing.empty() && now >= peer.outgoing.front().send_at) {
         const Message& message = peer.outgoing.front().message;
-        // Ready can cross while the other instance loads. Its input cannot.
-        if (message.kind == MessageKind::Input && !peer.ready) return;
         switch (transport_.send(slot, message)) {
             case ArenaTransport::Send::Blocked:
                 return;
@@ -152,14 +150,18 @@ bool ArenaSession::peer_closed() const {
     return false;
 }
 
+void ArenaSession::flush(Time now) {
+    for (int slot = 0; slot < kMaxHumans && !peer_closed(); ++slot) {
+        if (remote(slot)) send(slot, now);
+    }
+}
+
 void ArenaSession::poll(Time now, bool round_finished) {
     if (round_ == 0) return;
     for (int slot = 0; slot < kMaxHumans; ++slot) {
         if (remote(slot)) receive(slot, now);
     }
-    for (int slot = 0; slot < kMaxHumans && !peer_closed(); ++slot) {
-        if (remote(slot)) send(slot, now);
-    }
+    flush(now);
     if (peer_closed()) {
         // A peer can leave after sending its final input. Let the buffered tick finish.
         if (round_finished || !ready(next_play_)) throw std::runtime_error("The other player left the Arena match.");
@@ -176,7 +178,12 @@ void ArenaSession::poll(Time now, bool round_finished) {
 }
 
 bool ArenaSession::can_submit() const {
-    return round_ != 0 && !rematch_requested_ && !peer_closed() && next_local_ - next_play_ < kLead;
+    if (round_ == 0 || rematch_requested_ || next_local_ - next_play_ >= kLead) return false;
+    // A faster loader should not begin play with a backlog of input sampled during the wait.
+    for (int slot = 0; slot < kMaxHumans; ++slot) {
+        if (remote(slot) && (!peers_[slot].ready || peers_[slot].closed)) return false;
+    }
+    return true;
 }
 
 void ArenaSession::submit(const PlayerTickInput& input, Time now) {
