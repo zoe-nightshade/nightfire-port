@@ -196,6 +196,8 @@
 #include "data/files_bin.h"
 #include "app/tcp_arena.h"
 #include "app/localhost_duel.h"
+#include "arena_build_id.h"
+#include "net/arena_assets.h"
 #include "net/arena_session.h"
 #include "platform/arena.h"
 #include "data/texture_pack.h"
@@ -308,6 +310,8 @@ ModernUiApp* g_modern_app = nullptr;
 WeaponWheel g_wheel;
 nf::arena_net::ArenaSession* g_arena_session = nullptr;
 
+enum class ArenaStartupTest { None, SlowLoad, DifferentBuild, DifferentAssets, DifferentState };
+
 struct Options {
     std::wstring disc;      // --disc / --data (vazio: a procura de platform/disc_source.h)
     std::wstring disc_ini;  // [game] disc do nightfire.ini
@@ -327,6 +331,7 @@ struct Options {
     bool arena_host = false;
     bool arena_test_duel = false;
     bool arena_test_desync = false;
+    ArenaStartupTest arena_startup_test = ArenaStartupTest::None;
     unsigned arena_delay_ms = 0;
     int arena_score_limit = nf::solo_arena::kScoreLimit;
     std::optional<uint32_t> arena_seed;
@@ -836,6 +841,14 @@ Options parse_args(int argc, wchar_t** argv) {
         }
         else if (a == L"--arena-test-duel") o.arena_test_duel = true;
         else if (a == L"--arena-test-desync") o.arena_test_desync = true;
+        else if (a == L"--arena-test-startup") {
+            const auto test = next();
+            if (test == L"slow") o.arena_startup_test = ArenaStartupTest::SlowLoad;
+            else if (test == L"build") o.arena_startup_test = ArenaStartupTest::DifferentBuild;
+            else if (test == L"assets") o.arena_startup_test = ArenaStartupTest::DifferentAssets;
+            else if (test == L"state") o.arena_startup_test = ArenaStartupTest::DifferentState;
+            else throw std::runtime_error("Use --arena-test-startup with slow, build, assets, or state.");
+        }
         else if (a == L"--solo-arena") {
             const std::wstring hash = next();
             size_t consumed = 0;
@@ -967,7 +980,9 @@ Options parse_args(int argc, wchar_t** argv) {
     o.config_path = config;
     o.command_line = nf::ui::launcher_command_line(argc, argv);
     if (o.arena_endpoint) {
-        if (o.arena_test_desync && o.arena_host) throw std::runtime_error("--arena-test-desync runs on the test guest.");
+        if ((o.arena_test_desync || o.arena_startup_test != ArenaStartupTest::None) && o.arena_host) {
+            throw std::runtime_error("Arena fault tests run on the guest.");
+        }
         if (!o.level.empty() || o.intro_movie || o.no_env || o.force_lightning || o.debug_menu ||
             o.open_menu_page != 0 || o.has_at || o.has_cam || o.win >= 0.0f || o.use ||
             !o.channels.empty() || !o.give_weapons.empty()) {
@@ -980,7 +995,8 @@ Options parse_args(int argc, wchar_t** argv) {
         o.command_line = true;
         o.can_save_settings = false;
         nf::g_controls_persist = false;
-    } else if (o.arena_seed || o.arena_test_duel || o.arena_test_desync || o.arena_delay_ms != 0 ||
+    } else if (o.arena_seed || o.arena_test_duel || o.arena_test_desync || o.arena_startup_test != ArenaStartupTest::None ||
+               o.arena_delay_ms != 0 ||
                o.arena_score_limit != nf::solo_arena::kScoreLimit) {
         throw std::runtime_error("Arena network options need --arena-host or --arena-join.");
     }
@@ -2029,13 +2045,37 @@ int nf_app_main(int argc, wchar_t** argv) {
         if (opt.arena_endpoint) {
             if (need_setup) throw std::runtime_error("Select the disc before starting a network Arena match.");
             using namespace nf::solo_arena;
-            const nf::arena_net::Setup setup{
-                opt.solo_arena == 0 ? kTcpArenaSkyrail : opt.solo_arena,
-                opt.arena_seed.value_or(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count())),
-                opt.arena_test_duel ? 2 : opt.arena_score_limit, opt.arena_test_duel};
-            console_write((opt.arena_host ? "Waiting for an Arena player on " : "Joining the Arena host at ") +
-                          opt.arena_endpoint->text() + ".\n");
-            network_arena = std::make_unique<TcpArena>(opt.arena_host, *opt.arena_endpoint, setup, opt.arena_delay_ms);
+            nf::arena_net::Setup setup;
+            setup.level = opt.solo_arena == 0 ? kTcpArenaSkyrail : opt.solo_arena;
+            setup.test_duel = opt.arena_test_duel;
+            auto& rules = setup.rules;
+            rules.seed = opt.arena_seed.value_or(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()));
+            rules.score_limit = opt.arena_test_duel ? 2 : opt.arena_score_limit;
+            rules.roster[kFirstBot].enabled = false;
+            rules.roster[kTcpArenaGuest].enabled = true;
+            if (opt.arena_test_duel) {
+                rules.duration_minutes = 5;
+                rules.team_id = false;
+            }
+            for (const int slot : {kDefaultHuman, kTcpArenaGuest}) {
+                rules.human_controls[slot] = HumanControlOptions{};
+                if (opt.arena_test_duel) rules.roster[slot].health = 30;
+            }
+            try {
+                console_write("Checking Arena game data.\n");
+                nf::arena_net::Compatibility identity{NF_ARENA_SIM_ID, nf::arena_net::fingerprint_assets(*found.source)};
+                if (opt.arena_startup_test == ArenaStartupTest::DifferentBuild) {
+                    identity.simulation.front() = identity.simulation.front() == '0' ? '1' : '0';
+                }
+                if (opt.arena_startup_test == ArenaStartupTest::DifferentAssets) identity.assets.front() ^= 1;
+                console_write((opt.arena_host ? "Waiting for an Arena player on " : "Joining the Arena host at ") +
+                              opt.arena_endpoint->text() + ".\n");
+                network_arena = std::make_unique<TcpArena>(opt.arena_host, *opt.arena_endpoint, setup, identity,
+                                                         opt.arena_delay_ms);
+            } catch (const std::runtime_error& error) {
+                std::fprintf(stderr, "Arena startup: %s\n", error.what());
+                return 1;
+            }
             opt.solo_arena = network_arena->setup().level;
             char hash[9];
             std::snprintf(hash, sizeof(hash), "%08x", opt.solo_arena);
@@ -2048,8 +2088,8 @@ int nf_app_main(int argc, wchar_t** argv) {
         }
         // As capturas e o --bench: só o roteiro de --input, sem som, sem VSync, o cartão em memória.
         const bool test_localhost = network_arena && network_arena->setup().test_duel;
-        if (opt.arena_test_desync && !test_localhost) {
-            throw std::runtime_error("--arena-test-desync requires a host running --arena-test-duel.");
+        if ((opt.arena_test_desync || opt.arena_startup_test != ArenaStartupTest::None) && !test_localhost) {
+            throw std::runtime_error("Arena fault tests require a host running --arena-test-duel.");
         }
         const bool scripted = !opt.screenshot.empty() || opt.bench > 0.0f || test_localhost;
 
@@ -2644,7 +2684,7 @@ int nf_app_main(int argc, wchar_t** argv) {
         unsigned localhost_waits = 0;
         unsigned localhost_round = 0;
         std::optional<uint32_t> logged_checkpoint;
-        bool saw_desync = false;
+        std::optional<PcText> desync_notice;
         bool injected_desync = false;
         bool network_arena_pause_down = false;
         std::chrono::steady_clock::time_point localhost_result_at{};
@@ -2693,8 +2733,8 @@ int nf_app_main(int argc, wchar_t** argv) {
             auto* arena_session = network_arena ? &network_arena->session() : nullptr;
             if (test_localhost && !network_arena && loaded && GameState.level_file == 0x07000048 &&
                 modern.front().active() && GameState.ticks - loaded_frame >= 30) {
-                if (saw_desync) {
-                    if (modern.front().toast() != pc_text(PcText::ArenaDesync)) {
+                if (desync_notice) {
+                    if (modern.front().toast() != pc_text(*desync_notice)) {
                         throw std::runtime_error("Missing Arena desync notice in the main menu.");
                     }
                     std::printf("localhost_desync_notice\n");
@@ -2704,7 +2744,15 @@ int nf_app_main(int argc, wchar_t** argv) {
             }
             if (arena_session && !network_arena_started && loaded && GameFlow_GetState() == GF_WAIT_START) {
                 const uint32_t first_tick = GameState.frame + 1;
-                arena_session->start(first_tick, now);
+                if (localhost_round == 0 && opt.arena_startup_test == ArenaStartupTest::SlowLoad) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(750));
+                }
+                if (localhost_round == 0 && opt.arena_startup_test == ArenaStartupTest::DifferentState) {
+                    auto* player = nf::solo_arena::live_agent(nf::solo_arena::kDefaultHuman);
+                    if (player == nullptr) throw std::runtime_error("Missing Arena player for the startup state test.");
+                    bloke_of(player)->health += 1.0f;
+                }
+                arena_session->start(first_tick, nf::solo_arena::simulation_hashes(), std::chrono::steady_clock::now());
                 network_arena_started = true;
                 g_arena_session = arena_session;
                 Input_SetTickSource([](uint32_t tick, TickInputs& inputs) { g_arena_session->take(tick, inputs); },
@@ -2713,6 +2761,10 @@ int nf_app_main(int argc, wchar_t** argv) {
                 if (test_localhost) {
                     localhost_duel.emplace(first_tick);
                     std::printf("localhost_round %u\n", localhost_round);
+                    const auto& rules = nf::solo_arena::rules();
+                    std::printf("localhost_rules round=%u duration=%d team_id=%d health=%d,%d\n", localhost_round,
+                                rules.duration_minutes, rules.team_id, rules.roster[nf::solo_arena::kDefaultHuman].health,
+                                rules.roster[nf::solo_arena::kTcpArenaGuest].health);
                 }
             }
             const bool network_arena_playing = network_arena_started && !nf::solo_arena::finished();
@@ -2725,12 +2777,15 @@ int nf_app_main(int argc, wchar_t** argv) {
                 }
                 if (const auto& mismatch = arena_session->desync()) {
                     network_arena->log_desync(*mismatch);
-                    saw_desync = true;
-                    leave_network_arena(PcText::ArenaDesync);
+                    desync_notice = mismatch->initial ? PcText::ArenaInitialMismatch : PcText::ArenaDesync;
+                    leave_network_arena(desync_notice);
                     continue;
                 }
                 if (const auto verified = arena_session->verified_through();
                     test_localhost && verified && verified != logged_checkpoint) {
+                    if (!logged_checkpoint) {
+                        std::printf("localhost_ready round=%u tick=%u waited=%u\n", localhost_round, *verified, localhost_waits);
+                    }
                     logged_checkpoint = verified;
                     std::printf("localhost_verified round=%u tick=%u\n", localhost_round, *verified);
                 }

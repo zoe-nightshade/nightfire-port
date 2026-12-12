@@ -481,9 +481,29 @@ set(NF_APP_SOURCES
     src/render/ui_modern_app.cpp
     src/render/setup_app.cpp
 )
-add_library(nf_arena_net STATIC src/net/arena_protocol.cpp src/net/arena_session.cpp)
+add_library(nf_arena_net STATIC src/net/arena_assets.cpp src/net/arena_protocol.cpp src/net/arena_session.cpp)
 target_include_directories(nf_arena_net PUBLIC src)
+target_link_libraries(nf_arena_net PRIVATE nf_platform)
 target_compile_options(nf_arena_net PRIVATE ${NF_OPTIONS})
+
+# Fingerprint shared simulation source, including local edits. Normalize
+# checkout line endings so the same source has the same ID on every platform.
+file(GLOB_RECURSE NF_ARENA_SIM_FILES CONFIGURE_DEPENDS LIST_DIRECTORIES FALSE RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+    src/engine/* src/game/* src/data/* src/core/* src/net/* src/platform/* src/app/*)
+list(FILTER NF_ARENA_SIM_FILES INCLUDE REGEX "[.](c|cpp|h|inc|mm|asm)$")
+list(APPEND NF_ARENA_SIM_FILES CMakeLists.txt)
+list(SORT NF_ARENA_SIM_FILES)
+set(NF_ARENA_SIM_MANIFEST "")
+foreach(NF_ARENA_SIM_FILE IN LISTS NF_ARENA_SIM_FILES)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NF_ARENA_SIM_FILE}")
+    file(READ "${NF_ARENA_SIM_FILE}" NF_ARENA_SIM_SOURCE)
+    string(REPLACE "\r\n" "\n" NF_ARENA_SIM_SOURCE "${NF_ARENA_SIM_SOURCE}")
+    string(SHA256 NF_ARENA_SIM_DIGEST "${NF_ARENA_SIM_SOURCE}")
+    string(APPEND NF_ARENA_SIM_MANIFEST "${NF_ARENA_SIM_FILE}=${NF_ARENA_SIM_DIGEST}\n")
+endforeach()
+string(SHA256 NF_ARENA_SIM_ID "${NF_ARENA_SIM_MANIFEST}")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/arena_build_id.h"
+    CONTENT "#pragma once\n#define NF_ARENA_SIM_ID \"${NF_ARENA_SIM_ID}\"\n")
 if(NOT NF_HEADLESS)
 target_sources(nf_platform PRIVATE src/platform/tcp_socket.cpp)
 add_executable(nightfire WIN32
@@ -493,6 +513,7 @@ add_executable(nightfire WIN32
     ${NF_EXE_SOURCES}
 )
 target_link_libraries(nightfire PRIVATE nf_data nf_ui_hd nf_ui_modern nf_frame_interp nf_arena_net ${NF_RENDER_LIBS})
+target_include_directories(nightfire PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 if(WIN32)
     target_link_libraries(nf_platform PUBLIC ws2_32)
 endif()
@@ -564,6 +585,7 @@ endif()
 if(NF_HEADLESS AND NOT WIN32)
     add_library(nf_app_check OBJECT ${NF_APP_SOURCES} src/render/renderer_null.cpp)
     target_link_libraries(nf_app_check PRIVATE nf_data nf_ui_hd nf_ui_modern nf_frame_interp)
+    target_include_directories(nf_app_check PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     target_compile_definitions(nf_app_check PRIVATE NF_PORT_BUILD="${NF_GIT_HASH}")
     target_compile_options(nf_app_check PRIVATE ${NF_OPTIONS})
 endif()

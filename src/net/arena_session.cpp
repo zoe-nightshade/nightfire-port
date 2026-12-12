@@ -14,6 +14,7 @@ using solo_arena::slot_bit;
 using namespace std::chrono_literals;
 
 constexpr auto kInputTimeout = 15s;
+constexpr auto kLoadTimeout = 45s;
 constexpr uint32_t kLead = 32;
 constexpr uint32_t kHashInterval = 30;
 constexpr size_t kMaxPendingHashes = 8;
@@ -30,7 +31,7 @@ ArenaSession::ArenaSession(ArenaTransport& transport, int local_slot, unsigned h
     }
 }
 
-void ArenaSession::start(uint32_t first_tick, Time now) {
+void ArenaSession::start(uint32_t first_tick, const solo_arena::SimulationHashes& initial, Time now) {
     if (round_ != 0 && !rematch_ready()) throw std::runtime_error("The Arena rematch has not been agreed.");
     ++round_;
     first_ = next_local_ = next_play_ = first_tick;
@@ -41,12 +42,15 @@ void ArenaSession::start(uint32_t first_tick, Time now) {
     verified_through_.reset();
     history_count_ = 0;
     buffer_.reset(first_tick, remote_slots_ | slot_bit(local_slot_));
+    auto& starting_state = checkpoint(first_ - 1);
+    starting_state.local = initial;
     for (int slot = 0; slot < kMaxHumans; ++slot) {
         if (!remote(slot)) continue;
         Peer& peer = peers_[slot];
         peer.ready = peer.next_round_ready.has_value();
-        if (peer.ready && *peer.next_round_ready != first_tick) {
-            throw std::runtime_error("Arena peers disagree on the starting frame.");
+        if (peer.ready) {
+            if (peer.next_round_ready->tick != first_tick) throw std::runtime_error("Arena peers disagree on the starting frame.");
+            starting_state.from_peer[slot] = peer.next_round_ready->hashes;
         }
         peer.next_round_ready.reset();
         peer.rematch_received = peer.rematch_sent = false;
@@ -54,7 +58,7 @@ void ArenaSession::start(uint32_t first_tick, Time now) {
         peer.next_hash = next_hash_;
         peer.last_receive = now;
     }
-    queue_for_peers({MessageKind::Ready, round_, first_, {}}, now);
+    queue_for_peers({MessageKind::Ready, round_, first_, {}, initial}, now);
 }
 
 void ArenaSession::queue_for_peers(const Message& message, Time send_at) {
@@ -84,7 +88,7 @@ void ArenaSession::receive_message(int slot, const Message& message) {
     // A peer may finish loading first. Remember its next Ready during the votes.
     if (message.kind == MessageKind::Ready && message.round == round_ + 1 && peer.rematch_received &&
         !peer.next_round_ready) {
-        peer.next_round_ready = message.tick;
+        peer.next_round_ready = message;
         return;
     }
     if (message.round != round_ || peer.rematch_received) {
@@ -94,6 +98,7 @@ void ArenaSession::receive_message(int slot, const Message& message) {
         case MessageKind::Ready:
             if (peer.ready || message.tick != first_) throw std::runtime_error("Arena peers disagree on the starting frame.");
             peer.ready = true;
+            checkpoint(first_ - 1).from_peer[slot] = message.hashes;
             return;
         case MessageKind::Rematch:
             if (!peer.ready || message.tick != first_) throw std::runtime_error("Unexpected Arena rematch vote.");
@@ -154,6 +159,7 @@ void ArenaSession::send(int slot, Time now) {
             case ArenaTransport::Send::Sent:
                 if (message.kind == MessageKind::Input) ++peer.next_sent;
                 if (message.kind == MessageKind::Rematch) peer.rematch_sent = true;
+                if (message.kind == MessageKind::Ready) checkpoint(first_ - 1).sent |= slot_bit(slot);
                 if (message.kind == MessageKind::Hash) checkpoint(message.tick).sent |= slot_bit(slot);
                 peer.outgoing.pop_front();
                 break;
@@ -192,14 +198,18 @@ void ArenaSession::poll(Time now, bool round_finished) {
     for (int slot = 0; slot < kMaxHumans; ++slot) {
         const Peer& peer = peers_[slot];
         const bool waiting = !peer.ready || peer.next_input == next_play_ || peer.next_sent == next_play_;
-        if (remote(slot) && waiting && now - peer.last_receive >= kInputTimeout) {
+        if (!remote(slot) || !waiting) continue;
+        if (!verified_through_ && now - peer.last_receive >= kLoadTimeout) {
+            throw std::runtime_error("Timed out waiting for the other player to load Arena.");
+        }
+        if (verified_through_ && now - peer.last_receive >= kInputTimeout) {
             throw std::runtime_error("Timed out waiting for the other player.");
         }
     }
 }
 
 bool ArenaSession::can_submit() const {
-    if (round_ == 0 || rematch_requested_ || desync_ || next_local_ - next_play_ >= kLead) return false;
+    if (!verified_through_ || rematch_requested_ || desync_ || next_local_ - next_play_ >= kLead) return false;
     // A faster loader should not begin play with a backlog of input sampled during the wait.
     for (int slot = 0; slot < kMaxHumans; ++slot) {
         if (remote(slot) && (!peers_[slot].ready || peers_[slot].closed)) return false;
@@ -218,7 +228,7 @@ void ArenaSession::submit(const PlayerTickInput& input, Time now) {
 }
 
 bool ArenaSession::ready(uint32_t tick) const {
-    if (desync_ || !buffer_.ready(tick)) return false;
+    if (desync_ || !verified_through_ || !buffer_.ready(tick)) return false;
     for (int slot = 0; slot < kMaxHumans; ++slot) {
         const Peer& peer = peers_[slot];
         // An instance may leave after its last tick. Send its input before consuming it locally.
@@ -236,7 +246,7 @@ void ArenaSession::take(uint32_t tick, TickInputs& inputs) {
 
 ArenaSession::Checkpoint& ArenaSession::checkpoint(uint32_t tick) {
     const auto pos = std::lower_bound(checkpoints_.begin(), checkpoints_.end(), tick,
-        [this](const Checkpoint& value, uint32_t key) { return value.tick - first_ < key - first_; });
+        [this](const Checkpoint& value, uint32_t key) { return value.tick - (first_ - 1) < key - (first_ - 1); });
     if (pos != checkpoints_.end() && pos->tick == tick) return *pos;
     if (checkpoints_.size() >= kMaxPendingHashes) throw std::runtime_error("Too many unverified Arena checkpoints.");
     return *checkpoints_.insert(pos, Checkpoint{tick, std::nullopt});
@@ -252,7 +262,7 @@ void ArenaSession::verify_checkpoints() {
         for (int slot = 0; slot < kMaxHumans; ++slot) {
             const auto& remote_hash = current.from_peer[slot];
             if (remote_hash && *current.local != *remote_hash) {
-                desync_ = Desync{round_, current.tick, slot, *current.local, *remote_hash};
+                desync_ = Desync{round_, current.tick, slot, current.tick == first_ - 1, *current.local, *remote_hash};
                 return;
             }
         }

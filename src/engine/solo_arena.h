@@ -79,6 +79,7 @@ struct ParticipantConfig {
     uint32_t skin = kBondSkin;
     uint32_t name_label = 0;
     int health = 100;
+    bool operator==(const ParticipantConfig&) const = default;
 };
 
 struct BotSettings {
@@ -88,6 +89,7 @@ struct BotSettings {
     int accuracy = 2;
     int reaction = 100;
     int recovery = 100;
+    bool operator==(const BotSettings&) const = default;
 };
 
 struct HumanControlOptions {
@@ -98,6 +100,7 @@ struct HumanControlOptions {
     bool auto_switch = true;
     bool autoaim = false;
     bool modern_aim = false;
+    bool operator==(const HumanControlOptions&) const = default;
 };
 
 struct Rules {
@@ -126,6 +129,7 @@ struct Rules {
     SpawnMode spawn_mode = SpawnMode::Random;
 
     bool friendly_fire = false;
+    bool operator==(const Rules&) const = default;
 
     unsigned occupied_slots() const;
     bool occupied(int slot) const { return valid_slot(slot) && roster[slot].enabled; }

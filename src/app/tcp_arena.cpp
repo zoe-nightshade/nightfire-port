@@ -17,6 +17,21 @@ using namespace nf::arena_net;
 
 constexpr auto kStartupTimeout = 30s;
 constexpr unsigned kHumanSlots = slot_bit(kDefaultHuman) | slot_bit(kTcpArenaGuest);
+using Deadline = std::chrono::steady_clock::time_point;
+
+void validate_setup(const Setup& setup) {
+    const auto& rules = setup.rules;
+    if (!ResetMap_IsMultiplayerArena(setup.level) ||
+        (setup.test_duel && (setup.level != kTcpArenaSkyrail || rules.score_limit != 2))) {
+        throw std::runtime_error("Invalid network Arena map or test configuration.");
+    }
+    if (rules.scenario != kArenaScenario || rules.occupied_slots() != kHumanSlots) {
+        throw std::runtime_error("This network build supports Arena with two human players.");
+    }
+    for (const int slot : {kDefaultHuman, kTcpArenaGuest}) {
+        if (!rules.human_controls[slot]) throw std::runtime_error("Missing shared Arena player controls.");
+    }
+}
 
 // One ordered message link over a nonblocking TCP stream. Partial transfers
 // stay here so the session can operate on complete messages.
@@ -25,19 +40,37 @@ public:
     TcpArenaTransport(bool host, TcpEndpoint endpoint, int peer)
         : socket_(host, endpoint), peer_(peer) {}
 
-    Setup exchange_setup(bool host, const Setup& selected) {
-        Packet packet{};
-        if (host) packet = encode_setup(selected);
+    Setup exchange_setup(bool host, const Setup& selected, const Compatibility& identity) {
         const auto deadline = std::chrono::steady_clock::now() + kStartupTimeout;
-        size_t offset = 0;
-        while (offset < packet.size()) {
-            if (!socket_.wait_for(host, deadline)) throw std::runtime_error("Arena handshake timed out.");
-            const auto rest = std::span(packet).subspan(offset);
-            const int count = host ? socket_.write(rest) : socket_.read(rest);
-            if (count == 0) throw std::runtime_error("Arena peer disconnected during setup.");
-            if (count > 0) offset += size_t(count);
+        auto hello = encode_compatibility(identity);
+        transfer(hello, true, deadline);
+        transfer(hello, false, deadline);
+        check_compatibility(identity, decode_compatibility(hello));
+
+        if (host) {
+            validate_setup(selected);
+            auto packet = encode_setup(selected);
+            transfer(packet, true, deadline);
+            Packet ack{};
+            transfer(ack, false, deadline);
+            if (!decode_setup_ack(ack)) throw std::runtime_error("The Arena guest rejected the host's match setup.");
+            return selected;
         }
-        return host ? selected : decode_setup(packet);
+
+        SetupPacket packet{};
+        transfer(packet, false, deadline);
+        Setup setup;
+        try {
+            setup = decode_setup(packet);
+            validate_setup(setup);
+        } catch (const std::runtime_error&) {
+            auto ack = encode_setup_ack(false);
+            transfer(ack, true, deadline);
+            throw;
+        }
+        auto ack = encode_setup_ack(true);
+        transfer(ack, true, deadline);
+        return setup;
     }
 
     std::optional<TransportEvent> receive(int peer) override {
@@ -70,6 +103,15 @@ public:
     }
 
 private:
+    void transfer(std::span<uint8_t> packet, bool write, Deadline deadline) {
+        while (!packet.empty()) {
+            if (!socket_.wait_for(write, deadline)) throw std::runtime_error("Arena handshake timed out.");
+            const int count = write ? socket_.write(packet) : socket_.read(packet);
+            if (count == 0) throw std::runtime_error("Arena peer disconnected during setup.");
+            if (count > 0) packet = packet.subspan(size_t(count));
+        }
+    }
+
     TcpSocket socket_;
     int peer_;
     Packet incoming_{};
@@ -79,45 +121,24 @@ private:
     bool announced_ = false;
 };
 
-void validate_setup(const Setup& setup) {
-    if (!ResetMap_IsMultiplayerArena(setup.level) ||
-        (setup.test_duel && (setup.level != kTcpArenaSkyrail || setup.score_limit != 2))) {
-        throw std::runtime_error("Invalid network Arena setup.");
-    }
-}
-
 }  // namespace
 
 struct TcpArena::State {
     TcpArenaTransport transport;
+    Setup setup;
     ArenaSession session;
-    Setup setup{};
 
-    State(bool host, TcpEndpoint endpoint, const Setup& selected, unsigned delay_ms)
+    State(bool host, TcpEndpoint endpoint, const Setup& selected, const Compatibility& identity, unsigned delay_ms)
         : transport(host, endpoint, host ? kTcpArenaGuest : kDefaultHuman),
-          session(transport, host ? kDefaultHuman : kTcpArenaGuest, kHumanSlots, std::chrono::milliseconds(delay_ms)) {
-        if (host) validate_setup(selected);
-        setup = transport.exchange_setup(host, selected);
-        if (!host) validate_setup(setup);
-    }
+          setup(transport.exchange_setup(host, selected, identity)),
+          session(transport, host ? kDefaultHuman : kTcpArenaGuest,
+                  setup.rules.occupied_slots(), std::chrono::milliseconds(delay_ms)) {}
 };
 
-Rules TcpArena::rules() const {
-    const Setup& config = setup();
-    Rules result;
-    result.seed = config.seed;
-    result.score_limit = config.score_limit;
-    result.roster[kFirstBot].enabled = false;
-    result.roster[kTcpArenaGuest].enabled = true;
-    for (const int slot : {kDefaultHuman, kTcpArenaGuest}) {
-        result.human_controls[slot] = HumanControlOptions{};
-        if (config.test_duel) result.roster[slot].health = 30;
-    }
-    return result;
-}
+const Rules& TcpArena::rules() const { return setup().rules; }
 
-TcpArena::TcpArena(bool host, TcpEndpoint endpoint, const Setup& setup, unsigned delay_ms)
-    : state_(std::make_unique<State>(host, endpoint, setup, delay_ms)) {}
+TcpArena::TcpArena(bool host, TcpEndpoint endpoint, const Setup& setup, const Compatibility& identity, unsigned delay_ms)
+    : state_(std::make_unique<State>(host, endpoint, setup, identity, delay_ms)) {}
 
 TcpArena::~TcpArena() = default;
 const Setup& TcpArena::setup() const { return state_->setup; }
@@ -128,9 +149,10 @@ void TcpArena::log_desync(const Desync& mismatch) const {
     const auto& config = setup();
     const unsigned participants = round().participants;
     std::fprintf(stderr, "arena_desync round=%u tick=%u local=%d peer=%d level=%08x seed=%08x scenario=%08x "
-                         "score_limit=%d slots=%02x local_hash=%016llx peer_hash=%016llx\n",
-                 mismatch.round, mismatch.tick, state_->session.local_slot(), mismatch.peer, config.level, config.seed,
-                 round().scenario, config.score_limit, participants,
+                         "score_limit=%d slots=%02x phase=%s local_hash=%016llx peer_hash=%016llx\n",
+                 mismatch.round, mismatch.tick, state_->session.local_slot(), mismatch.peer, config.level,
+                 config.rules.seed.value_or(0), round().scenario, config.rules.score_limit, participants,
+                 mismatch.initial ? "initial" : "play",
                  display(mismatch.local.combined()), display(mismatch.remote.combined()));
     for (size_t i = 0; i < kHashPartNames.size(); ++i) {
         const auto local = mismatch.local.parts[i];

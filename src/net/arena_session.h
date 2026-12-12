@@ -15,6 +15,7 @@ struct Desync {
     uint32_t round;
     uint32_t tick;
     int peer;
+    bool initial;
     solo_arena::SimulationHashes local;
     solo_arena::SimulationHashes remote;
 };
@@ -36,7 +37,7 @@ public:
     ArenaSession& operator=(const ArenaSession&) = delete;
 
     int local_slot() const { return local_slot_; }
-    void start(uint32_t first_tick, Time now);
+    void start(uint32_t first_tick, const solo_arena::SimulationHashes& initial, Time now);
     void poll(Time now, bool round_finished);
     // Try sending newly queued input without waiting for the next receive poll.
     void flush(Time now);
@@ -63,7 +64,7 @@ private:
     struct Peer {
         std::deque<Outgoing> outgoing;
         Time last_receive{};
-        std::optional<uint32_t> next_round_ready;
+        std::optional<Message> next_round_ready;
         uint32_t next_input = 0;
         uint32_t next_sent = 0;
         uint32_t next_hash = 0;

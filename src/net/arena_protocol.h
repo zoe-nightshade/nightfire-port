@@ -2,18 +2,25 @@
 
 #include <array>
 #include <cstdint>
+#include <string>
 
 #include "engine/arena_hash.h"
 #include "engine/input.h"
+#include "engine/solo_arena.h"
 
 namespace nf::arena_net {
 
 struct Setup {
-    uint32_t level;
-    uint32_t seed;
-    int score_limit;
-    bool test_duel;
+    uint32_t level = 0;
+    solo_arena::Rules rules;
+    bool test_duel = false;
     bool operator==(const Setup&) const = default;
+};
+
+struct Compatibility {
+    std::string simulation;
+    std::array<uint64_t, 2> assets{};
+    bool operator==(const Compatibility&) const = default;
 };
 
 enum class MessageKind : uint32_t { Ready = 1, Input, Rematch, Hash };
@@ -29,9 +36,15 @@ struct Message {
 
 // The TCP prototype uses fixed-size frames. The session only uses Message.
 using Packet = std::array<uint8_t, (2 + kActMenuStart + 5) * sizeof(uint32_t)>;
+using SetupPacket = std::array<uint8_t, 512>;
 
-Packet encode_setup(const Setup& setup);
-Setup decode_setup(const Packet& packet);
+Packet encode_compatibility(const Compatibility& identity);
+Compatibility decode_compatibility(const Packet& packet);
+void check_compatibility(const Compatibility& local, const Compatibility& peer);
+SetupPacket encode_setup(const Setup& setup);
+Setup decode_setup(const SetupPacket& packet);
+Packet encode_setup_ack(bool accepted);
+bool decode_setup_ack(const Packet& packet);
 Packet encode_message(const Message& message);
 Message decode_message(const Packet& packet);
 void validate_input(const PlayerTickInput& input);

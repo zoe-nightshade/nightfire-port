@@ -85,7 +85,7 @@ struct Sessions {
 
     void start(uint32_t first) {
         for (const auto& participant : participants) {
-            if (participant) participant->start(first, network.now);
+            if (participant) participant->start(first, {}, network.now);
         }
     }
 
@@ -171,13 +171,13 @@ TEST(arena_session_waits_for_a_blocked_send_and_drains_final_input_on_disconnect
 
 TEST(arena_session_uses_the_supplied_clock_for_startup_and_input_timeouts) {
     Sessions sessions(slot_bit(0) | slot_bit(1));
-    sessions[0].start(1, sessions.network.now);
+    sessions[0].start(1, {}, sessions.network.now);
     sessions[0].poll(sessions.network.now, false);
-    sessions.network.now += 14s;
+    sessions.network.now += 44s;
     sessions[0].poll(sessions.network.now, false);
     CHECK(!sessions[0].can_submit());
     CHECK(sessions[0].next_local_tick() == 1);
-    sessions[1].start(1, sessions.network.now);
+    sessions[1].start(1, {}, sessions.network.now);
     sessions.pump();
     sessions.pump();
     CHECK(sessions[0].can_submit());
@@ -198,17 +198,17 @@ TEST(arena_session_requires_all_rematch_votes_and_accepts_early_ready) {
     sessions.pump(true);
     CHECK(!sessions[0].rematch_ready());
     CHECK(!sessions[1].rematch_ready());
-    CHECK(reports_error([&] { sessions[0].start(2, sessions.network.now); }, "not been agreed"));
+    CHECK(reports_error([&] { sessions[0].start(2, {}, sessions.network.now); }, "not been agreed"));
     sessions[2].request_rematch(sessions.network.now);
     sessions[2].poll(sessions.network.now, true);
     sessions[0].poll(sessions.network.now, true);
     CHECK(sessions[0].rematch_ready());
-    sessions[0].start(2, sessions.network.now);
+    sessions[0].start(2, {}, sessions.network.now);
     sessions[0].poll(sessions.network.now, false);
     sessions[1].poll(sessions.network.now, true);
     CHECK(sessions[1].rematch_ready());
-    sessions[1].start(2, sessions.network.now);
-    sessions[2].start(2, sessions.network.now);
+    sessions[1].start(2, {}, sessions.network.now);
+    sessions[2].start(2, {}, sessions.network.now);
     sessions.pump();
     sessions.pump();
     for (int i = 0; i < 3; ++i) sessions[i].submit({}, sessions.network.now);
@@ -223,7 +223,10 @@ TEST(arena_session_requires_all_rematch_votes_and_accepts_early_ready) {
 }
 
 TEST(arena_protocol_round_trips_setup_and_input_and_rejects_invalid_data) {
-    const Setup setup{0x07000024, 0x12345678, 2, true};
+    Setup setup{0x07000024};
+    setup.rules.seed = 0x12345678;
+    setup.rules.score_limit = 2;
+    setup.test_duel = true;
     CHECK(decode_setup(encode_setup(setup)) == setup);
     auto old_setup = encode_setup(setup);
     old_setup[0] ^= 1;
@@ -242,6 +245,82 @@ TEST(arena_protocol_round_trips_setup_and_input_and_rejects_invalid_data) {
     Message checkpoint{MessageKind::Hash, 9, 60, {}};
     for (size_t i = 0; i < checkpoint.hashes.parts.size(); ++i) checkpoint.hashes.parts[i] = 0xfedcba9876543210ull - i;
     CHECK(decode_message(encode_message(checkpoint)) == checkpoint);
+}
+
+TEST(arena_protocol_round_trips_the_rules_used_by_each_scenario) {
+    using namespace nf::solo_arena;
+    Setup setup{0x07000024};
+    auto& rules = setup.rules;
+    rules.seed = UINT32_MAX;
+    rules.score_limit = 105;
+    rules.duration_minutes = 45;
+    rules.lives = 25;
+    for (int slot = 0; slot < kAgentCount; ++slot) {
+        rules.roster[slot] = {slot != 1, slot % 2 ? Team::Phoenix : Team::MI6,
+                              kBondSkin + uint32_t(slot), 0x215u + uint32_t(slot), 75 + slot};
+    }
+    rules.human_controls[0] = HumanControlOptions{true, false, false, false, false, true, true};
+    rules.human_controls[2] = HumanControlOptions{true, true, false, true, false, false, true};
+    rules.human_controls[3] = HumanControlOptions{};
+    for (int slot = 0; slot < kMaxBots; ++slot) {
+        rules.bots[slot] = {slot + 1, BotPersonality(slot + 3), 4 - slot, slot, 100 + slot, 150 - slot};
+    }
+    rules.end_top_agent_on_solo_elimination = false;
+    rules.professional = true;
+    rules.location_damage = false;
+    rules.team_id = false;
+    rules.fixed_gun_emplacements = true;
+    rules.explosive_scenery = true;
+    rules.grapple = false;
+    rules.friendly_fire = true;
+    rules.mini_vehicles = MiniVehicles::Tanks;
+    rules.spawn_mode = SpawnMode::Far;
+    rules.weapon_set = kCustomPickupSet;
+    rules.custom_weapons = {6, 10, 16, 23, 45};
+    for (const auto scenario : {kArenaScenario, kTeamArenaScenario, kCaptureTheFlagScenario, kKingOfTheHillScenario,
+                               kTeamKingOfTheHillScenario, kTopAgentScenario, kUplinkScenario, kIndustrialEspionageScenario,
+                               kDemolitionScenario, kProtectionScenario, kGoldenEyeScenario, kAssassinationScenario}) {
+        rules.scenario = scenario;
+        CHECK(decode_setup(encode_setup(setup)) == setup);
+    }
+    auto malformed = encode_setup(setup);
+    malformed[12] = 2;  // Test flag is a canonical 0 or 1.
+    CHECK(reports_error([&] { decode_setup(malformed); }, "match option"));
+    rules.seed.reset();
+    CHECK(reports_error([&] { encode_setup(setup); }, "match rules"));
+}
+
+TEST(arena_startup_rejects_incompatible_simulation_and_assets) {
+    const Compatibility local{std::string(64, 'a'), {0xfedcba9876543210ull, 0x0123456789abcdefull}};
+    CHECK(decode_compatibility(encode_compatibility(local)) == local);
+    check_compatibility(local, local);
+    auto different = local;
+    different.simulation[5] = 'b';
+    CHECK(reports_error([&] { check_compatibility(local, different); }, "different simulation builds"));
+    different = local;
+    different.assets[1] ^= 1;
+    CHECK(reports_error([&] { check_compatibility(local, different); }, "different game data"));
+    CHECK(decode_setup_ack(encode_setup_ack(true)));
+    CHECK(!decode_setup_ack(encode_setup_ack(false)));
+}
+
+TEST(arena_session_detects_initial_mismatch_before_accepting_inputs) {
+    using namespace nf::solo_arena;
+    Sessions sessions(slot_bit(0) | slot_bit(2));
+    SimulationHashes different;
+    different.parts[Participants] = 42;
+    sessions[0].start(2, {}, sessions.network.now);
+    sessions[0].poll(sessions.network.now, false);
+    CHECK(!sessions[0].can_submit());
+    sessions[2].start(2, different, sessions.network.now);
+    sessions.pump();
+    sessions.pump();
+    for (const int slot : {0, 2}) {
+        CHECK(sessions[slot].desync() && sessions[slot].desync()->initial && sessions[slot].desync()->tick == 1);
+        CHECK(!sessions[slot].can_submit());
+        CHECK(!sessions[slot].ready(2));
+        CHECK(sessions[slot].recent_inputs(1).empty());
+    }
 }
 
 TEST(arena_session_compares_the_same_checkpoint_and_keeps_the_consumed_inputs) {

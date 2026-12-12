@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "engine/pc_text.h"
+#include "net/arena_assets.h"
 #include "platform/disc_pack.h"
 #include "platform/disc_source.h"
 #include "platform/os.h"
@@ -162,6 +163,31 @@ std::shared_ptr<nf::DiscSource> fake_disc(const fs::path& dir, const std::string
 }
 
 }  // namespace
+
+TEST(arena_asset_fingerprint_checks_game_bytes_across_disc_formats) {
+    const auto dir = temp_dir("arena_asset_fingerprint");
+    const auto image_path = dir / "disc.iso";
+    write_bytes(image_path, build_image().bytes);
+    const auto image = nf::open_disc_image(image_path.wstring());
+    CHECK(image != nullptr);
+    if (!image) return;
+
+    const auto extracted_path = dir / "extracted";
+    write_file(extracted_path / "ACTION.ELF", read_disc(*image, "ACTION.ELF"));
+    auto files = read_disc(*image, "FILES.BIN");
+    write_file(extracted_path / "FILES.BIN", files);
+    const auto extracted = nf::open_disc_folder(extracted_path.wstring());
+    CHECK(extracted != nullptr);
+    if (!extracted) return;
+
+    const auto first = nf::arena_net::fingerprint_assets(*image);
+    CHECK(nf::arena_net::fingerprint_assets(*extracted) == first);
+    files.back() ^= 1;
+    write_file(extracted_path / "FILES.BIN", files);
+    const auto changed = nf::arena_net::fingerprint_assets(*extracted);
+    CHECK(changed[0] == first[0]);
+    CHECK(changed[1] != first[1]);
+}
 
 TEST(disc_iso9660_reads_a_hand_built_image) {
     IsoImage img = build_image();

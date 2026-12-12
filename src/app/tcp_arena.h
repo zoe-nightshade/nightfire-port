@@ -17,13 +17,14 @@ constexpr int kTcpArenaGuest = 2;
 // Sets up the two-player match and owns its TCP transport and session.
 class TcpArena {
 public:
-    TcpArena(bool host, nf::TcpEndpoint endpoint, const nf::arena_net::Setup& setup, unsigned delay_ms);
+    TcpArena(bool host, nf::TcpEndpoint endpoint, const nf::arena_net::Setup& setup,
+             const nf::arena_net::Compatibility& identity, unsigned delay_ms);
     ~TcpArena();
     TcpArena(const TcpArena&) = delete;
     TcpArena& operator=(const TcpArena&) = delete;
 
     const nf::arena_net::Setup& setup() const;
-    Rules rules() const;
+    const Rules& rules() const;
     nf::arena_net::ArenaSession& session();
     void log_desync(const nf::arena_net::Desync& mismatch) const;
 
