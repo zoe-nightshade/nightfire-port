@@ -39,6 +39,9 @@ private:
     int exchange_count_;
     std::array<Exchange, 6> exchanges_{};
     int friendly_clip_ = 0;
+    int assault_round_ = 1;
+    std::array<int, 2> assault_scores_{};
+    bool saw_satchel_ = false;
     std::array<_VECTOR, 4> movement_start_{};
     std::array<bool, 4> saw_death_{};
     std::array<bool, 4> saw_respawn_{};

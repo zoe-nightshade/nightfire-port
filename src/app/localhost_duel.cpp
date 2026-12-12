@@ -9,9 +9,12 @@
 
 #include "app/tcp_arena.h"
 #include "engine/anim.h"
+#include "engine/arena_assault.h"
 #include "engine/arena_flags.h"
 #include "engine/arena_hill.h"
+#include "engine/bullet.h"
 #include "engine/drone.h"
+#include "engine/input.h"
 #include "engine/player.h"
 #include "engine/player_weapon.h"
 #include "engine/vecmath.h"
@@ -104,6 +107,43 @@ void verify_flag_test(const Round& match, uint32_t step) {
     }
 }
 
+constexpr int kSatchel = 0x3b;
+constexpr std::array<uint32_t, 2> kAssaultSetupSteps{150, 4550};
+
+int assault_attacker() { return rules().defenders() == Team::MI6 ? kTcpArenaGuest : kDefaultHuman; }
+
+void stage_assault_test(uint32_t step) {
+    for (const uint32_t start : kAssaultSetupSteps) {
+        if (step == start) {
+            auto* target = assault::target();
+            check(target != nullptr, "Localhost assault: the map has no dish.");
+            _VECTOR position = target->pos;
+            position.y += 2.0f;
+            position.z -= 2.0f;
+            check(build_PointOnFloor(target->cel, target, &position, 5.0f, nullptr),
+                  "Localhost assault: the fixture could not find the floor next to the dish.");
+            position.y += 1.6f;
+            stand_at(assault_attacker(), position);
+        }
+        if (step >= start && step <= start + 165) {
+            auto* attacker = live_agent(assault_attacker());
+            if (attacker != nullptr) bloke_of(attacker)->pitch = bloke_of(attacker)->pitch_target = -0.55f;
+        }
+        if (step == start + 200) {
+            constexpr _VECTOR away{29.451f, 1.130f, 73.102f, 1.0f};
+            if (live_agent(assault_attacker()) != nullptr) stand_at(assault_attacker(), away);
+        }
+    }
+}
+
+bool active_satchel(int slot) {
+    for (obj_tag* obj = control_first_object(); obj != nullptr; obj = obj->next) {
+        if (obj->type == 5 && bullet_of(obj)->weapon->klass == kSatchel &&
+            agent_slot(bullet_of(obj)->from) == slot) return true;
+    }
+    return false;
+}
+
 uint32_t movement_step(int order) { return 30 + 18 * uint32_t(order); }
 
 bool shooting(uint32_t tick, uint32_t first) {
@@ -114,7 +154,7 @@ bool shooting(uint32_t tick, uint32_t first) {
 
 LocalhostDuel::LocalhostDuel(uint32_t first_tick, int player_count, int bot_count)
     : first_tick_(first_tick), player_count_(player_count), bot_count_(bot_count),
-      exchange_count_(bot_count || rules().hill_game() ? 0 : player_count + 1) {
+      exchange_count_(bot_count || rules().hill_game() || rules().assault_game() ? 0 : player_count + 1) {
     if (exchange_count_ == 0) return;
     if (rules().capture_the_flag()) {
         exchange_count_ = 1;
@@ -143,6 +183,7 @@ void LocalhostDuel::before_tick(uint32_t tick) {
     if (step == 0) face_each_other(kDefaultHuman, kTcpArenaGuest);
     if (rules().hill_game()) stage_hill_test(step);
     if (rules().capture_the_flag()) stage_flag_test(step);
+    if (rules().assault_game()) stage_assault_test(step);
     for (int i = 0; i < exchange_count_; ++i) {
         const auto& exchange = exchanges_[i];
         if (step == exchange.setup_step) {
@@ -189,6 +230,12 @@ void LocalhostDuel::set_local_keys(uint32_t tick, int slot, bool test_look) cons
     for (int i = 0; i < exchange_count_; ++i) {
         const auto& exchange = exchanges_[i];
         if (exchange.shooter == slot && shooting(step, exchange.fire_step)) km.down[nf::key::LButton] = true;
+    }
+    if (rules().assault_game() && slot == assault_attacker()) {
+        for (const uint32_t start : kAssaultSetupSteps) {
+            if (step == start + 5) Input_QueueWeapon(slot, kSatchel);
+            if (step == start + 80 || step == start + 150) km.down[nf::key::LButton] = true;
+        }
     }
     if (test_look) {
         km.down[nf::key::RButton] = step >= 22 && step < 32;
@@ -258,6 +305,12 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
         std::printf(" hill=%d,%d progress=%08x,%08x", match.hill_points[kDefaultHuman], match.hill_points[kTcpArenaGuest],
                     bits(match.hill_ticks[kDefaultHuman]), bits(match.hill_ticks[kTcpArenaGuest]));
     }
+    const bool satchel = match.assault_game() && active_satchel(assault_attacker());
+    if (match.assault_game()) {
+        const auto target = assault::target_state();
+        std::printf(" assault=%d dish=%08x clock=%08x break=%08x satchel=%d",
+                    match.assault_round, bits(target.health), bits(match.remaining_ticks()), bits(match.assault_break_ticks()), satchel);
+    }
     if (match.team_game()) {
         std::printf(" teams=%d,%d team_winner=%d", match.team_scores[int(Team::MI6)],
                     match.team_scores[int(Team::Phoenix)], int(match.winning_team()));
@@ -294,6 +347,41 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
         limit = 650;
         verify_flag_test(match, step);
     }
+    if (match.assault_game()) {
+        limit = 5500;
+        saw_satchel_ |= satchel;
+        const auto attackers = opposing_team(match.defenders());
+        if (match.team_scores[int(attackers)] > assault_scores_[int(attackers)]) {
+            check(saw_satchel_ && assault::target_percent() == 0 && match.captures[assault_attacker()] > 0,
+                  "Localhost assault: expected a human satchel detonation to win the round.");
+            std::printf("localhost_assault_detonated round=%d\n", match.assault_round);
+        }
+        if (match.team_scores[int(match.defenders())] > assault_scores_[int(match.defenders())]) {
+            check(match.remaining_ticks() == 0 && assault::target_percent() == 100,
+                  "Localhost assault: the defenders did not win on time with the dish intact.");
+            std::printf("localhost_assault_defended round=%d\n", match.assault_round);
+        }
+        assault_scores_ = match.team_scores;
+        if (match.assault_round != assault_round_) {
+            auto* attacker = live_agent(assault_attacker());
+            const int defender = assault_attacker() == kDefaultHuman ? kTcpArenaGuest : kDefaultHuman;
+            auto* defender_body = live_agent(defender);
+            check(attacker && defender_body, "Localhost assault: both players must respawn at the start of a round.");
+            const auto* attacking_player = bloke_of(attacker);
+            const auto* defending_player = bloke_of(defender_body);
+            const auto& charge = attacking_player->weapons[kSatchel];
+            const int ammo = attacking_player->ammo[weapon_def(kSatchel)->ammo_type];
+            check(assault::target_percent() == 100 && !satchel && match.remaining_ticks() == 60 * 60 &&
+                      attacking_player->health == rules().roster[assault_attacker()].health &&
+                      defending_player->health == rules().roster[defender].health &&
+                      charge.have && charge.rounds + ammo == 2 && !defending_player->weapons[kSatchel].have,
+                  "Localhost assault: the target, clock, players, and loadouts did not reset for the new round.");
+            assault_round_ = match.assault_round;
+            saw_satchel_ = false;
+            std::printf("localhost_assault_reset round=%d\n", assault_round_);
+        }
+        if (step == 760) check(match.assault_round == 2, "Localhost assault: the first attack did not win.");
+    }
     check(step < limit, "Localhost Arena: the test match did not finish.");
     if (!match.finished()) return false;
     if (bot_count_) {
@@ -310,6 +398,11 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
               "Localhost Arena: bots did not spawn, move, fire, and score.");
         std::printf("localhost_bots tick=%u spawned=%d moved=%d fired=%d respawned=%d kills=%d\n",
                     tick, spawned, moved, fired, respawned, kills);
+    } else if (match.assault_game()) {
+        const auto attackers = opposing_team(match.defenders());
+        check(match.winning_team() == attackers && match.team_scores[int(attackers)] == 2 &&
+                  match.team_scores[int(match.defenders())] == 1 && match.captures[assault_attacker()] == 2,
+              "Localhost assault: unexpected final round score or demolition credit.");
     } else if (match.capture_the_flag()) {
         check(match.winning_team() == Team::Phoenix && match.team_scores[int(Team::Phoenix)] == 1 &&
                   match.team_scores[int(Team::MI6)] == 0 && match.captures[kTcpArenaGuest] == 1 &&
@@ -343,7 +436,7 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
     print_scores(match.score);
     std::printf(" deaths=");
     print_scores(match.deaths);
-    if (match.capture_the_flag()) {
+    if (match.capture_the_flag() || match.assault_game()) {
         std::printf(" captures=");
         print_scores(match.captures);
     }

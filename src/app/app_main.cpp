@@ -45,7 +45,9 @@
 //   --solo-arena <hash>   abre uma arena solo do disco com um bot nas fases compatíveis
 //   --arena-host <porta|IP:porta> / --arena-join <porta|IP:porta>: Arena TCP
 //   --arena-players <2|3|4>: total de jogadores definido pelo host (padrão 2)
-//   --arena-mode <nome>: arena, team-arena, king-of-the-hill, team-king-of-the-hill, capture-the-flag
+//   --arena-mode <nome>: arena, team-arena, king-of-the-hill, team-king-of-the-hill, capture-the-flag,
+//                       demolition, protection
+//   --arena-round-minutes <1-60>: duração de cada round de Demolition ou Protection
 //   --arena-friendly-fire: permite dano entre membros da mesma equipe
 //   --arena-bots <0|1|2|3|4>: bots na partida, definidos pelo host (padrão 0)
 //   --arena-input-delay-ticks <0-15>: atraso de entrada em ticks definido pelo host (padrão 0)
@@ -343,6 +345,7 @@ struct Options {
     std::optional<int> arena_bots;
     std::optional<uint32_t> arena_mode;
     bool arena_friendly_fire = false;
+    std::optional<int> arena_round_minutes;
     std::optional<uint32_t> arena_character;
     std::optional<uint32_t> arena_input_delay_ticks;
     bool arena_test_duel = false;
@@ -877,6 +880,15 @@ Options parse_args(int argc, wchar_t** argv) {
             }
             o.arena_seed = uint32_t(value);
         }
+        else if (a == L"--arena-round-minutes") {
+            const std::wstring minutes = next();
+            const int value = minutes.size() <= 2 && !minutes.empty() &&
+                              minutes.find_first_not_of(L"0123456789") == minutes.npos ? std::stoi(minutes) : 0;
+            if (value < 1 || value > 60) {
+                throw std::runtime_error("Use an Arena round duration between 1 and 60 minutes.");
+            }
+            o.arena_round_minutes = value;
+        }
         else if (a == L"--arena-score-limit") {
             const std::wstring limit = next();
             size_t consumed = 0;
@@ -1049,14 +1061,20 @@ Options parse_args(int argc, wchar_t** argv) {
             throw std::runtime_error("--arena-input-delay-ticks must be set by the Arena host.");
         }
         if (!o.arena_host && o.arena_bots) throw std::runtime_error("--arena-bots must be set by the Arena host.");
-        if (!o.arena_host && (o.arena_players || o.arena_mode || o.arena_friendly_fire || o.solo_arena != 0 || o.arena_seed || o.arena_test_duel ||
+        if (!o.arena_host && (o.arena_players || o.arena_mode || o.arena_friendly_fire ||
+                             o.arena_round_minutes || o.solo_arena != 0 || o.arena_seed || o.arena_test_duel ||
                              o.arena_score_limit != nf::solo_arena::kScoreLimit)) {
             throw std::runtime_error("The Arena host chooses the map, seed, and match rules.");
+        }
+        if (o.arena_round_minutes &&
+            (o.arena_mode != nf::solo_arena::kDemolitionScenario && o.arena_mode != nf::solo_arena::kProtectionScenario)) {
+            throw std::runtime_error("--arena-round-minutes requires Demolition or Protection.");
         }
         o.command_line = true;
         o.can_save_settings = false;
         nf::g_controls_persist = false;
-    } else if (o.arena_players || o.arena_bots || o.arena_mode || o.arena_friendly_fire || o.arena_character || o.arena_input_delay_ticks || o.arena_seed ||
+    } else if (o.arena_players || o.arena_bots || o.arena_mode || o.arena_friendly_fire ||
+               o.arena_round_minutes || o.arena_character || o.arena_input_delay_ticks || o.arena_seed ||
                o.arena_test_duel || o.arena_test_desync ||
                o.arena_test_render_stall || o.arena_test_look ||
                o.arena_startup_test != ArenaStartupTest::None ||
@@ -2137,8 +2155,9 @@ int nf_app_main(int argc, wchar_t** argv) {
                 rules.roster[bot_participant(i)].enabled = i < bot_count;
                 assign_team(bot_participant(i), player_count + i);
             }
+            rules.duration_minutes = opt.arena_round_minutes.value_or(0);
             if (opt.arena_test_duel) {
-                rules.duration_minutes = test_bots ? kTcpArenaBotTestMinutes : 5;
+                rules.duration_minutes = tcp_arena_test_duration(rules);
                 rules.team_id = false;
             }
             for (int i = 0; i < player_count; ++i) {
@@ -2960,6 +2979,10 @@ int nf_app_main(int argc, wchar_t** argv) {
                 }
                 if (network_arena->rules().capture_the_flag() && !nf::solo_arena::ctf::ready()) {
                     recover_arena_connection(std::runtime_error("The map needs both Capture the Flag bases and flags."));
+                    continue;
+                }
+                if (network_arena->rules().assault_game() && nf::solo_arena::assault::target() == nullptr) {
+                    recover_arena_connection(std::runtime_error("The map has no target for the selected assault mode."));
                     continue;
                 }
                 const uint32_t first_tick = GameState.frame + 1;

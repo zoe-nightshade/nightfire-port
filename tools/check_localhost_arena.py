@@ -12,6 +12,10 @@ import subprocess
 import time
 
 
+ASSAULT_MODES = ("demolition", "protection")
+TEAM_MODES = ("team-arena", "team-king-of-the-hill", "capture-the-flag", *ASSAULT_MODES)
+
+
 def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Address | None,
              desync: bool, startup: str | None, players: int, characters: list[int],
              fps: list[int] | None, render_stall: bool, input_delay_ticks: int | None,
@@ -68,7 +72,8 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
                     if time.monotonic() >= deadline or any(proc.poll() is not None for _, proc in processes):
                         raise RuntimeError(f"The host did not assign a slot to {peer}")
                     time.sleep(0.05)
-        deadline = time.monotonic() + (180 if bots or players > 2 else 100)
+        timeout = 240 if mode in ASSAULT_MODES else (180 if bots or players > 2 else 100)
+        deadline = time.monotonic() + timeout
         while any(proc.poll() is None for _, proc in processes):
             for peer, proc in processes:
                 if proc.poll() not in (None, expected_exit):
@@ -226,7 +231,7 @@ def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, pl
             if int(spawned) != bots or min(int(moved), int(fired), int(kills)) < 1:
                 raise RuntimeError("The shared match did not exercise bot movement, shooting, and scoring")
             print(f"Bots spawned {spawned}, moved {moved}, fired {fired}, respawned {respawned}, kills {kills}.")
-    if mode in ("team-arena", "team-king-of-the-hill", "capture-the-flag"):
+    if mode in TEAM_MODES:
         teams = dict((slot, "MI6" if index % 2 == 0 else "Phoenix")
                      for index, slot in enumerate(expected_slots + list(range(4, 4 + bots))))
         for run in runs:
@@ -243,6 +248,12 @@ def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, pl
             if any(run.count(f"localhost_flag_{event}") != count
                    for event, count in (("picked_up", 4), ("dropped", 2), ("returned", 2))):
                 raise RuntimeError("The flag fixture did not verify pickups, drops, and returns in both rounds")
+    if mode in ASSAULT_MODES:
+        for run in runs:
+            for event, rounds in (("detonated", ["1", "3"]), ("defended", ["2"]), ("reset", ["2", "3"])):
+                actual = re.findall(rf"^localhost_assault_{event} round=(\d+)$", run, re.MULTILINE)
+                if actual != rounds * 2:
+                    raise RuntimeError(f"The assault fixture did not verify {event} in both matches")
     seen_slots = []
     for index, run in enumerate(runs):
         roster = re.search(r"localhost_peer slot=(\d+) slots=([0-9a-f]+)", run)
@@ -260,7 +271,7 @@ def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, pl
             if f"localhost_ready round={number} tick={first_tick - 1} " not in run:
                 raise RuntimeError(f"Round {number} skipped initial state verification")
             health = "100,100" if bots else "30,30"
-            duration = 1 if bots else 5
+            duration = 1 if bots or mode in ASSAULT_MODES else 5
             if f"localhost_rules round={number} duration={duration} team_id=0 health={health}" not in run:
                 raise RuntimeError(f"Round {number} did not use the host's shared test rules")
         if re.findall(r"localhost_round (\d+)", run) != ["1", "2"]:
@@ -322,7 +333,7 @@ def main() -> None:
     parser.add_argument("--compare-only", action="store_true", help="Compare existing host.log and guest.log")
     parser.add_argument("--desync", action="store_true", help="Verify detection of a deliberate guest-side state change")
     parser.add_argument("--players", type=int, choices=(2, 3, 4), default=2)
-    parser.add_argument("--mode", choices=("arena", "team-arena", "king-of-the-hill", "team-king-of-the-hill", "capture-the-flag"), default="arena")
+    parser.add_argument("--mode", choices=("arena", "team-arena", "king-of-the-hill", "team-king-of-the-hill", "capture-the-flag", *ASSAULT_MODES), default="arena")
     parser.add_argument("--bots", type=int, choices=range(5), default=0)
     parser.add_argument("--characters", type=int, nargs="+", help="Character IDs in host and guest join order")
     parser.add_argument("--startup", choices=("slow", "build", "assets", "state"), help="Exercise a guest startup condition")
@@ -337,6 +348,8 @@ def main() -> None:
         parser.error("Choose --desync or --startup")
     if args.players != 2 and (args.desync or args.startup):
         parser.error("The fault tests use two players")
+    if args.mode in ASSAULT_MODES and (args.players != 2 or args.bots):
+        parser.error("The scripted Demolition and Protection tests need two human players")
     if args.mode in ("king-of-the-hill", "team-king-of-the-hill", "capture-the-flag") and args.players != 2 and not args.bots:
         parser.error("The scripted objective test needs two players")
     if args.mode == "team-arena" and args.players == 3 and not args.bots:

@@ -32,7 +32,7 @@ void validate_setup(const Setup& setup) {
     if (!ResetMap_IsMultiplayerArena(setup.level) ||
         (setup.test_duel && (setup.level != (bots ? kTcpArenaBotTestMap : kTcpArenaSkyrail) ||
                             rules.score_limit != tcp_arena_test_score(rules) ||
-                            rules.duration_minutes != (bots ? kTcpArenaBotTestMinutes : 5)))) {
+                            rules.duration_minutes != tcp_arena_test_duration(rules)))) {
         throw std::runtime_error("Invalid network Arena map or test configuration.");
     }
     if (std::ranges::none_of(kTcpArenaModes, [&](const auto& mode) { return mode.scenario == rules.scenario; })) {
@@ -50,6 +50,9 @@ void validate_setup(const Setup& setup) {
         if (!rules.has_opponents(rules.occupied_slots())) {
             throw std::runtime_error("A team match requires both MI6 and Phoenix.");
         }
+    }
+    if (setup.test_duel && rules.assault_game() && (humans != 2 || bots)) {
+        throw std::runtime_error("The scripted Demolition and Protection tests need two human players.");
     }
     if (setup.test_duel && (rules.hill_game() || rules.capture_the_flag()) && !bots && humans != 2) {
         throw std::runtime_error("The scripted objective test needs two players.");

@@ -31,9 +31,16 @@ inline constexpr std::array kTcpArenaModes{
     TcpArenaMode{"king-of-the-hill", kKingOfTheHillScenario},
     TcpArenaMode{"team-king-of-the-hill", kTeamKingOfTheHillScenario},
     TcpArenaMode{"capture-the-flag", kCaptureTheFlagScenario},
+    TcpArenaMode{"demolition", kDemolitionScenario},
+    TcpArenaMode{"protection", kProtectionScenario},
 };
 
+inline int tcp_arena_test_duration(const Rules& rules) {
+    return rules.assault_game() || rules.bot_count() ? kTcpArenaBotTestMinutes : 5;
+}
+
 inline int tcp_arena_test_score(const Rules& rules) {
+    if (rules.assault_game()) return 2;
     if (rules.bot_count()) return kTcpArenaBotTestScore;
     if (rules.capture_the_flag()) return 1;
     if (rules.scenario == kTeamArenaScenario && std::popcount(rules.human_slots()) == 4) return 3;
