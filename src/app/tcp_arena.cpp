@@ -51,8 +51,8 @@ void validate_setup(const Setup& setup) {
             throw std::runtime_error("A team match requires both MI6 and Phoenix.");
         }
     }
-    if (setup.test_duel && rules.hill_game() && !bots && humans != 2) {
-        throw std::runtime_error("The scripted hill test needs two players.");
+    if (setup.test_duel && (rules.hill_game() || rules.capture_the_flag()) && !bots && humans != 2) {
+        throw std::runtime_error("The scripted objective test needs two players.");
     }
     if (setup.test_duel && rules.scenario == kTeamArenaScenario && !bots && (humans == 3 || rules.friendly_fire)) {
         throw std::runtime_error("The scripted team duel needs two or four players and friendly fire off.");

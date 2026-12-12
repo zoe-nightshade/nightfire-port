@@ -14,6 +14,7 @@ struct Round;
 namespace ctf {
 
 void reset();
+bool ready();
 void register_marker(uint32_t kind, uint32_t team, _VECTOR* pos, _VECTOR* rot, celglist_tag* model);
 void update(Round& match, float ticks);
 void drop_carried_flag(int slot, obj_tag* carrier);

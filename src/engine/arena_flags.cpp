@@ -38,10 +38,6 @@ std::array<Flag, 2> flags;
 
 Flag& flag_for(Team team) { return flags[int(team)]; }
 
-bool ready() {
-    return flags[0].model != nullptr && flags[0].base != nullptr && flags[1].model != nullptr && flags[1].base != nullptr;
-}
-
 void notice(PcText label, Team team, uint32_t sound) {
     if (char* message = Txt_GetStringFromHeap(0)) {
         std::snprintf(message, kStringHeapSize, PcText_Get(label), team_name(team));
@@ -102,6 +98,10 @@ void update_flag(Team team, Round& match, float ticks) {
 }
 
 }  // namespace
+
+bool ready() {
+    return flags[0].model != nullptr && flags[0].base != nullptr && flags[1].model != nullptr && flags[1].base != nullptr;
+}
 
 obj_tag* bot_goal(int slot, bool in_combat) {
     if (!ready()) return nullptr;

@@ -30,10 +30,12 @@ inline constexpr std::array kTcpArenaModes{
     TcpArenaMode{"team-arena", kTeamArenaScenario},
     TcpArenaMode{"king-of-the-hill", kKingOfTheHillScenario},
     TcpArenaMode{"team-king-of-the-hill", kTeamKingOfTheHillScenario},
+    TcpArenaMode{"capture-the-flag", kCaptureTheFlagScenario},
 };
 
 inline int tcp_arena_test_score(const Rules& rules) {
     if (rules.bot_count()) return kTcpArenaBotTestScore;
+    if (rules.capture_the_flag()) return 1;
     if (rules.scenario == kTeamArenaScenario && std::popcount(rules.human_slots()) == 4) return 3;
     return 2;
 }

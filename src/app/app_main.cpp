@@ -45,7 +45,7 @@
 //   --solo-arena <hash>   abre uma arena solo do disco com um bot nas fases compatíveis
 //   --arena-host <porta|IP:porta> / --arena-join <porta|IP:porta>: Arena TCP
 //   --arena-players <2|3|4>: total de jogadores definido pelo host (padrão 2)
-//   --arena-mode <nome>: arena, team-arena, king-of-the-hill, team-king-of-the-hill
+//   --arena-mode <nome>: arena, team-arena, king-of-the-hill, team-king-of-the-hill, capture-the-flag
 //   --arena-friendly-fire: permite dano entre membros da mesma equipe
 //   --arena-bots <0|1|2|3|4>: bots na partida, definidos pelo host (padrão 0)
 //   --arena-input-delay-ticks <0-15>: atraso de entrada em ticks definido pelo host (padrão 0)
@@ -2956,6 +2956,10 @@ int nf_app_main(int argc, wchar_t** argv) {
                 }
                 if (network_arena->rules().hill_game() && nf::solo_arena::hill::marker() == nullptr) {
                     recover_arena_connection(std::runtime_error("The map has no King of the Hill zone."));
+                    continue;
+                }
+                if (network_arena->rules().capture_the_flag() && !nf::solo_arena::ctf::ready()) {
+                    recover_arena_connection(std::runtime_error("The map needs both Capture the Flag bases and flags."));
                     continue;
                 }
                 const uint32_t first_tick = GameState.frame + 1;

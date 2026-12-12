@@ -9,6 +9,7 @@
 
 #include "app/tcp_arena.h"
 #include "engine/anim.h"
+#include "engine/arena_flags.h"
 #include "engine/arena_hill.h"
 #include "engine/drone.h"
 #include "engine/player.h"
@@ -67,6 +68,42 @@ void stage_hill_test(uint32_t step) {
     }
 }
 
+void stand_near_flag_marker(int slot, const obj_tag* marker) {
+    check(marker != nullptr, "Localhost Capture the Flag: an objective marker is missing.");
+    _VECTOR position = marker->pos;
+    position.y += 1.5f;
+    stand_at(slot, position);
+}
+
+void stage_flag_test(uint32_t step) {
+    switch (step) {
+        case 150: case 510: stand_near_flag_marker(kTcpArenaGuest, ctf::flag_object(Team::MI6)); break;
+        case 350: stand_near_flag_marker(kDefaultHuman, ctf::flag_object(Team::MI6)); break;
+        case 520: stand_near_flag_marker(kTcpArenaGuest, ctf::bot_goal(kTcpArenaGuest, false)); break;
+    }
+}
+
+void verify_flag_test(const Round& match, uint32_t step) {
+    switch (step) {
+        case 155: case 515:
+            check(ctf::flag_carrier(Team::MI6) == kTcpArenaGuest,
+                  "Localhost Capture the Flag: Phoenix did not pick up the MI6 flag.");
+            std::puts("localhost_flag_picked_up");
+            break;
+        case 325:
+            check(match.deaths[kTcpArenaGuest] == 1 && ctf::flag_carrier(Team::MI6) == kNoAgent &&
+                      ctf::flag_return_ticks(Team::MI6) > 0 && match.team_scores == std::array{0, 0},
+                  "Localhost Capture the Flag: the carrier's death did not drop the flag without a team point.");
+            std::puts("localhost_flag_dropped");
+            break;
+        case 355:
+            check(ctf::flag_carrier(Team::MI6) == kNoAgent && ctf::flag_return_ticks(Team::MI6) == 0,
+                  "Localhost Capture the Flag: MI6 did not return its dropped flag.");
+            std::puts("localhost_flag_returned");
+            break;
+    }
+}
+
 uint32_t movement_step(int order) { return 30 + 18 * uint32_t(order); }
 
 bool shooting(uint32_t tick, uint32_t first) {
@@ -79,6 +116,11 @@ LocalhostDuel::LocalhostDuel(uint32_t first_tick, int player_count, int bot_coun
     : first_tick_(first_tick), player_count_(player_count), bot_count_(bot_count),
       exchange_count_(bot_count || rules().hill_game() ? 0 : player_count + 1) {
     if (exchange_count_ == 0) return;
+    if (rules().capture_the_flag()) {
+        exchange_count_ = 1;
+        exchanges_[0] = {kDefaultHuman, kTcpArenaGuest, 180, 210};
+        return;
+    }
     if (player_count_ == 2) {
         exchanges_[0] = {kDefaultHuman, kTcpArenaGuest, 70, 100};
         exchanges_[1] = {kTcpArenaGuest, kDefaultHuman, 400, 430};
@@ -100,6 +142,7 @@ void LocalhostDuel::before_tick(uint32_t tick) {
     const uint32_t step = tick - first_tick_;
     if (step == 0) face_each_other(kDefaultHuman, kTcpArenaGuest);
     if (rules().hill_game()) stage_hill_test(step);
+    if (rules().capture_the_flag()) stage_flag_test(step);
     for (int i = 0; i < exchange_count_; ++i) {
         const auto& exchange = exchanges_[i];
         if (step == exchange.setup_step) {
@@ -118,7 +161,8 @@ void LocalhostDuel::before_tick(uint32_t tick) {
                 if (auto* obj = live_agent(slot)) Player_StandAtNewPosition(obj, &waiting[position++], &rotation, 0);
             }
         }
-        if (player_count_ <= 2 || step < exchange.fire_step || step >= exchange.fire_step + 110) continue;
+        if (step < exchange.fire_step || step >= exchange.fire_step + 110) continue;
+        if (player_count_ <= 2 && !rules().capture_the_flag()) continue;
         auto* shooter = live_agent(exchange.shooter);
         auto* target = live_agent(exchange.target);
         if (!shooter || !target) continue;
@@ -206,6 +250,10 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
                     bits(obj->pos.x), bits(obj->pos.y), bits(obj->pos.z), bits(drone->health),
                     drone->skin, unsigned(drone->clip), drone->last_shot);
     }
+    if (match.capture_the_flag()) {
+        std::printf(" flags=%d,%d return=%08x,%08x", ctf::flag_carrier(Team::MI6), ctf::flag_carrier(Team::Phoenix),
+                    bits(ctf::flag_return_ticks(Team::MI6)), bits(ctf::flag_return_ticks(Team::Phoenix)));
+    }
     if (match.hill_game()) {
         std::printf(" hill=%d,%d progress=%08x,%08x", match.hill_points[kDefaultHuman], match.hill_points[kTcpArenaGuest],
                     bits(match.hill_ticks[kDefaultHuman]), bits(match.hill_ticks[kTcpArenaGuest]));
@@ -242,6 +290,10 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
             std::printf("localhost_hill_contested points=1,1\n");
         }
     }
+    if (match.capture_the_flag() && !bot_count_) {
+        limit = 650;
+        verify_flag_test(match, step);
+    }
     check(step < limit, "Localhost Arena: the test match did not finish.");
     if (!match.finished()) return false;
     if (bot_count_) {
@@ -258,6 +310,11 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
               "Localhost Arena: bots did not spawn, move, fire, and score.");
         std::printf("localhost_bots tick=%u spawned=%d moved=%d fired=%d respawned=%d kills=%d\n",
                     tick, spawned, moved, fired, respawned, kills);
+    } else if (match.capture_the_flag()) {
+        check(match.winning_team() == Team::Phoenix && match.team_scores[int(Team::Phoenix)] == 1 &&
+                  match.team_scores[int(Team::MI6)] == 0 && match.captures[kTcpArenaGuest] == 1 &&
+                  saw_respawn_[1] && ctf::flag_carrier(Team::MI6) == kNoAgent,
+              "Localhost Capture the Flag: the respawned player did not win by capturing the flag.");
     } else if (match.hill_game()) {
         const bool winner = match.team_game() ? match.winning_team() == Team::MI6 : match.winner() == kDefaultHuman;
         check(winner && match.hill_points[kDefaultHuman] == 2 && match.hill_points[kTcpArenaGuest] == 1 &&
@@ -286,6 +343,10 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
     print_scores(match.score);
     std::printf(" deaths=");
     print_scores(match.deaths);
+    if (match.capture_the_flag()) {
+        std::printf(" captures=");
+        print_scores(match.captures);
+    }
     if (match.hill_game()) {
         std::printf(" hill=%d,%d", match.hill_points[kDefaultHuman], match.hill_points[kTcpArenaGuest]);
     }
