@@ -226,15 +226,18 @@ def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, pl
             if int(spawned) != bots or min(int(moved), int(fired), int(kills)) < 1:
                 raise RuntimeError("The shared match did not exercise bot movement, shooting, and scoring")
             print(f"Bots spawned {spawned}, moved {moved}, fired {fired}, respawned {respawned}, kills {kills}.")
-    if mode == "team-arena":
+    if mode in ("team-arena", "team-king-of-the-hill"):
         teams = dict((slot, "MI6" if index % 2 == 0 else "Phoenix")
                      for index, slot in enumerate(expected_slots + list(range(4, 4 + bots))))
         for run in runs:
             assigned = {int(slot): team for slot, team in re.findall(r"^Arena team: slot=(\d+) team=(\w+)$", run, re.MULTILINE)}
             if assigned != teams or f"Arena mode: {mode}." not in run:
                 raise RuntimeError("A peer did not load the shared team assignments")
-            if not bots and players == 4 and run.count("localhost_friendly_fire blocked") != 2:
+            if mode == "team-arena" and not bots and players == 4 and run.count("localhost_friendly_fire blocked") != 2:
                 raise RuntimeError("The four-player fixture did not verify friendly fire in both rounds")
+    if mode.endswith("king-of-the-hill") and not bots:
+        if any(run.count("localhost_hill_contested points=1,1") != 2 for run in runs):
+            raise RuntimeError("The hill fixture did not verify contested scoring in both rounds")
     seen_slots = []
     for index, run in enumerate(runs):
         roster = re.search(r"localhost_peer slot=(\d+) slots=([0-9a-f]+)", run)
@@ -314,7 +317,7 @@ def main() -> None:
     parser.add_argument("--compare-only", action="store_true", help="Compare existing host.log and guest.log")
     parser.add_argument("--desync", action="store_true", help="Verify detection of a deliberate guest-side state change")
     parser.add_argument("--players", type=int, choices=(2, 3, 4), default=2)
-    parser.add_argument("--mode", choices=("arena", "team-arena"), default="arena")
+    parser.add_argument("--mode", choices=("arena", "team-arena", "king-of-the-hill", "team-king-of-the-hill"), default="arena")
     parser.add_argument("--bots", type=int, choices=range(5), default=0)
     parser.add_argument("--characters", type=int, nargs="+", help="Character IDs in host and guest join order")
     parser.add_argument("--startup", choices=("slow", "build", "assets", "state"), help="Exercise a guest startup condition")
@@ -329,6 +332,8 @@ def main() -> None:
         parser.error("Choose --desync or --startup")
     if args.players != 2 and (args.desync or args.startup):
         parser.error("The fault tests use two players")
+    if args.mode.endswith("king-of-the-hill") and args.players != 2 and not args.bots:
+        parser.error("The scripted hill test needs two players")
     if args.mode == "team-arena" and args.players == 3 and not args.bots:
         parser.error("The scripted team duel needs two or four players")
     if args.fps and (len(args.fps) != args.players or any(not 10 <= cap <= 1000 for cap in args.fps)):

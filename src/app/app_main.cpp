@@ -45,7 +45,7 @@
 //   --solo-arena <hash>   abre uma arena solo do disco com um bot nas fases compatíveis
 //   --arena-host <porta|IP:porta> / --arena-join <porta|IP:porta>: Arena TCP
 //   --arena-players <2|3|4>: total de jogadores definido pelo host (padrão 2)
-//   --arena-mode <arena|team-arena>: modo de jogo definido pelo host (padrão arena)
+//   --arena-mode <nome>: arena, team-arena, king-of-the-hill, team-king-of-the-hill
 //   --arena-friendly-fire: permite dano entre membros da mesma equipe
 //   --arena-bots <0|1|2|3|4>: bots na partida, definidos pelo host (padrão 0)
 //   --arena-input-delay-ticks <0-15>: atraso de entrada em ticks definido pelo host (padrão 0)
@@ -2130,8 +2130,6 @@ int nf_app_main(int argc, wchar_t** argv) {
             rules.friendly_fire = opt.arena_friendly_fire;
             rules.seed = opt.arena_seed.value_or(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()));
             const int player_count = opt.arena_players.value_or(2);
-            const int test_score = rules.team_game() && player_count == 4 ? 3 : 2;
-            rules.score_limit = opt.arena_test_duel ? (test_bots ? kTcpArenaBotTestScore : test_score) : opt.arena_score_limit;
             const auto assign_team = [&](int slot, int order) {
                 if (rules.team_game()) rules.roster[slot].team = order % 2 == 0 ? Team::MI6 : Team::Phoenix;
             };
@@ -2150,6 +2148,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                 rules.human_controls[slot] = HumanControlOptions{};
                 if (opt.arena_test_duel && !test_bots) rules.roster[slot].health = 30;
             }
+            rules.score_limit = opt.arena_test_duel ? tcp_arena_test_score(rules) : opt.arena_score_limit;
             try {
                 install_disc(found.source);
                 uint32_t character = opt.arena_character.value_or(0);
@@ -2954,6 +2953,10 @@ int nf_app_main(int argc, wchar_t** argv) {
                         recover_arena_connection(std::runtime_error("The map has insufficient team spawn points."));
                         continue;
                     }
+                }
+                if (network_arena->rules().hill_game() && nf::solo_arena::hill::marker() == nullptr) {
+                    recover_arena_connection(std::runtime_error("The map has no King of the Hill zone."));
+                    continue;
                 }
                 const uint32_t first_tick = GameState.frame + 1;
                 if (localhost_round == 0 && opt.arena_startup_test == ArenaStartupTest::SlowLoad) {

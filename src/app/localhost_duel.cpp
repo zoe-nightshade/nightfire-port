@@ -9,6 +9,7 @@
 
 #include "app/tcp_arena.h"
 #include "engine/anim.h"
+#include "engine/arena_hill.h"
 #include "engine/drone.h"
 #include "engine/player.h"
 #include "engine/player_weapon.h"
@@ -37,6 +38,35 @@ void face_each_other(int shooter, int target) {
     }
 }
 
+void stand_at(int slot, _VECTOR position) {
+    auto* player = live_agent(slot);
+    check(player != nullptr, "Localhost objective: the test player is not alive.");
+    _VECTOR rotation{};
+    Player_StandAtNewPosition(player, &position, &rotation, 0);
+}
+
+void place_hill_player(int slot, float side) {
+    const auto* marker = hill::marker();
+    check(marker && marker->glist != nullptr, "Localhost hill: the map has no hill.");
+    const auto& low = marker->glist->box_min;
+    const auto& high = marker->glist->box_max;
+    _VECTOR position = marker->pos;
+    position.x += (low.x + high.x) * 0.5f + side * (high.x - low.x) * 0.2f;
+    position.y += 1.5f;
+    position.z += (low.z + high.z) * 0.5f;
+    stand_at(slot, position);
+}
+
+void stage_hill_test(uint32_t step) {
+    constexpr _VECTOR away{29.451f, 1.130f, 73.102f, 1.0f};
+    switch (step) {
+        case 150: case 360: place_hill_player(kDefaultHuman, -1.0f); break;
+        case 210: place_hill_player(kTcpArenaGuest, 1.0f); break;
+        case 300: stand_at(kDefaultHuman, away); break;
+        case 535: stand_at(kTcpArenaGuest, away); break;
+    }
+}
+
 uint32_t movement_step(int order) { return 30 + 18 * uint32_t(order); }
 
 bool shooting(uint32_t tick, uint32_t first) {
@@ -47,8 +77,8 @@ bool shooting(uint32_t tick, uint32_t first) {
 
 LocalhostDuel::LocalhostDuel(uint32_t first_tick, int player_count, int bot_count)
     : first_tick_(first_tick), player_count_(player_count), bot_count_(bot_count),
-      exchange_count_(bot_count ? 0 : player_count + 1) {
-    if (bot_count_) return;
+      exchange_count_(bot_count || rules().hill_game() ? 0 : player_count + 1) {
+    if (exchange_count_ == 0) return;
     if (player_count_ == 2) {
         exchanges_[0] = {kDefaultHuman, kTcpArenaGuest, 70, 100};
         exchanges_[1] = {kTcpArenaGuest, kDefaultHuman, 400, 430};
@@ -69,6 +99,7 @@ void LocalhostDuel::before_tick(uint32_t tick) {
     if (bot_count_) return;
     const uint32_t step = tick - first_tick_;
     if (step == 0) face_each_other(kDefaultHuman, kTcpArenaGuest);
+    if (rules().hill_game()) stage_hill_test(step);
     for (int i = 0; i < exchange_count_; ++i) {
         const auto& exchange = exchanges_[i];
         if (step == exchange.setup_step) {
@@ -175,6 +206,10 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
                     bits(obj->pos.x), bits(obj->pos.y), bits(obj->pos.z), bits(drone->health),
                     drone->skin, unsigned(drone->clip), drone->last_shot);
     }
+    if (match.hill_game()) {
+        std::printf(" hill=%d,%d progress=%08x,%08x", match.hill_points[kDefaultHuman], match.hill_points[kTcpArenaGuest],
+                    bits(match.hill_ticks[kDefaultHuman]), bits(match.hill_ticks[kTcpArenaGuest]));
+    }
     if (match.team_game()) {
         std::printf(" teams=%d,%d team_winner=%d", match.team_scores[int(Team::MI6)],
                     match.team_scores[int(Team::Phoenix)], int(match.winning_team()));
@@ -191,7 +226,22 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
               "Localhost Team Arena: friendly fire was not blocked.");
         std::printf("localhost_friendly_fire blocked\n");
     }
-    const uint32_t limit = bot_count_ ? kTcpArenaBotTestMinutes * 60 * 60 + 120 : exchanges_[exchange_count_ - 1].fire_step + 120;
+    uint32_t limit = kTcpArenaBotTestMinutes * 60 * 60 + 120;
+    if (exchange_count_ != 0) limit = exchanges_[exchange_count_ - 1].fire_step + 120;
+    if (match.hill_game() && !bot_count_) {
+        limit = 950;
+        if (step == 320) {
+            const auto* player = live_agent(kDefaultHuman);
+            check(player && !hill::contains(player->sphere) && match.hill_ticks[kDefaultHuman] > 0 &&
+                      match.hill_ticks[kDefaultHuman] < kHillPointTicks && match.hill_ticks[kTcpArenaGuest] > 0,
+                  "Localhost hill: expected partial progress after leaving the zone.");
+        }
+        if (step == 520) {
+            check(match.hill_points[kDefaultHuman] == 1 && match.hill_points[kTcpArenaGuest] == 1 && !match.finished(),
+                  "Localhost hill: both opponents should score while contesting the hill.");
+            std::printf("localhost_hill_contested points=1,1\n");
+        }
+    }
     check(step < limit, "Localhost Arena: the test match did not finish.");
     if (!match.finished()) return false;
     if (bot_count_) {
@@ -208,6 +258,11 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
               "Localhost Arena: bots did not spawn, move, fire, and score.");
         std::printf("localhost_bots tick=%u spawned=%d moved=%d fired=%d respawned=%d kills=%d\n",
                     tick, spawned, moved, fired, respawned, kills);
+    } else if (match.hill_game()) {
+        const bool winner = match.team_game() ? match.winning_team() == Team::MI6 : match.winner() == kDefaultHuman;
+        check(winner && match.hill_points[kDefaultHuman] == 2 && match.hill_points[kTcpArenaGuest] == 1 &&
+                  match.score[kDefaultHuman] == 0 && match.score[kTcpArenaGuest] == 0,
+              "Localhost hill: unexpected winner or objective score.");
     } else {
         if (match.team_game()) {
             check(match.winning_team() == Team::MI6 && match.team_scores[int(Team::MI6)] == match.score_limit &&
@@ -231,6 +286,9 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
     print_scores(match.score);
     std::printf(" deaths=");
     print_scores(match.deaths);
+    if (match.hill_game()) {
+        std::printf(" hill=%d,%d", match.hill_points[kDefaultHuman], match.hill_points[kTcpArenaGuest]);
+    }
     if (match.team_game()) {
         std::printf(" teams=%d,%d team_winner=%d", match.team_scores[int(Team::MI6)],
                     match.team_scores[int(Team::Phoenix)], int(match.winning_team()));

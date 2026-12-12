@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <memory>
 #include <string_view>
@@ -27,7 +28,15 @@ struct TcpArenaMode {
 inline constexpr std::array kTcpArenaModes{
     TcpArenaMode{"arena", kArenaScenario},
     TcpArenaMode{"team-arena", kTeamArenaScenario},
+    TcpArenaMode{"king-of-the-hill", kKingOfTheHillScenario},
+    TcpArenaMode{"team-king-of-the-hill", kTeamKingOfTheHillScenario},
 };
+
+inline int tcp_arena_test_score(const Rules& rules) {
+    if (rules.bot_count()) return kTcpArenaBotTestScore;
+    if (rules.scenario == kTeamArenaScenario && std::popcount(rules.human_slots()) == 4) return 3;
+    return 2;
+}
 
 // Sets up a host-relayed match and owns its TCP transport and session.
 class TcpArena {

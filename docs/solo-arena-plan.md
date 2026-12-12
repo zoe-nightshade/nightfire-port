@@ -131,6 +131,8 @@ Add `--arena-bots 4` to the host command to include four bots. The host can set 
 
 For Team Arena, add `--arena-mode team-arena` to the host command. The host and guests alternate between MI6 and Phoenix in join order, then bots fill the remaining seats in the same order. Guests inherit the selected mode, teams, and rules. Friendly fire defaults to off. Add `--arena-friendly-fire` to a team match to enable it.
 
+Use `--arena-mode king-of-the-hill` for free-for-all or `--arena-mode team-king-of-the-hill` for team play. The selected map must have a hill. Both use the same hill scoring as local multiplayer.
+
 Every player can choose **Play again** on the results screen to replay with the same setup and seed. The rematch starts once everyone has agreed. During a match, Escape or the controller's Start button opens the leave confirmation while the match continues. If one player leaves or disconnects, the session ends and the remaining players return to the main menu.
 
 The app starts collecting mapped local input once all participants have loaded and verified the same initial state. Input submission and simulation run on a 60 Hz schedule independent of the render cap. The app polls the network and collects input between capped frames. When processing falls behind, each pass can submit up to four inputs and execute up to four ready ticks in order. Each step waits for every human player's input and for the local player's input to be sent. Each app simulates the bots from the shared setup and current match state. The 32-tick submission limit bounds the input queue. Rendering and simulation still share an application thread, so a blocking frame can briefly postpone both.
@@ -150,6 +152,8 @@ Run `python3 tools/check_localhost_arena.py "$nightfire" "$disc" --logs build/lo
 Add `--players 3` or `--players 4` to run a full match and rematch with more instances. The checker compares all traces and scores, verifies distinct assigned slots, and checks that everyone returns to the menu when a guest leaves. Supply `--characters 0 1 2 3` with `--players 4` to exercise four different character selections and verify each model loads in both rounds.
 
 Use `--mode team-arena --players 4` in the checker to verify a 2v2 match and rematch. The fixture tests shots against a teammate, enemy kills, team spawn groups, respawns, and the final team score.
+
+Use `--mode king-of-the-hill` or `--mode team-king-of-the-hill` in the checker to verify both opponents scoring on a contested hill, progress carrying over between visits, and the 2–1 final result.
 
 Add `--bots 2` or `--players 4 --bots 4` to check a match and rematch with bots. The checker compares bot characters, movement, shooting, deaths, respawns, and scores on every peer.
 
