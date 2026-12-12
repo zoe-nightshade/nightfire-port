@@ -46,7 +46,7 @@
 //   --arena-host <porta|IP:porta> / --arena-join <porta|IP:porta>: Arena TCP
 //   --arena-players <2|3|4>: total de jogadores definido pelo host (padrão 2)
 //   --arena-mode <nome>: arena, team-arena, king-of-the-hill, team-king-of-the-hill, capture-the-flag,
-//                       demolition, protection
+//                       demolition, protection, uplink, industrial-espionage, goldeneye-strike
 //   --arena-round-minutes <1-60>: duração de cada round de Demolition ou Protection
 //   --arena-mini-vehicles <off|tanks|helicopters|random>: veículos definidos pelo host
 //   --arena-friendly-fire: permite dano entre membros da mesma equipe
@@ -2995,6 +2995,20 @@ int nf_app_main(int argc, wchar_t** argv) {
                 }
                 if (network_arena->rules().assault_game() && nf::solo_arena::assault::target() == nullptr) {
                     recover_arena_connection(std::runtime_error("The map has no target for the selected assault mode."));
+                    continue;
+                }
+                const auto& rules = network_arena->rules();
+                if (rules.uplink_game() && nf::solo_arena::uplink::dish_object(nf::solo_arena::kUplinkDishCount - 1) == nullptr) {
+                    recover_arena_connection(std::runtime_error("The map needs three Uplink dishes."));
+                    continue;
+                }
+                if (rules.espionage_game() && nf::solo_arena::espionage::disc_object() == nullptr) {
+                    recover_arena_connection(std::runtime_error("The map needs the Industrial Espionage disc and terminals."));
+                    continue;
+                }
+                if (rules.goldeneye_game() && (nf::solo_arena::goldeneye::key_object(0) == nullptr ||
+                                               nf::solo_arena::goldeneye::key_object(1) == nullptr)) {
+                    recover_arena_connection(std::runtime_error("The map needs both GoldenEye Strike key halves."));
                     continue;
                 }
                 const uint32_t first_tick = GameState.frame + 1;

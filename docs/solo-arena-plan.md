@@ -139,6 +139,8 @@ Use `--arena-mode demolition` to attack as MI6 or `--arena-mode protection` to d
 
 Add `--arena-mini-vehicles tanks`, `helicopters`, or `random` to the host command to enable mini-vehicles. They default to off. Use Action to take or leave remote control, and use the mouse or look controls to aim. Random assigns each placement from the shared match seed.
 
+Use `--arena-mode uplink`, `industrial-espionage`, or `goldeneye-strike` for dish control, disc deliveries, or the orbital strike. The map needs the objective placements for the selected mode.
+
 Every player can choose **Play again** on the results screen to replay with the same setup and seed. The rematch starts once everyone has agreed. During a match, Escape or the controller's Start button opens the leave confirmation while the match continues. If one player leaves or disconnects, the session ends and the remaining players return to the main menu.
 
 The app starts collecting mapped local input once all participants have loaded and verified the same initial state. Input submission and simulation run on a 60 Hz schedule independent of the render cap. The app polls the network and collects input between capped frames. When processing falls behind, each pass can submit up to four inputs and execute up to four ready ticks in order. Each step waits for every human player's input and for the local player's input to be sent. Each app simulates the bots from the shared setup and current match state. The 32-tick submission limit bounds the input queue. Rendering and simulation still share an application thread, so a blocking frame can briefly postpone both.
@@ -166,6 +168,8 @@ Use `--mode capture-the-flag` in the checker to exercise pickup, a carrier dying
 Use `--mode demolition` or `--mode protection` to test both sides of the assault rules. Two human instances exchange weapon selection and firing inputs. The checker verifies a satchel detonation, a defender win after the full one-minute round, fresh loadouts and a restored dish between rounds, and a 2–1 match followed by a rematch.
 
 Use `--vehicles tanks` or `--vehicles helicopters` in the checker to verify guest control, steering and aiming, both weapons, exit, and reappearance at the original placement.
+
+The checker also accepts `--mode uplink`, `--mode industrial-espionage`, and `--mode goldeneye-strike`. It checks Uplink ownership and score income, a dropped disc and the delivery weapon reward, and a completed key that calls a strike and resets both halves.
 
 Add `--bots 2` or `--players 4 --bots 4` to check a match and rematch with bots. The checker compares bot characters, movement, shooting, deaths, respawns, and scores on every peer.
 

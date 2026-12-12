@@ -13,7 +13,13 @@ import time
 
 
 ASSAULT_MODES = ("demolition", "protection")
-TEAM_MODES = ("team-arena", "team-king-of-the-hill", "capture-the-flag", *ASSAULT_MODES)
+DISC_MODES = ("uplink", "industrial-espionage", "goldeneye-strike")
+TEAM_MODES = ("team-arena", "team-king-of-the-hill", "capture-the-flag", *ASSAULT_MODES, *DISC_MODES)
+MODE_EVENTS = {
+    "uplink": ("uplink_controlled",),
+    "industrial-espionage": ("espionage_dropped", "espionage_rewarded"),
+    "goldeneye-strike": ("goldeneye_targeted",),
+}
 
 
 def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Address | None,
@@ -256,6 +262,10 @@ def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, pl
                 actual = re.findall(rf"^localhost_assault_{event} round=(\d+)$", run, re.MULTILINE)
                 if actual != rounds * 2:
                     raise RuntimeError(f"The assault fixture did not verify {event} in both matches")
+    if not bots:
+        for event in MODE_EVENTS.get(mode, ()):
+            if any(run.count(f"localhost_{event}") != 2 for run in runs):
+                raise RuntimeError(f"The {mode} fixture did not verify {event} in both matches")
     if vehicles != "off":
         for run in runs:
             if f"Arena mini-vehicles: {vehicles}." not in run or any(
@@ -340,7 +350,7 @@ def main() -> None:
     parser.add_argument("--compare-only", action="store_true", help="Compare existing host.log and guest.log")
     parser.add_argument("--desync", action="store_true", help="Verify detection of a deliberate guest-side state change")
     parser.add_argument("--players", type=int, choices=(2, 3, 4), default=2)
-    parser.add_argument("--mode", choices=("arena", "team-arena", "king-of-the-hill", "team-king-of-the-hill", "capture-the-flag", *ASSAULT_MODES), default="arena")
+    parser.add_argument("--mode", choices=("arena", "team-arena", "king-of-the-hill", "team-king-of-the-hill", "capture-the-flag", *ASSAULT_MODES, *DISC_MODES), default="arena")
     parser.add_argument("--vehicles", choices=("off", "tanks", "helicopters"), default="off")
     parser.add_argument("--bots", type=int, choices=range(5), default=0)
     parser.add_argument("--characters", type=int, nargs="+", help="Character IDs in host and guest join order")
@@ -360,7 +370,7 @@ def main() -> None:
         parser.error("The mini-vehicle test uses two human players in Arena")
     if args.mode in ASSAULT_MODES and (args.players != 2 or args.bots):
         parser.error("The scripted Demolition and Protection tests need two human players")
-    if args.mode in ("king-of-the-hill", "team-king-of-the-hill", "capture-the-flag") and args.players != 2 and not args.bots:
+    if args.mode in ("king-of-the-hill", "team-king-of-the-hill", "capture-the-flag", *DISC_MODES) and args.players != 2 and not args.bots:
         parser.error("The scripted objective test needs two players")
     if args.mode == "team-arena" and args.players == 3 and not args.bots:
         parser.error("The scripted team duel needs two or four players")

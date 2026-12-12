@@ -1,5 +1,6 @@
 #include "app/localhost_duel.h"
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdio>
@@ -10,6 +11,9 @@
 #include "app/tcp_arena.h"
 #include "engine/anim.h"
 #include "engine/arena_assault.h"
+#include "engine/arena_espionage.h"
+#include "engine/arena_goldeneye.h"
+#include "engine/arena_uplink.h"
 #include "engine/arena_flags.h"
 #include "engine/arena_hill.h"
 #include "engine/bullet.h"
@@ -72,8 +76,8 @@ void stage_hill_test(uint32_t step) {
     }
 }
 
-void stand_near_flag_marker(int slot, const obj_tag* marker) {
-    check(marker != nullptr, "Localhost Capture the Flag: an objective marker is missing.");
+void stand_near_marker(int slot, const obj_tag* marker) {
+    check(marker != nullptr, "Localhost objective: the map is missing a marker.");
     _VECTOR position = marker->pos;
     position.y += 1.5f;
     stand_at(slot, position);
@@ -81,9 +85,9 @@ void stand_near_flag_marker(int slot, const obj_tag* marker) {
 
 void stage_flag_test(uint32_t step) {
     switch (step) {
-        case 150: case 510: stand_near_flag_marker(kTcpArenaGuest, ctf::flag_object(Team::MI6)); break;
-        case 350: stand_near_flag_marker(kDefaultHuman, ctf::flag_object(Team::MI6)); break;
-        case 520: stand_near_flag_marker(kTcpArenaGuest, ctf::bot_goal(kTcpArenaGuest, false)); break;
+        case 150: case 510: stand_near_marker(kTcpArenaGuest, ctf::flag_object(Team::MI6)); break;
+        case 350: stand_near_marker(kDefaultHuman, ctf::flag_object(Team::MI6)); break;
+        case 520: stand_near_marker(kTcpArenaGuest, ctf::bot_goal(kTcpArenaGuest, false)); break;
     }
 }
 
@@ -105,6 +109,75 @@ void verify_flag_test(const Round& match, uint32_t step) {
                   "Localhost Capture the Flag: MI6 did not return its dropped flag.");
             std::puts("localhost_flag_returned");
             break;
+    }
+}
+
+
+void stage_uplink_test(uint32_t step) {
+    switch (step) {
+        case 130: stand_near_marker(kDefaultHuman, uplink::dish_object(0)); break;
+        case 200: stand_at(kDefaultHuman, {29.451f, 1.130f, 73.102f, 1.0f}); break;
+        case 230: stand_near_marker(kTcpArenaGuest, uplink::dish_object(0)); break;
+        case 265: stand_near_marker(kTcpArenaGuest, uplink::dish_object(1)); break;
+    }
+}
+
+void verify_uplink_test(uint32_t step) {
+    if (step == 215) {
+        check(uplink::owner(0) == Team::MI6 && round().uplink_ticks[kDefaultHuman] > 75.0f,
+              "Localhost Uplink: the first dish stopped scoring after its owner left.");
+    }
+    if (step == 275) {
+        check(uplink::owner(0) == Team::Phoenix && uplink::owner(1) == Team::Phoenix &&
+                  uplink::owner(2) == Team::None,
+              "Localhost Uplink: Phoenix did not steal the first dish and take a second.");
+        std::puts("localhost_uplink_controlled");
+    }
+}
+
+int weapon_count(int slot) {
+    auto* agent = live_agent(slot);
+    check(agent != nullptr, "Localhost Industrial Espionage: missing disc runner.");
+    return int(std::ranges::count_if(bloke_of(agent)->weapons, [](const auto& weapon) { return weapon.have != 0; }));
+}
+
+void stage_espionage_test(uint32_t step) {
+    switch (step) {
+        case 150: case 510: case 580: stand_near_marker(kTcpArenaGuest, espionage::disc_object()); break;
+        case 520: case 600: stand_near_marker(kTcpArenaGuest, espionage::terminal_object(Team::Phoenix)); break;
+    }
+}
+
+void verify_espionage_test(uint32_t step, int weapons_before) {
+    if (step == 325) {
+        check(espionage::carrier() == kNoAgent && espionage::disc_return_ticks() > 0.0f,
+              "Localhost Industrial Espionage: the carrier did not drop the disc on death.");
+        std::puts("localhost_espionage_dropped");
+    }
+    if (step == 550) {
+        check(round().captures[kTcpArenaGuest] == 1 && espionage::carrier() == kNoAgent &&
+                  espionage::spawn_index() >= 0 && weapon_count(kTcpArenaGuest) == weapons_before + 1,
+              "Localhost Industrial Espionage: delivery did not spawn a disc and unlock a weapon.");
+        std::puts("localhost_espionage_rewarded");
+    }
+}
+
+void stage_goldeneye_test(uint32_t step) {
+    if (step == 150) stand_near_marker(kDefaultHuman, goldeneye::key_object(0));
+    if (step == 200) stand_near_marker(kDefaultHuman, goldeneye::key_object(1));
+}
+
+void verify_goldeneye_test(uint32_t step) {
+    if (step == 160) {
+        check(goldeneye::carrier(0) == kDefaultHuman && goldeneye::strike_state().target == kNoAgent,
+              "Localhost GoldenEye: the first key half did not register on its own.");
+    }
+    if (step == 205) {
+        const auto strike = goldeneye::strike_state();
+        check(goldeneye::carrier(0) == kDefaultHuman && goldeneye::carrier(1) == kDefaultHuman &&
+                  strike.target == kTcpArenaGuest && strike.team == Team::MI6 && strike.ticks > 0.0f,
+              "Localhost GoldenEye: the completed key did not call a strike on Phoenix.");
+        std::puts("localhost_goldeneye_targeted");
     }
 }
 
@@ -160,9 +233,10 @@ bool shooting(uint32_t tick, uint32_t first) {
 
 LocalhostDuel::LocalhostDuel(uint32_t first_tick, int player_count, int bot_count)
     : first_tick_(first_tick), player_count_(player_count), bot_count_(bot_count),
-      exchange_count_(bot_count || rules().hill_game() || rules().assault_game() ? 0 : player_count + 1) {
+      exchange_count_(bot_count || rules().hill_game() || rules().assault_game() ||
+                      rules().uplink_game() || rules().goldeneye_game() ? 0 : player_count + 1) {
     if (exchange_count_ == 0) return;
-    if (rules().capture_the_flag()) {
+    if (rules().capture_the_flag() || rules().espionage_game()) {
         exchange_count_ = 1;
         exchanges_[0] = {kDefaultHuman, kTcpArenaGuest, 180, 210};
         return;
@@ -212,6 +286,12 @@ void LocalhostDuel::before_tick(uint32_t tick) {
     if (rules().hill_game()) stage_hill_test(step);
     if (rules().capture_the_flag()) stage_flag_test(step);
     if (rules().assault_game()) stage_assault_test(step);
+    if (rules().uplink_game()) stage_uplink_test(step);
+    if (rules().espionage_game()) {
+        if (step == 519) espionage_weapons_before_ = weapon_count(kTcpArenaGuest);
+        stage_espionage_test(step);
+    }
+    if (rules().goldeneye_game()) stage_goldeneye_test(step);
     for (int i = 0; i < exchange_count_; ++i) {
         const auto& exchange = exchanges_[i];
         if (step == exchange.setup_step) {
@@ -231,7 +311,7 @@ void LocalhostDuel::before_tick(uint32_t tick) {
             }
         }
         if (step < exchange.fire_step || step >= exchange.fire_step + 110) continue;
-        if (player_count_ <= 2 && !rules().capture_the_flag()) continue;
+        if (player_count_ <= 2 && !rules().capture_the_flag() && !rules().espionage_game()) continue;
         auto* shooter = live_agent(exchange.shooter);
         auto* target = live_agent(exchange.target);
         if (!shooter || !target) continue;
@@ -356,6 +436,19 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
         std::printf(" assault=%d dish=%08x clock=%08x break=%08x satchel=%d",
                     match.assault_round, bits(target.health), bits(match.remaining_ticks()), bits(match.assault_break_ticks()), satchel);
     }
+    if (match.uplink_game()) {
+        std::printf(" dishes=%d,%d,%d income=%08x,%08x", int(uplink::owner(0)), int(uplink::owner(1)), int(uplink::owner(2)),
+                    bits(match.uplink_team_ticks[int(Team::MI6)]), bits(match.uplink_team_ticks[int(Team::Phoenix)]));
+    }
+    if (match.espionage_game()) {
+        std::printf(" disc=%d spawn=%d return=%08x", espionage::carrier(), espionage::spawn_index(),
+                    bits(espionage::disc_return_ticks()));
+    }
+    if (match.goldeneye_game()) {
+        const auto strike = goldeneye::strike_state();
+        std::printf(" halves=%d,%d strike=%d,%d,%08x", goldeneye::carrier(0), goldeneye::carrier(1),
+                    strike.target, int(strike.team), bits(strike.ticks));
+    }
     if (match.team_game()) {
         std::printf(" teams=%d,%d team_winner=%d", match.team_scores[int(Team::MI6)],
                     match.team_scores[int(Team::Phoenix)], int(match.winning_team()));
@@ -451,6 +544,11 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
         }
         if (step == 760) check(match.assault_round == 2, "Localhost assault: the first attack did not win.");
     }
+    if (!bot_count_) {
+        if (match.uplink_game()) { limit = 750; verify_uplink_test(step); }
+        if (match.espionage_game()) { limit = 750; verify_espionage_test(step, espionage_weapons_before_); }
+        if (match.goldeneye_game()) { limit = 500; verify_goldeneye_test(step); }
+    }
     check(step < limit, "Localhost Arena: the test match did not finish.");
     if (!match.finished()) return false;
     if (bot_count_) {
@@ -467,6 +565,19 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
               "Localhost Arena: bots did not spawn, move, fire, and score.");
         std::printf("localhost_bots tick=%u spawned=%d moved=%d fired=%d respawned=%d kills=%d\n",
                     tick, spawned, moved, fired, respawned, kills);
+    } else if (match.uplink_game()) {
+        check(match.winning_team() == Team::Phoenix && match.team_scores[int(Team::Phoenix)] == 2 &&
+                  match.team_scores[int(Team::MI6)] == 0 && match.score[kTcpArenaGuest] == 0,
+              "Localhost Uplink: unexpected result from the two controlled dishes.");
+    } else if (match.espionage_game()) {
+        check(match.winning_team() == Team::Phoenix && match.captures[kTcpArenaGuest] == 2 &&
+                  saw_respawn_[1] && match.team_scores[int(Team::MI6)] == 0,
+              "Localhost Industrial Espionage: the two disc deliveries did not win the match.");
+    } else if (match.goldeneye_game()) {
+        check(match.winning_team() == Team::MI6 && match.captures[kDefaultHuman] == 1 &&
+                  match.deaths[kTcpArenaGuest] == 1 && goldeneye::key_object(0) && goldeneye::key_object(1) &&
+                  goldeneye::carrier(0) == kNoAgent && goldeneye::carrier(1) == kNoAgent,
+              "Localhost GoldenEye: the strike did not score and reset both keys.");
     } else if (match.assault_game()) {
         const auto attackers = opposing_team(match.defenders());
         check(match.winning_team() == attackers && match.team_scores[int(attackers)] == 2 &&
@@ -505,7 +616,7 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
     print_scores(match.score);
     std::printf(" deaths=");
     print_scores(match.deaths);
-    if (match.capture_the_flag() || match.assault_game()) {
+    if (match.capture_the_flag() || match.assault_game() || match.espionage_game() || match.goldeneye_game()) {
         std::printf(" captures=");
         print_scores(match.captures);
     }

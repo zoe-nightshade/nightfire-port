@@ -58,7 +58,9 @@ void validate_setup(const Setup& setup) {
     if (setup.test_duel && rules.assault_game() && (humans != 2 || bots)) {
         throw std::runtime_error("The scripted Demolition and Protection tests need two human players.");
     }
-    if (setup.test_duel && (rules.hill_game() || rules.capture_the_flag()) && !bots && humans != 2) {
+    const bool scripted_objectives = rules.hill_game() || rules.capture_the_flag() || rules.uplink_game() ||
+                                     rules.espionage_game() || rules.goldeneye_game();
+    if (setup.test_duel && scripted_objectives && !bots && humans != 2) {
         throw std::runtime_error("The scripted objective test needs two players.");
     }
     if (setup.test_duel && rules.scenario == kTeamArenaScenario && !bots && (humans == 3 || rules.friendly_fire)) {
