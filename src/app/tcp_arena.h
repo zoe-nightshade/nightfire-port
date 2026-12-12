@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <string_view>
 
 #include "engine/solo_arena.h"
 #include "net/arena_protocol.h"
@@ -18,6 +19,15 @@ constexpr int kTcpArenaBotTestScore = 4;
 constexpr int kTcpArenaBotTestMinutes = 1;
 constexpr int kTcpArenaGuest = 2;
 inline constexpr std::array<int, kMaxHumans> kTcpArenaSlots{kDefaultHuman, kTcpArenaGuest, 1, 3};
+
+struct TcpArenaMode {
+    std::string_view name;
+    uint32_t scenario;
+};
+inline constexpr std::array kTcpArenaModes{
+    TcpArenaMode{"arena", kArenaScenario},
+    TcpArenaMode{"team-arena", kTeamArenaScenario},
+};
 
 // Sets up a host-relayed match and owns its TCP transport and session.
 class TcpArena {

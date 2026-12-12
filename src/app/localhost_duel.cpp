@@ -55,11 +55,14 @@ LocalhostDuel::LocalhostDuel(uint32_t first_tick, int player_count, int bot_coun
         exchanges_[2] = {kDefaultHuman, kTcpArenaGuest, 725, 755};
         return;
     }
+    const int friendly = rules().team_game() ? 1 : 0;
+    if (friendly) exchanges_[0] = {kDefaultHuman, kTcpArenaSlots[2], 125, 155};
     for (int i = 0; i < exchange_count_; ++i) {
         // Leave time for the last possible shot in the burst and a full respawn.
-        const uint32_t setup = 125 + 320 * uint32_t(i);
-        exchanges_[i] = {kTcpArenaSlots[i % player_count_], kTcpArenaSlots[(i + 1) % player_count_], setup, setup + 30};
+        const uint32_t setup = 125 + 320 * uint32_t(i + friendly);
+        exchanges_[i + friendly] = {kTcpArenaSlots[i % player_count_], kTcpArenaSlots[(i + 1) % player_count_], setup, setup + 30};
     }
+    exchange_count_ += friendly;
 }
 
 void LocalhostDuel::before_tick(uint32_t tick) {
@@ -70,6 +73,10 @@ void LocalhostDuel::before_tick(uint32_t tick) {
         const auto& exchange = exchanges_[i];
         if (step == exchange.setup_step) {
             face_each_other(exchange.shooter, exchange.target);
+            if (round().team_game() && i == 0 && player_count_ == 4) {
+                auto* shooter = live_agent(exchange.shooter);
+                friendly_clip_ = bloke_of(shooter)->weapons[anim_of(shooter)->weapon].rounds;
+            }
             // Keep the other two players clear of the firing lane between exchanges.
             _VECTOR waiting[] = {{29.451f, 1.130f, 73.102f, 1.0f}, {36.471f, 1.427f, 85.887f, 1.0f}};
             _VECTOR rotation{};
@@ -130,6 +137,10 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
         std::printf(" slot=%d score=%d deaths=%d respawn=%08x spawn=%d", slot, match.score[slot],
                     match.deaths[slot], bits(match.respawn[slot]), match.spawn_index[slot]);
         if (obj != nullptr) {
+            if (match.team_game()) {
+                check(spawn_group(match.spawn_index[slot]) == int(match.teams[slot]),
+                      "Localhost Team Arena: a player spawned outside their team spawn group.");
+            }
             const auto* player = bloke_of(obj);
             const int weapon = anim_of(obj)->weapon;
             std::printf(" pos=%08x,%08x,%08x aim=%08x,%08x hp=%08x weapon=%d clip=%d",
@@ -164,7 +175,22 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
                     bits(obj->pos.x), bits(obj->pos.y), bits(obj->pos.z), bits(drone->health),
                     drone->skin, unsigned(drone->clip), drone->last_shot);
     }
+    if (match.team_game()) {
+        std::printf(" teams=%d,%d team_winner=%d", match.team_scores[int(Team::MI6)],
+                    match.team_scores[int(Team::Phoenix)], int(match.winning_team()));
+    }
     std::printf(" finished=%d winner=%d\n", match.finished(), match.winner());
+    if (match.scenario == kTeamArenaScenario && !bot_count_ && player_count_ == 4 &&
+        step == exchanges_[0].fire_step + 110) {
+        const auto& friendly = exchanges_[0];
+        auto* shooter = live_agent(friendly.shooter);
+        auto* teammate = live_agent(friendly.target);
+        check(shooter && teammate && bloke_of(shooter)->weapons[anim_of(shooter)->weapon].rounds < friendly_clip_ &&
+                  bloke_of(teammate)->health == rules().roster[friendly.target].health &&
+                  match.team_scores == std::array{0, 0},
+              "Localhost Team Arena: friendly fire was not blocked.");
+        std::printf("localhost_friendly_fire blocked\n");
+    }
     const uint32_t limit = bot_count_ ? kTcpArenaBotTestMinutes * 60 * 60 + 120 : exchanges_[exchange_count_ - 1].fire_step + 120;
     check(step < limit, "Localhost Arena: the test match did not finish.");
     if (!match.finished()) return false;
@@ -183,7 +209,13 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
         std::printf("localhost_bots tick=%u spawned=%d moved=%d fired=%d respawned=%d kills=%d\n",
                     tick, spawned, moved, fired, respawned, kills);
     } else {
-        check(match.winner() == kDefaultHuman, "Localhost duel: unexpected winner.");
+        if (match.team_game()) {
+            check(match.winning_team() == Team::MI6 && match.team_scores[int(Team::MI6)] == match.score_limit &&
+                      match.team_scores[int(Team::Phoenix)] == match.score_limit - 1,
+                  "Localhost Team Arena: unexpected winning team or score.");
+        } else {
+            check(match.winner() == kDefaultHuman, "Localhost duel: unexpected winner.");
+        }
         for (int i = 0; i < player_count_; ++i) {
             const int slot = kTcpArenaSlots[i];
             check(saw_respawn_[i], "Localhost duel: every player must die and respawn.");
@@ -199,6 +231,10 @@ bool LocalhostDuel::after_tick(uint32_t tick) {
     print_scores(match.score);
     std::printf(" deaths=");
     print_scores(match.deaths);
+    if (match.team_game()) {
+        std::printf(" teams=%d,%d team_winner=%d", match.team_scores[int(Team::MI6)],
+                    match.team_scores[int(Team::Phoenix)], int(match.winning_team()));
+    }
     std::putchar('\n');
     return true;
 }

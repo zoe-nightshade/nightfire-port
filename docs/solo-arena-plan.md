@@ -112,7 +112,7 @@ Match rules can also provide per-human gameplay controls, including aim style, a
 
 Arena drawing and HUD use a presentation RNG. Arena participants keep full animation, gravity, and collision updates, including the aiming pose that determines where projectiles start. The traces cover those scenarios and fields.
 
-### Two-instance localhost Arena
+### Localhost multiplayer
 
 Run the same build and disc in two terminals on the same computer. Start the host first, then join using the same port.
 
@@ -128,6 +128,8 @@ Each host and guest sees **Choose Character** before connecting. Pick from the m
 Add `--arena-players 3` or `--arena-players 4` to the host command. Run the same guest command once per additional player. The count includes the host and defaults to two. Each guest connects only to the host, which assigns a player slot and relays messages between guests.
 
 Add `--arena-bots 4` to the host command to include four bots. The host can set zero through four bots, with zero as the default. They use the disc character roster and the existing Arena AI with default settings. Ravine supports human matches only because it has no bot navigation graph.
+
+For Team Arena, add `--arena-mode team-arena` to the host command. The host and guests alternate between MI6 and Phoenix in join order, then bots fill the remaining seats in the same order. Guests inherit the selected mode, teams, and rules. Friendly fire defaults to off. Add `--arena-friendly-fire` to a team match to enable it.
 
 Every player can choose **Play again** on the results screen to replay with the same setup and seed. The rematch starts once everyone has agreed. During a match, Escape or the controller's Start button opens the leave confirmation while the match continues. If one player leaves or disconnects, the session ends and the remaining players return to the main menu.
 
@@ -146,6 +148,8 @@ The session in `src/net/arena_session.cpp` accepts complete messages from reliab
 Run `python3 tools/check_localhost_arena.py "$nightfire" "$disc" --logs build/localhost-duel --delay-ms 110` for a scripted Skyrail duel and rematch over actual sockets. Both app processes use the local input collector. The test checks movement, gunfire, reciprocal kills, respawns, and the final 2–1 result in each round. It compares each tick while delaying the guest's outgoing input. It also checks that both players return to the main menu when the host leaves after the rematch.
 
 Add `--players 3` or `--players 4` to run a full match and rematch with more instances. The checker compares all traces and scores, verifies distinct assigned slots, and checks that everyone returns to the menu when a guest leaves. Supply `--characters 0 1 2 3` with `--players 4` to exercise four different character selections and verify each model loads in both rounds.
+
+Use `--mode team-arena --players 4` in the checker to verify a 2v2 match and rematch. The fixture tests shots against a teammate, enemy kills, team spawn groups, respawns, and the final team score.
 
 Add `--bots 2` or `--players 4 --bots 4` to check a match and rematch with bots. The checker compares bot characters, movement, shooting, deaths, respawns, and scores on every peer.
 

@@ -28,14 +28,32 @@ void validate_setup(const Setup& setup) {
     const auto& rules = setup.rules;
     const unsigned slots = rules.human_slots();
     const int bots = rules.bot_count();
+    const int humans = std::popcount(slots);
+    const int test_score = rules.team_game() && humans == 4 ? 3 : 2;
     if (!ResetMap_IsMultiplayerArena(setup.level) ||
         (setup.test_duel && (setup.level != (bots ? kTcpArenaBotTestMap : kTcpArenaSkyrail) ||
-                            rules.score_limit != (bots ? kTcpArenaBotTestScore : 2) ||
+                            rules.score_limit != (bots ? kTcpArenaBotTestScore : test_score) ||
                             rules.duration_minutes != (bots ? kTcpArenaBotTestMinutes : 5)))) {
         throw std::runtime_error("Invalid network Arena map or test configuration.");
     }
-    if (rules.scenario != kArenaScenario || !(slots & slot_bit(kDefaultHuman)) || std::popcount(slots) < 2) {
-        throw std::runtime_error("This network build supports Arena with two to four human players.");
+    if (std::ranges::none_of(kTcpArenaModes, [&](const auto& mode) { return mode.scenario == rules.scenario; })) {
+        throw std::runtime_error("This match mode is unavailable over the network.");
+    }
+    if (!(slots & slot_bit(kDefaultHuman)) || humans < 2) {
+        throw std::runtime_error("Network matches require two to four human players.");
+    }
+    if (rules.team_game()) {
+        for (int slot = 0; slot < kAgentCount; ++slot) {
+            if (rules.occupied(slot) && rules.team_of(slot) == Team::None) {
+                throw std::runtime_error("Every participant in a team match needs a team.");
+            }
+        }
+        if (!rules.has_opponents(rules.occupied_slots())) {
+            throw std::runtime_error("A team match requires both MI6 and Phoenix.");
+        }
+    }
+    if (setup.test_duel && rules.team_game() && !bots && (humans == 3 || rules.friendly_fire)) {
+        throw std::runtime_error("The scripted team duel needs two or four players and friendly fire off.");
     }
     if (setup.level == kRavine && bots) throw std::runtime_error("Ravine does not support Arena bots.");
     for (int slot = 0; slot < kMaxHumans; ++slot) {
