@@ -2465,6 +2465,7 @@ Done:
   wait for a complete tick from `ArenaTickBuffer` before advancing arena simulation. Seeded matches use a fixed
   60 Hz step and shared aiming projection, with optional per-human gameplay controls in the match rules.
 - Network Arena: `--arena-host <port|IPv4:port>` and `--arena-join <port|IPv4:port>` start a match over TCP.
+  Add `--arena-transport enet` on each peer to use reliable UDP with the same setup and session.
   A bare port uses loopback. The host can set `--arena-players` to two, three, or four and relays messages between guests.
   Each app checks the shared setup and verifies initial, periodic, and final state hashes.
   The bot component includes inventory, decision timers, pickup targets, and revenge state between lives.

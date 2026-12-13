@@ -1,0 +1,36 @@
+#pragma once
+
+#include <chrono>
+#include <memory>
+#include <optional>
+#include <span>
+
+#include "net/arena_transport.h"
+#include "platform/tcp_endpoint.h"
+
+namespace nf::arena_net {
+
+using WireDeadline = std::chrono::steady_clock::time_point;
+
+// A physical connection. The handshake and host routing use the same packet
+// formats on both transports.
+class WireLink {
+public:
+    virtual ~WireLink() = default;
+    virtual bool read(std::span<uint8_t> packet) = 0;
+    virtual ArenaTransport::Send send(std::span<const uint8_t> packet) = 0;
+    virtual bool closed() const = 0;
+};
+
+class ArenaWire {
+public:
+    virtual ~ArenaWire() = default;
+    virtual void pump(std::chrono::milliseconds wait) = 0;
+    virtual std::unique_ptr<WireLink> accept(WireDeadline deadline) = 0;
+    virtual std::unique_ptr<WireLink> connect(TcpEndpoint endpoint, WireDeadline deadline) = 0;
+};
+
+std::unique_ptr<ArenaWire> make_tcp_wire(std::optional<TcpEndpoint> listen);
+std::unique_ptr<ArenaWire> make_enet_wire(std::optional<TcpEndpoint> listen);
+
+}  // namespace nf::arena_net

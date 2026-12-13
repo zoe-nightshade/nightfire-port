@@ -57,18 +57,21 @@ inline int tcp_arena_test_score(const Rules& rules) {
     return 2;
 }
 
-// Sets up a host-relayed match and owns its TCP transport and session.
-class TcpArena {
+enum class ArenaTransportKind { Tcp, Enet };
+
+// Owns the host-relayed connection and deterministic session.
+class NetworkArena {
 public:
-    TcpArena(bool host, nf::TcpEndpoint endpoint, const nf::arena_net::Setup& setup,
+    NetworkArena(ArenaTransportKind transport, bool host, nf::TcpEndpoint endpoint, const nf::arena_net::Setup& setup,
              const nf::arena_net::Compatibility& identity, uint32_t character, unsigned delay_ms);
-    ~TcpArena();
-    TcpArena(const TcpArena&) = delete;
-    TcpArena& operator=(const TcpArena&) = delete;
+    ~NetworkArena();
+    NetworkArena(const NetworkArena&) = delete;
+    NetworkArena& operator=(const NetworkArena&) = delete;
 
     const nf::arena_net::Setup& setup() const;
     const Rules& rules() const;
     nf::arena_net::ArenaSession& session();
+    void pump_loading();
     void log_desync(const nf::arena_net::Desync& mismatch) const;
 
 private:

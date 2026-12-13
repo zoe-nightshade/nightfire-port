@@ -220,6 +220,10 @@ With zero configured buffering and zero artificial delivery delay, the two-playe
 
 ### Direct-IP multiplayer on a LAN or VPN
 
+The desktop build includes ENet 1.3.18 for reliable UDP. Add `--arena-transport enet` to both launch commands to use UDP. The same lobby handshake, match setup, state checkpoints, and rematch flow work over either transport. TCP is the default for direct-IP development commands. A bare port binds or connects on loopback for either transport.
+
+Run the scripted desktop checker with `--transport enet` to compare UDP runs. On Apple Silicon, TCP and ENet matched the same 1,518-tick duel and rematch, and four ENet participants matched all 2,922 ticks with 40 ms of artificial guest input delay.
+
 Use the same build and supported disc on every computer. Set `endpoint` to the host's IPv4 address on the shared network and a free TCP port. Use that same value on every guest. The host binds to the address you provide and gives the lobby up to two minutes to fill after the host confirms their character.
 
 ```sh

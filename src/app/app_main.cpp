@@ -344,6 +344,7 @@ struct Options {
     std::string level;      // --level (vazio: o menu principal)
     uint32_t solo_arena = 0;
     std::optional<nf::TcpEndpoint> arena_endpoint;
+    nf::solo_arena::ArenaTransportKind arena_transport = nf::solo_arena::ArenaTransportKind::Tcp;
     bool arena_host = false;
     std::optional<int> arena_players;
     std::optional<int> arena_bots;
@@ -833,6 +834,13 @@ Options parse_args(int argc, wchar_t** argv) {
         else if (a == L"--pack-no-movies") o.pack_movies = false;
         else if (a == L"--config") next();  // já lido acima
         else if (a == L"--level") o.level = narrow(next());
+        else if (a == L"--arena-transport") {
+            const auto value = next();
+            using nf::solo_arena::ArenaTransportKind;
+            if (value == L"enet") o.arena_transport = ArenaTransportKind::Enet;
+            else if (value == L"tcp") o.arena_transport = ArenaTransportKind::Tcp;
+            else throw std::runtime_error("Use --arena-transport tcp or enet.");
+        }
         else if (a == L"--arena-host" || a == L"--arena-join") {
             if (o.arena_endpoint) throw std::runtime_error("Choose either --arena-host or --arena-join once.");
             o.arena_endpoint = nf::parse_tcp_endpoint(narrow(next()));
@@ -1099,7 +1107,7 @@ Options parse_args(int argc, wchar_t** argv) {
         o.command_line = true;
         o.can_save_settings = false;
         nf::g_controls_persist = false;
-    } else if (o.arena_players || o.arena_bots || o.arena_mode || o.arena_friendly_fire ||
+    } else if (o.arena_transport != nf::solo_arena::ArenaTransportKind::Tcp || o.arena_players || o.arena_bots || o.arena_mode || o.arena_friendly_fire ||
                o.arena_round_minutes || o.arena_lives || o.arena_mini_vehicles || o.arena_character || o.arena_input_delay_ticks || o.arena_seed ||
                o.arena_test_duel || o.arena_test_desync || o.arena_test_final_desync ||
                o.arena_test_render_stall || o.arena_test_look ||
@@ -2159,7 +2167,7 @@ int nf_app_main(int argc, wchar_t** argv) {
             }
         };
         std::unique_ptr<Window> game_window;
-        std::unique_ptr<nf::solo_arena::TcpArena> network_arena;
+        std::unique_ptr<nf::solo_arena::NetworkArena> network_arena;
         if (opt.arena_endpoint) {
             if (need_setup) throw std::runtime_error("Select the disc before starting a network Arena match.");
             using namespace nf::solo_arena;
@@ -2232,8 +2240,9 @@ int nf_app_main(int argc, wchar_t** argv) {
                 console_write(opt.arena_host
                     ? "Waiting for " + std::to_string(player_count - 1) + " Arena guest(s) on " + opt.arena_endpoint->text() + ".\n"
                     : "Joining the Arena host at " + opt.arena_endpoint->text() + ".\n");
-                network_arena = std::make_unique<TcpArena>(opt.arena_host, *opt.arena_endpoint, setup, identity,
-                                                         character, opt.arena_delay_ms);
+                std::printf("Arena transport: %s.\n", opt.arena_transport == ArenaTransportKind::Enet ? "enet" : "tcp");
+                network_arena = std::make_unique<NetworkArena>(opt.arena_transport, opt.arena_host, *opt.arena_endpoint,
+                                                               setup, identity, character, opt.arena_delay_ms);
             } catch (const std::runtime_error& error) {
                 std::fprintf(stderr, "Arena startup: %s\n", error.what());
                 return 1;
@@ -2996,6 +3005,14 @@ int nf_app_main(int argc, wchar_t** argv) {
             }
             ++video_frames;
             auto* arena_session = network_arena ? &network_arena->session() : nullptr;
+            if (network_arena && !network_arena_started) {
+                try {
+                    network_arena->pump_loading();
+                } catch (const std::runtime_error& error) {
+                    recover_arena_connection(error);
+                    continue;
+                }
+            }
             if (test_localhost && !network_arena && loaded && GameState.level_file == 0x07000048 &&
                 modern.front().active() && GameState.ticks - loaded_frame >= 30) {
                 if (desync_notice) {

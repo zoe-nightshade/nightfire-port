@@ -28,16 +28,18 @@ MODE_EVENTS = {
 def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Address | None,
              desync: str | None, startup: str | None, players: int, characters: list[int],
              fps: list[int] | None, render_stall: bool, input_delay_ticks: int | None,
-             look_preview: str | None, bots: int, mode: str, vehicles: str) -> None:
+             look_preview: str | None, bots: int, mode: str, vehicles: str, transport: str) -> None:
     bind_address = str(address) if address else "127.0.0.1"
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+    socket_type = socket.SOCK_DGRAM if transport == "enet" else socket.SOCK_STREAM
+    with socket.socket(socket.AF_INET, socket_type) as listener:
         listener.bind((bind_address, 0))
         port = str(listener.getsockname()[1])
     endpoint = f"{bind_address}:{port}" if address else port
     logs.mkdir(parents=True, exist_ok=True)
     config = logs / "nightfire-test.ini"
     config.write_text("[ui]\nskip_intro_videos=true\n")
-    base = [str(exe), "--disc", str(disc), "--config", str(config), "--novsync", "--height", "480"]
+    base = [str(exe), "--disc", str(disc), "--config", str(config), "--novsync", "--height", "480",
+            "--arena-transport", transport]
     peers = [("host", ["--arena-host", endpoint, "--arena-test-duel", "--arena-seed", "0x52cb9df2", "--width", "640",
                        "--arena-players", str(players)])]
     if vehicles != "off":
@@ -402,6 +404,7 @@ def main() -> None:
     fault = parser.add_mutually_exclusive_group()
     fault.add_argument("--desync", action="store_true", help="Verify detection of a deliberate guest-side state change")
     fault.add_argument("--final-desync", action="store_true", help="Inject a guest-side state change on the final tick")
+    parser.add_argument("--transport", choices=("tcp", "enet"), default="tcp")
     parser.add_argument("--players", type=int, choices=(2, 3, 4), default=2)
     parser.add_argument("--mode", choices=("arena", "team-arena", "king-of-the-hill", "team-king-of-the-hill", "capture-the-flag", *ASSAULT_MODES, *DISC_MODES, *SURVIVAL_MODES), default="arena")
     parser.add_argument("--vehicles", choices=("off", "tanks", "helicopters"), default="off")
@@ -447,7 +450,7 @@ def main() -> None:
         if not args.compare_only:
             run_duel(args.app_executable.resolve(), args.disc.resolve(), logs, args.delay_ms, args.address,
                      desync, args.startup, args.players, characters, args.fps, args.render_stall, args.input_delay_ticks,
-                     args.look_preview, args.bots, args.mode, args.vehicles)
+                     args.look_preview, args.bots, args.mode, args.vehicles, args.transport)
         verify_logs(logs, args.delay_ms, desync, args.startup, args.players, characters, args.fps, args.render_stall,
                     args.input_delay_ticks, args.diagnostics or not args.compare_only, args.look_preview, args.bots, args.mode, args.vehicles,
                     current_run=not args.compare_only)

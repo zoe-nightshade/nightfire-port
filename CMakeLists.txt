@@ -505,7 +505,18 @@ string(SHA256 NF_ARENA_SIM_ID "${NF_ARENA_SIM_MANIFEST}")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/arena_build_id.h"
     CONTENT "#pragma once\n#define NF_ARENA_SIM_ID \"${NF_ARENA_SIM_ID}\"\n")
 if(NOT NF_HEADLESS)
-target_sources(nf_platform PRIVATE src/platform/tcp_socket.cpp)
+include(FetchContent)
+FetchContent_Declare(enet
+    URL https://codeload.github.com/lsalzman/enet/tar.gz/refs/tags/v1.3.18
+    URL_HASH SHA256=28603c895f9ed24a846478180ee72c7376b39b4bb1287b73877e5eae7d96b0dd
+)
+FetchContent_MakeAvailable(enet)
+target_include_directories(enet INTERFACE "${enet_SOURCE_DIR}/include")
+if(WIN32)
+    target_link_libraries(enet PUBLIC winmm ws2_32)
+endif()
+target_sources(nf_platform PRIVATE src/platform/tcp_socket.cpp src/platform/arena_tcp_wire.cpp src/platform/arena_enet_wire.cpp)
+target_link_libraries(nf_platform PRIVATE enet)
 add_executable(nightfire WIN32
     ${NF_APP_SOURCES}
     ${NF_RENDER_BACKEND}
