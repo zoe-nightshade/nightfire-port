@@ -23,8 +23,6 @@ constexpr uint32_t kFlagMarker = 0;
 constexpr uint32_t kBaseMarker = 1;
 constexpr uint32_t kNoCollision = 0x20;
 
-enum class FlagState { AtBase, Carried, Dropped };
-
 struct Flag {
     obj_tag* model = nullptr;
     obj_tag* base = nullptr;
@@ -156,6 +154,8 @@ void drop_carried_flag(int slot, obj_tag* carrier) {
 }
 
 const obj_tag* flag_object(Team team) { return flag_for(team).model; }
+const obj_tag* flag_base(Team team) { return flag_for(team).base; }
+FlagState flag_state(Team team) { return flag_for(team).state; }
 int flag_carrier(Team team) { return flag_for(team).carrier; }
 float flag_return_ticks(Team team) { return flag_for(team).return_ticks; }
 

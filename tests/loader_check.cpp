@@ -40,6 +40,7 @@
 #include "engine/arena_assault.h"
 #include "engine/arena_bots.h"
 #include "engine/arena_flags.h"
+#include "engine/arena_uplink.h"
 #include "engine/arena_tick_buffer.h"
 #include "engine/arena_hash.h"
 #include "engine/mini_vehicle.h"
@@ -54,6 +55,7 @@
 #include "engine/emitter.h"
 #include "engine/explode.h"
 #include "engine/game.h"
+#include "engine/gunimp.h"
 #include "engine/view.h"
 #include "engine/weather.h"
 #include "engine/gameflow.h"
@@ -739,18 +741,19 @@ void arena_probe_shared_controls() {
     std::puts("Arena: as opções de mira por participante prevaleceram sobre as preferências locais.");
 }
 
+void arena_probe_only_hash_changed(nf::solo_arena::SimulationHashes before, nf::solo_arena::HashPart part,
+                                   const char* message) {
+    const auto after = nf::solo_arena::simulation_hashes();
+    arena_probe_check(before.parts[part] != after.parts[part], message);
+    before.parts[part] = after.parts[part];
+    arena_probe_check(before == after, "a mutação afeta somente o componente esperado do hash");
+}
+
 void arena_probe_bot_hashes() {
     using namespace nf::solo_arena;
     obj_tag* agent = live_agent(kFirstBot);
     arena_probe_check(agent != nullptr, "bot da prova de hashes");
     auto* drone = static_cast<Drone_tag*>(agent->data);
-
-    const auto bot_differs = [](SimulationHashes before, const char* message) {
-        const auto after = simulation_hashes();
-        arena_probe_check(before.parts[Bots] != after.parts[Bots], message);
-        before.parts[Bots] = after.parts[Bots];
-        arena_probe_check(before == after, "mutação privada afeta apenas o hash dos bots");
-    };
 
     auto before = simulation_hashes();
     const auto view_fov = glb_viewer[kDefaultHuman]->fov;
@@ -764,11 +767,11 @@ void arena_probe_bot_hashes() {
     ammo.item = uint16_t(weapon);
     ammo.count = 1;
     arena_probe_check(bots::take_pickup(agent, ammo), "bot recolhe uma bala de reserva");
-    bot_differs(before, "munição de reserva altera o hash dos bots");
+    arena_probe_only_hash_changed(before, Bots, "munição de reserva altera o hash dos bots");
 
     before = simulation_hashes();
     bots::stun(agent);
-    bot_differs(before, "tempo de atordoamento altera o hash dos bots");
+    arena_probe_only_hash_changed(before, Bots, "tempo de atordoamento altera o hash dos bots");
 
     drone->opponent = nullptr;
     GameState.frame += 180;
@@ -795,35 +798,142 @@ void arena_probe_bot_hashes() {
     select_pickup(first);
     before = simulation_hashes();
     bots::pickup_removed(first);
-    bot_differs(before, "identidade do item desejado altera o hash dos bots");
+    arena_probe_only_hash_changed(before, Bots, "identidade do item desejado altera o hash dos bots");
 
     bots::spawn(drone, kFirstBot);
     select_pickup(second);
-    bot_differs(before, "dois destinos de coleta têm identidades distintas no hash");
+    arena_probe_only_hash_changed(before, Bots, "dois destinos de coleta têm identidades distintas no hash");
     bots::abandon_pickup(kFirstBot);
     before = simulation_hashes();
     bots::pickup_removed(second);
-    bot_differs(before, "identidade do item descartado altera o hash dos bots");
+    arena_probe_only_hash_changed(before, Bots, "identidade do item descartado altera o hash dos bots");
 
     ++GameState.frame;
     before = simulation_hashes();
     bots::abandon_pickup(kFirstBot);
-    bot_differs(before, "tempo de reconsideração altera o hash dos bots");
+    arena_probe_only_hash_changed(before, Bots, "tempo de reconsideração altera o hash dos bots");
 
     before = simulation_hashes();
     PICKUPINFO armour{};
     armour.kind = kPickupArmour;
     arena_probe_check(bots::take_pickup(agent, armour), "bot recolhe um colete");
-    bot_differs(before, "armadura altera o hash dos bots");
+    arena_probe_only_hash_changed(before, Bots, "armadura altera o hash dos bots");
 
     const auto life = agent->life;
     agent->life |= 1;
     arena_probe_check(live_agent(kFirstBot) == nullptr, "bot sem corpo ativo");
     before = simulation_hashes();
     bots::record_death(kFirstBot, kDefaultHuman);
-    bot_differs(before, "o último adversário altera o hash durante o renascimento");
+    arena_probe_only_hash_changed(before, Bots, "o último adversário altera o hash durante o renascimento");
     agent->life = life;
     std::puts("Arena: mutações privadas do bot alteram somente seu componente do hash.");
+}
+
+nf::solo_arena::SimulationHashes arena_probe_world_hashes(int local) {
+    using namespace nf::solo_arena;
+    auto rules = arena_probe_rules();
+    rules.fixed_gun_emplacements = true;
+    rules.explosive_scenery = true;
+    load_arena_probe(0x07000024, local, rules);
+    obj_tag* scenery = nullptr;
+    obj_tag* emplacement = nullptr;
+    for (obj_tag* obj = control_first_object(); obj != nullptr; obj = obj->next) {
+        if (obj->type == 0x21) scenery = obj;
+        if (obj->type == 0x47) emplacement = obj;
+    }
+    arena_probe_check(scenery != nullptr && emplacement != nullptr, "cenário destrutível e arma fixa para a prova de hashes");
+    auto* destroy = static_cast<DESTROY_tag*>(scenery->data);
+    auto before = simulation_hashes();
+    const auto strength = destroy->strength;
+    destroy->strength -= 1.0f;
+    arena_probe_only_hash_changed(before, World, "vida do cenário destrutível altera o hash do mundo");
+    destroy->strength = strength;
+
+    auto* gun = static_cast<GUNIMP_tag*>(emplacement->data);
+    before = simulation_hashes();
+    const auto fire_wait = gun->fire_wait;
+    gun->fire_wait += 1.0f;
+    arena_probe_only_hash_changed(before, World, "espera de disparo da arma fixa altera o hash do mundo");
+    gun->fire_wait = fire_wait;
+
+    before = simulation_hashes();
+    gun->loop ^= 1;
+    arena_probe_check(simulation_hashes() == before, "identificador de som da arma fixa fica fora dos hashes");
+    gun->loop ^= 1;
+
+    constexpr int operator_slot = 2;
+    obj_tag* player = live_agent(operator_slot);
+    arena_probe_check(player != nullptr && gun->gun != nullptr, "operador e cano da arma fixa");
+    auto position = emplacement->pos;
+    position.y += 1.2f;
+    auto facing = emplacement->rot;
+    Player_StandAtNewPosition(player, &position, &facing, 0);
+    GunImp_Activate(emplacement, player);
+    const auto shots = g_gunimp_stats.shots;
+    arena_probe_input.firing = operator_slot;
+    arena_probe_tick(8);
+    arena_probe_input.firing = kNoAgent;
+    arena_probe_check(bloke_of(player)->ride == emplacement && g_gunimp_stats.shots > shots,
+                      "segundo humano dispara a arma fixa");
+    return simulation_hashes();
+}
+
+void arena_probe_uplink_hashes() {
+    using namespace nf::solo_arena;
+    auto rules = arena_probe_rules();
+    rules.scenario = kUplinkScenario;
+    rules.roster[kDefaultHuman].team = Team::MI6;
+    rules.roster[2].team = Team::Phoenix;
+    rules.roster[3] = {.enabled = true, .team = Team::Phoenix, .skin = kPlayerBondSkin};
+    rules.roster[kFirstBot] = {.enabled = true, .team = Team::MI6};
+    load_arena_probe(0x07000024, kDefaultHuman, rules);
+    arena_probe_tick(8);
+    const obj_tag* dish = uplink::dish_object(0);
+    arena_probe_check(dish != nullptr && live_agent(kFirstBot) != nullptr, "antena e bot da prova de Uplink");
+    for (int slot : {kDefaultHuman, 2, 3, kFirstBot}) {
+        auto* agent = live_agent(slot);
+        arena_probe_check(agent != nullptr, "participante da prova de Uplink");
+        agent->pos.x += 1000.0f;
+    }
+
+    auto scoring = round();
+    const auto capture = [&](int slot) {
+        obj_tag* agent = live_agent(slot);
+        const auto position = agent->pos;
+        const auto cell = agent->cel;
+        _VECTOR feet;
+        NDrone2_FeetPos(agent, &feet);
+        agent->pos = dish->pos;
+        agent->pos.x += 0.25f;
+        agent->pos.y += position.y - feet.y;
+        agent->cel = dish->cel;
+        arena_probe_check(uplink::can_touch_dish(agent, dish), "participante alcança antena");
+        uplink::update(scoring, 0.0f);
+        agent->pos = position;
+        agent->cel = cell;
+        arena_probe_check(uplink::owner(0) == round().teams[slot], "antena muda de equipe");
+    };
+    capture(2);
+    auto before = simulation_hashes();
+    capture(kDefaultHuman);
+    capture(3);
+    arena_probe_only_hash_changed(before, Objectives, "crédito de posse individual altera o hash dos objetivos");
+
+    uplink::update(scoring, 1.0f);
+    arena_probe_check(scoring.uplink_ticks[2] == 0.0f && scoring.uplink_ticks[3] == 1.0f,
+                      "posse credita o participante que capturou");
+
+    live_agent(kFirstBot)->pos = dish->pos;
+    arena_probe_check(uplink::bot_goal(kFirstBot, false) == dish, "bot escolhe antena");
+    uplink::bot_route_failed(kFirstBot, dish);
+    before = simulation_hashes();
+    const auto frame = GameState.frame;
+    GameState.frame += 15 * FRAME_RATE_INT;
+    arena_probe_check(uplink::bot_goal(kFirstBot, false) == dish, "bot tenta a mesma antena após o prazo");
+    uplink::bot_route_failed(kFirstBot, dish);
+    GameState.frame = frame;
+    arena_probe_only_hash_changed(before, Bots, "prazo para tentar a mesma antena altera o hash dos bots");
+    std::puts("Arena: hashes distinguem crédito de posse e tentativas de rota em Uplink.");
 }
 
 int check_arena_participants() {
@@ -848,6 +958,13 @@ int check_arena_participants() {
 
     arena_probe_capture_flag(kDefaultHuman, false);
     arena_probe_protection(kDefaultHuman);
+    const auto world_first = arena_probe_world_hashes(kDefaultHuman);
+    const auto world_second = arena_probe_world_hashes(2);
+    arena_probe_check(world_first.parts[World] == world_second.parts[World] &&
+                          world_first.parts[Projectiles] == world_second.parts[Projectiles],
+                      "estado da arma fixa e dos tiros coincide nas duas câmeras");
+    std::puts("Arena: arma fixa, tiros e cenário verificados pelos hashes.");
+    arena_probe_uplink_hashes();
     load_arena_probe(kRavine, kDefaultHuman, arena_probe_rules());
     arena_probe_check(active() && live_agent(0) != nullptr && live_agent(2) != nullptr, "Ravine sem bots");
     arena_probe_live_inputs();

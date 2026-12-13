@@ -23,6 +23,7 @@ struct StrikeState {
     int target;
     Team team;
     float ticks;
+    const obj_tag* effect;
 };
 StrikeState strike_state();
 obj_tag* bot_goal(int slot, bool fighting);

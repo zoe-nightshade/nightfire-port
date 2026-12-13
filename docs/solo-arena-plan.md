@@ -253,7 +253,11 @@ Network Arena exchanges simulation hashes every 30 completed ticks. Checkpoints 
 
 The bot component includes weapon ownership, magazines and reserve ammo, armor, weapon readiness and stun timers, and the current and rejected pickup targets with their decision timers. It also covers the drone's sight counters and burst state. Pickup targets use the tracked objects' simulation-order IDs. The bot slot retains the opponent that last killed it, so a difference in a future revenge target can be detected while the bot waits to respawn. The disc-backed `--arena-participants` probe exercises these private-state checks and the exclusion of local camera projection.
 
-The remaining audit covers objective-specific decisions such as Uplink route retry timers, navigation state, and type-specific state for doors, mounted guns, and destructible scenery. Existing checkpoints cover selected fields for those objects.
+Objectives include flag phases and bases, Uplink's credited capturer per dish, and the GoldenEye strike script's progress because it can trigger the strike early. The bot component tracks the current Uplink dish and per-dish retry timers. The existing match component covers score accumulation, assault intermissions, and Assassination roles.
+
+The world component includes the mechanisms that can change later ticks, such as door and lock progress, switch uses and reset timing, moving platforms and triggers, destructible health and delayed channels, rigid-body motion, and mounted weapon aim, operator, heat, and fire timing. Traversal anchors and barrels use the same ordered identity lookup. Mounted weapon audio handles and local camera projection stay out of the hashes.
+
+The disc-backed participant probe checks individual Uplink capture credit and retry timing, destructible health, and mounted weapon cooldowns. It also fires a mounted gun with two local viewpoints and compares the world and projectile hashes. The remaining audit includes lower-level bot navigation state, general script event queues, and references to untracked object types.
 
 The finishing tick always carries a final checkpoint, including when it falls between periodic checkpoints. The match hash includes the result, winner or winning team, and final scores. Results can appear immediately, with **Play again** available once every peer agrees on the finishing tick and state. A finishing-tick disagreement or an unverified result after a disconnect ends the session with a notice.
 

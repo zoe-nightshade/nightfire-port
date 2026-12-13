@@ -12,10 +12,13 @@
 #include "engine/arena_goldeneye.h"
 #include "engine/arena_hill.h"
 #include "engine/arena_uplink.h"
+#include "engine/break.h"
 #include "engine/bullet.h"
+#include "engine/door.h"
 #include "engine/drone.h"
 #include "engine/gameflow.h"
 #include "engine/gamestate.h"
+#include "engine/gunimp.h"
 #include "engine/input.h"
 #include "engine/mini_vehicle.h"
 #include "engine/pickup.h"
@@ -23,7 +26,13 @@
 #include "engine/player_ads.h"
 #include "engine/player_weapon.h"
 #include "engine/resetmap.h"
+#include "engine/rigid_body.h"
+#include "engine/script.h"
+#include "engine/simple_script.h"
+#include "engine/ssys.h"
 #include "engine/solo_arena.h"
+#include "engine/trigger.h"
+#include "engine/turret.h"
 #include "engine/view.h"
 
 namespace nf::solo_arena {
@@ -51,14 +60,20 @@ struct Hash {
     template <class... T> void add(T... fields) { (word(fields), ...); }
     template <class T> void range(const T& fields) { for (const auto& field : fields) word(field); }
     void vector(const _VECTOR& v) { add(v.x, v.y, v.z); }
+    void matrix(const MATRIX& transform) {
+        for (unsigned row = 0; row < 4; ++row) {
+            for (unsigned column = 0; column < 3; ++column) add(transform.m[row][column]);
+        }
+    }
 };
 
 bool world_object(int type) {
     // Rigid bodies, doors, triggers, destructible scenery, vehicles, mounted
-    // guns, switches, locks and dynamic map objects in control_funcs.
+    // guns, switches, locks, traversal anchors and dynamic map objects in control_funcs.
     switch (type) {
         case 0x1a: case 0x1c: case 0x1d: case 0x20: case 0x21:
-        case 0x27: case 0x28: case 0x36: case 0x39: case 0x3a:
+        case 0x25: case 0x27: case 0x28: case 0x2b: case 0x2c:
+        case 0x2d: case 0x36: case 0x39: case 0x3a: case 0x47:
         case 0x51: case 0x52:
             return true;
         default:
@@ -68,7 +83,7 @@ bool world_object(int type) {
 
 bool tracked_object(int type) {
     return world_object(type) || type == 2 || type == 3 || type == 0x11 || type == 0x12 ||
-           type == 5 || type == 0x0f || type == kPickupObjectType;
+           type == 5 || type == 0x0f || type == 0x35 || type == kPickupObjectType;
 }
 
 // Assign identities in simulation update order, skipping render-only objects.
@@ -124,6 +139,11 @@ void bot_state(Hash& hash, obj_tag* object, int slot, const ObjectIds& ids) {
     hash.add(runtime.armour, runtime.last_killer, runtime.weapon, runtime.ready_at, runtime.stunned_until,
              object_id(ids, runtime.pickup), object_id(ids, runtime.rejected_pickup),
              runtime.reconsider_at, runtime.pickup_deadline);
+    if (round().uplink_game()) {
+        const auto goal = uplink::bot_goal_state(slot);
+        hash.add(goal.dish);
+        hash.range(goal.retry_after);
+    }
     if (object == nullptr) return;
     const auto& bot = *static_cast<const Drone_tag*>(object->data);
     const auto& anim = *anim_of(object);
@@ -156,16 +176,113 @@ void pickup_state(Hash& hash, obj_tag* object) {
     hash.vector(pickup.vel);
 }
 
-void world_state(Hash& hash, const obj_tag* object) {
-    body(hash, object);
-    hash.add(object->flags & 0x10);
-    for (unsigned row = 0; row < 4; ++row) {
-        for (unsigned column = 0; column < 3; ++column) hash.add(object->matrix.m[row][column]);
+void script_progress(Hash& hash, const SCRIPTINFO* script) {
+    hash.add(script != nullptr);
+    if (script != nullptr) {
+        hash.add(script->hash, script->time, script->wait, script->play, script->cur, script->end, script->loop_start);
     }
-    if (Car_IsMiniVehicle(object)) {
-        const auto car = Car_GetMatchState(object);
-        hash.add(car.helicopter, car.driver, car.attacker, car.heading, car.aim_yaw, car.pitch,
-                 car.health, car.cooldown, car.rocket_cooldown, car.heat, car.rockets, car.overheated, car.respawn);
+}
+
+void script_player_state(Hash& hash, const obj_tag* object) {
+    hash.add(object != nullptr && object->data != nullptr);
+    if (object == nullptr || object->data == nullptr) return;
+    const auto& player = *static_cast<const SCRIPTPLAYER_tag*>(object->data);
+    hash.add(player.state, player.cur, player.unpause, player.cooldown, player.damage, player.hidden);
+    for (const auto& script : player.scripts) script_progress(hash, script);
+}
+
+// Barrels are type-zero children used as projectile origins and collision exclusions.
+const obj_tag* gun_barrel(const obj_tag* object) {
+    if (object->data == nullptr) return nullptr;
+    if (object->type == 0x47) return static_cast<const GUNIMP_tag*>(object->data)->gun;
+    if (object->type == 0x36) return static_cast<const GUNTURRET*>(object->data)->barrel;
+    return nullptr;
+}
+
+void world_state(Hash& hash, const obj_tag* object, const ObjectIds& ids) {
+    body(hash, object);
+    hash.add(object->flags & 0x30);
+    hash.matrix(object->matrix);
+    if (const auto* barrel = gun_barrel(object)) {
+        hash.add(object_id(ids, barrel));
+        hash.matrix(barrel->matrix);
+    } else {
+        hash.add(0);
+    }
+    if (object->data == nullptr) return;
+    switch (object->type) {
+        case kRigidBodyType: {
+            const auto& rigid = *static_cast<const RIGIDBODY*>(object->data);
+            hash.vector(rigid.vel);
+            hash.vector(rigid.omega);
+            hash.vector(rigid.accel);
+            hash.vector(rigid.ang_accel);
+            hash.vector(rigid.impulse);
+            hash.vector(rigid.ang_impulse);
+            hash.range(rigid.quat);
+            break;
+        }
+        case 0x1c: {
+            const auto& door = *static_cast<const DOORINFO*>(object->data);
+            hash.add(door.pos, door.speed, door.dir, door.side, door.flags, door.cooldown, door.open_time);
+            break;
+        }
+        case 0x1d: {
+            const auto& trigger = *static_cast<const TRIGGER_Tag*>(object->data);
+            hash.add(trigger.pos, trigger.speed);
+            break;
+        }
+        case 0x20:
+            hash.add(static_cast<const BREAK_tag*>(object->data)->strength);
+            break;
+        case 0x21: {
+            const auto& scenery = *static_cast<const DESTROY_tag*>(object->data);
+            hash.add(scenery.strength, scenery.delay, scenery.channel_in, scenery.smashed_flag);
+            break;
+        }
+        case 0x25: {
+            const auto& script = *static_cast<const SIMPLESCRIPT_tag*>(object->data);
+            hash.add(script.t, script.speed, script.mode, script.moved);
+            break;
+        }
+        case 0x27:
+            hash.add(static_cast<const HURT_tag*>(object->data)->t);
+            break;
+        case 0x28:
+            if (Car_IsMiniVehicle(object)) {
+                const auto car = Car_GetMatchState(object);
+                hash.add(car.helicopter, car.driver, car.attacker, car.heading, car.aim_yaw, car.pitch,
+                         car.health, car.cooldown, car.rocket_cooldown, car.heat, car.rockets, car.overheated, car.respawn);
+            }
+            break;
+        case 0x36: {
+            const auto& turret = *static_cast<const GUNTURRET*>(object->data);
+            hash.add(object_id(ids, turret.owner), object_id(ids, turret.target), object->unknown_f6,
+                     turret.health, turret.timer, turret.fire_timer, turret.ammo, turret.controlled);
+            hash.vector(turret.control);
+            hash.matrix(turret.aim);
+            hash.matrix(turret.rest);
+            script_progress(hash, turret.body);
+            script_progress(hash, turret.base);
+            break;
+        }
+        case 0x39: {
+            const auto& sw = *static_cast<const SWITCH_tag*>(object->data);
+            hash.add(object->unknown_f6, sw.uses);
+            script_player_state(hash, sw.player);
+            break;
+        }
+        case 0x3a:
+            hash.add(static_cast<const LOCK_tag*>(object->data)->t);
+            break;
+        case 0x47: {
+            const auto& gun = *static_cast<const GUNIMP_tag*>(object->data);
+            hash.add(object_id(ids, gun.player), object->unknown_f6, gun.kind, gun.pitch_target, gun.yaw_target,
+                     gun.pitch, gun.yaw, gun.heat, gun.fire_wait, gun.overheated);
+            break;
+        }
+        default:
+            break;
     }
 }
 
@@ -173,14 +290,15 @@ void objective_state(Hash& hash, const Round& match) {
     hash.add(match.scenario);
     if (match.capture_the_flag()) {
         for (Team team : {Team::Phoenix, Team::MI6}) {
-            hash.add(ctf::flag_carrier(team), ctf::flag_return_ticks(team));
+            hash.add(ctf::flag_state(team), ctf::flag_carrier(team), ctf::flag_return_ticks(team));
             body(hash, ctf::flag_object(team));
+            body(hash, ctf::flag_base(team));
         }
     }
     if (match.hill_game()) body(hash, hill::marker());
     if (match.uplink_game()) {
         for (int dish = 0; dish < kUplinkDishCount; ++dish) {
-            hash.add(uplink::owner(dish));
+            hash.add(uplink::owner(dish), uplink::captured_by(dish));
             body(hash, uplink::dish_object(dish));
         }
     }
@@ -196,6 +314,7 @@ void objective_state(Hash& hash, const Round& match) {
     if (match.goldeneye_game()) {
         const auto strike = goldeneye::strike_state();
         hash.add(strike.target, strike.team, strike.ticks);
+        script_player_state(hash, strike.effect);
         for (int key = 0; key < 2; ++key) {
             hash.add(goldeneye::carrier(key), goldeneye::team_holds(Team::Phoenix, key), goldeneye::team_holds(Team::MI6, key));
             body(hash, goldeneye::key_object(key));
@@ -247,7 +366,9 @@ SimulationHashes simulation_hashes() {
 
     ObjectIds ids;
     for (obj_tag* obj = control_first_object(); obj != nullptr; obj = obj->next) {
-        if (tracked_object(obj->type)) ids.emplace(obj, uint32_t(ids.size()) + 1);
+        if (!tracked_object(obj->type)) continue;
+        ids.emplace(obj, uint32_t(ids.size()) + 1);
+        if (const auto* barrel = gun_barrel(obj)) ids.emplace(barrel, uint32_t(ids.size()) + 1);
     }
     for (int slot = 0; slot < kAgentCount; ++slot) {
         if (!match.participates(slot)) continue;
@@ -266,7 +387,7 @@ SimulationHashes simulation_hashes() {
     for (obj_tag* obj = control_first_object(); obj != nullptr; obj = obj->next) {
         if (obj->type == 5 || obj->type == 0x0f) projectile_state(hashes[Projectiles], obj, ids);
         else if (obj->type == kPickupObjectType) pickup_state(hashes[Pickups], obj);
-        else if (world_object(obj->type)) world_state(hashes[World], obj);
+        else if (world_object(obj->type)) world_state(hashes[World], obj, ids);
     }
     SimulationHashes result;
     for (size_t i = 0; i < hashes.size(); ++i) result.parts[i] = hashes[i].value;
