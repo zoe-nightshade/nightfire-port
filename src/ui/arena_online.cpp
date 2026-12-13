@@ -1,0 +1,131 @@
+#include "ui/arena_online.h"
+
+#include <algorithm>
+#include <utility>
+
+#include "platform/keys.h"
+
+namespace nf::ui {
+namespace {
+
+Rect panel(const Canvas& canvas) {
+    const float center = (canvas.left + canvas.right) * .5f;
+    const float width = std::min(560.0f, (canvas.right - canvas.left) * .45f);
+    return {center - width, 156, center + width, 922};
+}
+
+Rect button_rect(const Rect& panel, int index) {
+    const float y = 565.0f + 74.0f * index;
+    return {panel.x0 + 38, y, panel.x1 - 38, y + 62};
+}
+
+}  // namespace
+
+void ArenaOnline::show(Page page) {
+    page_ = page;
+    focus_ = 0;
+    ready_ = paste_down_ = false;
+    if (page == Page::Closed || page == Page::Entry) code_.clear();
+    status_.clear();
+    invitation_.clear();
+    details_.clear();
+    nav_.reset();
+}
+
+void ArenaOnline::set_code(std::string code) {
+    code_ = std::move(code);
+    status_ = code_.empty() ? "Copy a Nightfire invitation first." : "";
+    focus_ = code_.empty() ? 0 : 1;
+}
+
+void ArenaOnline::update(std::string status, std::string invitation, std::wstring details, bool ready) {
+    status_ = std::move(status);
+    invitation_ = std::move(invitation);
+    details_ = std::move(details);
+    ready_ = ready;
+}
+
+std::vector<ArenaOnline::Button> ArenaOnline::buttons() const {
+    switch (page_) {
+        case Page::Entry:
+            return {{L"Local Match", Action::Local}, {L"Host Online Game", Action::Host},
+                    {L"Join Online Game", Action::Join}, {L"Back", Action::Back}};
+        case Page::Join:
+            return {{L"Paste Invitation", Action::Paste}, {L"Connect", Action::Connect, !code_.empty()},
+                    {L"Back", Action::Back}};
+        case Page::Hosting:
+            return {{L"Copy Invitation", Action::Copy, !invitation_.empty()}, {L"Start Match", Action::Start, ready_},
+                    {L"Cancel", Action::Cancel}};
+        case Page::Joining:
+            return {{L"Cancel", Action::Cancel}};
+        case Page::Error:
+            return {{L"Back", Action::Back}};
+        case Page::Closed:
+            return {};
+    }
+    return {};
+}
+
+ArenaOnline::Action ArenaOnline::frame(float dt, const UiInput& input, const Canvas& canvas, const Tokens& tokens) {
+    if (!active()) return Action::None;
+    nav_.read(input, canvas, dt, tokens, true);
+    if (nav_.fire(Nav::Back) || nav_.back) {
+        return page_ == Page::Hosting || page_ == Page::Joining ? Action::Cancel : Action::Back;
+    }
+    const auto* keys = input.keys;
+    const bool paste = page_ == Page::Join && keys && keys['V'] &&
+                       (keys[key::Control] || keys[key::LWin] || keys[key::RWin]);
+    if (paste && !std::exchange(paste_down_, paste)) return Action::Paste;
+    paste_down_ = paste;
+    const auto actions = buttons();
+    if (nav_.fire(Nav::Up)) focus_ = std::max(0, focus_ - 1);
+    if (nav_.fire(Nav::Down)) focus_ = std::min(int(actions.size()) - 1, focus_ + 1);
+    const Rect box = panel(canvas);
+    for (int i = 0; i < int(actions.size()); ++i) {
+        if (!nav_.inside || !button_rect(box, i).contains(nav_.mx, nav_.my)) continue;
+        if (nav_.moved || nav_.pressed) focus_ = i;
+        if (nav_.pressed && actions[i].enabled) return actions[i].action;
+    }
+    return nav_.fire(Nav::Select) && actions[focus_].enabled ? actions[focus_].action : Action::None;
+}
+
+void ArenaOnline::draw(DrawList& list, const Frame& frame) const {
+    const Rect box = panel(frame.cv);
+    const auto& tk = frame.tk;
+    draw_background(list, frame, .8f);
+    list.fill(box, tk.color.ground.with_alpha(.98f), 9);
+    list.stroke(box, tk.color.hairline_2, 1, 9);
+    const float left = box.x0 + 38;
+    const float right = box.x1 - 38;
+    const std::wstring title = page_ == Page::Entry ? L"Multiplayer" :
+                               page_ == Page::Hosting ? L"Host Online Game" : page_ == Page::Error ? L"Connection" :
+                               L"Join Online Game";
+    list.text({left, 185, right, 275}, title, fit_style(frame, title, tk.type.page_title, right - left, 34), tk.color.text);
+    if (!details_.empty()) {
+        list.text({left, 284, right, 328}, details_,
+                  fit_style(frame, details_, tk.type.body, right - left, 20), tk.color.text_2);
+    }
+    const std::wstring status = widen(status_);
+    auto lines = wrap_lines(frame, status, tk.type.body, right - left);
+    for (size_t i = 0; i < lines.size() && i < 3; ++i) {
+        const float y = 338 + 39 * float(i);
+        list.text({left, y, right, y + 39}, lines[i], tk.type.body, tk.color.text);
+    }
+    const std::string& code = page_ == Page::Hosting ? invitation_ : code_;
+    if (!code.empty() || page_ == Page::Join) {
+        const auto shown = code.empty() ? std::wstring(L"Paste your friend's invitation") : widen(code);
+        list.fill({left, 469, right, 532}, tk.color.hairline_2.with_alpha(.30f), 4);
+        const Rect field{left + 14, 469, right - 14, 532};
+        list.text(field, shown, fit_style(frame, shown, tk.type.body, field.w(), 20), tk.color.accent);
+    }
+    const auto actions = buttons();
+    for (int i = 0; i < int(actions.size()); ++i) {
+        Rect row = button_rect(box, i);
+        if (i == focus_) list.fill(row, tk.color.hairline_2.with_alpha(.36f), 4);
+        row.x0 += 16;
+        list.text(row, std::wstring(actions[i].label), tk.type.body,
+                  !actions[i].enabled ? tk.color.text_2 : i == focus_ ? tk.color.accent : tk.color.text);
+    }
+}
+
+}  // namespace nf::ui

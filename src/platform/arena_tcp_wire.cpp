@@ -74,13 +74,15 @@ public:
         if (wait.count() > 0) std::this_thread::sleep_for(wait);
     }
 
-    std::unique_ptr<WireLink> accept(WireDeadline deadline) override {
+    std::unique_ptr<WireLink> accept(WireDeadline deadline, const std::atomic<bool>*) override {
         return std::make_unique<TcpWireLink>(listener_->accept(deadline));
     }
 
-    std::unique_ptr<WireLink> connect(TcpEndpoint endpoint, WireDeadline) override {
+    std::unique_ptr<WireLink> connect(TcpEndpoint endpoint, WireDeadline, const std::atomic<bool>*) override {
         return std::make_unique<TcpWireLink>(std::make_unique<TcpSocket>(endpoint));
     }
+
+    void seal_lobby() override { listener_.reset(); }
 
 private:
     std::unique_ptr<TcpListener> listener_;

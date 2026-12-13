@@ -1,12 +1,16 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string_view>
+#include <vector>
 
 #include "engine/solo_arena.h"
+#include "net/arena_invite.h"
 #include "net/arena_protocol.h"
 #include "platform/tcp_endpoint.h"
 
@@ -19,7 +23,7 @@ constexpr uint32_t kTcpArenaBotTestMap = 0x07000026;
 constexpr int kTcpArenaBotTestScore = 4;
 constexpr int kTcpArenaBotTestMinutes = 1;
 constexpr int kTcpArenaGuest = 2;
-inline constexpr std::array<int, kMaxHumans> kTcpArenaSlots{kDefaultHuman, kTcpArenaGuest, 1, 3};
+inline constexpr auto kTcpArenaSlots = kNetworkHumanSlots;
 
 inline constexpr std::array<std::string_view, kMiniVehicleModeCount> kTcpMiniVehicles{
     "off", "tanks", "helicopters", "random",
@@ -59,11 +63,36 @@ inline int tcp_arena_test_score(const Rules& rules) {
 
 enum class ArenaTransportKind { Tcp, Enet };
 
+struct ArenaLobbyUpdate {
+    std::string status;
+    std::string invitation;
+    int connected = 0;
+    int expected = 0;
+    bool can_start = false;
+    bool choose_character = false;
+    std::optional<arena_net::Setup> preview;
+};
+
+struct ArenaConnectOptions {
+    bool create_invitation = false;
+    bool port_mapping = true;
+    bool preserve_bot_characters = false;
+    bool test_natpmp_loopback = false;
+    std::optional<nf::TcpEndpoint> advertised;
+    std::optional<arena_net::InviteToken> token;
+    std::vector<std::string> stun_services{"stun.cloudflare.com:3478", "stun.l.google.com:19302"};
+    const std::atomic<bool>* cancelled = nullptr;
+    std::function<void(const ArenaLobbyUpdate&)> report;
+    std::function<bool()> start_requested;
+    std::function<std::optional<uint32_t>()> character_selection;
+};
+
 // Owns the host-relayed connection and deterministic session.
 class NetworkArena {
 public:
     NetworkArena(ArenaTransportKind transport, bool host, nf::TcpEndpoint endpoint, const nf::arena_net::Setup& setup,
-             const nf::arena_net::Compatibility& identity, uint32_t character, unsigned delay_ms);
+             const nf::arena_net::Compatibility& identity, uint32_t character, unsigned delay_ms,
+                 const ArenaConnectOptions& online = {});
     ~NetworkArena();
     NetworkArena(const NetworkArena&) = delete;
     NetworkArena& operator=(const NetworkArena&) = delete;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <optional>
@@ -26,10 +27,17 @@ class ArenaWire {
 public:
     virtual ~ArenaWire() = default;
     virtual void pump(std::chrono::milliseconds wait) = 0;
-    virtual std::unique_ptr<WireLink> accept(WireDeadline deadline) = 0;
-    virtual std::unique_ptr<WireLink> connect(TcpEndpoint endpoint, WireDeadline deadline) = 0;
+    virtual std::unique_ptr<WireLink> accept(WireDeadline deadline, const std::atomic<bool>* cancelled) = 0;
+    virtual std::unique_ptr<WireLink> connect(TcpEndpoint endpoint, WireDeadline deadline,
+                                              const std::atomic<bool>* cancelled) = 0;
+    virtual void seal_lobby() {}
+    virtual TcpEndpoint bound_endpoint() const { return {}; }
+    virtual std::optional<TcpEndpoint> stun_endpoint(std::span<const std::string>, const std::atomic<bool>*) {
+        return std::nullopt;
+    }
 };
 
+void arena_secure_random(std::span<uint8_t> bytes);
 std::unique_ptr<ArenaWire> make_tcp_wire(std::optional<TcpEndpoint> listen);
 std::unique_ptr<ArenaWire> make_enet_wire(std::optional<TcpEndpoint> listen);
 

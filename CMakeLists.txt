@@ -411,6 +411,7 @@ add_library(nf_ui_modern STATIC
     src/ui/modern_end.cpp
     src/ui/modern_front.cpp
     src/ui/arena_setup.cpp
+    src/ui/arena_online.cpp
     src/ui/arena_results.cpp
     src/ui/modern_dossier.cpp
     src/ui/modern_wheel.cpp
@@ -481,7 +482,8 @@ set(NF_APP_SOURCES
     src/render/ui_modern_app.cpp
     src/render/setup_app.cpp
 )
-add_library(nf_arena_net STATIC src/net/arena_assets.cpp src/net/arena_protocol.cpp src/net/arena_session.cpp)
+add_library(nf_arena_net STATIC src/net/arena_assets.cpp src/net/arena_protocol.cpp src/net/arena_session.cpp
+    src/net/arena_invite.cpp src/net/arena_stun.cpp)
 target_include_directories(nf_arena_net PUBLIC src)
 target_link_libraries(nf_arena_net PRIVATE nf_platform)
 target_compile_options(nf_arena_net PRIVATE ${NF_OPTIONS})
@@ -505,6 +507,7 @@ string(SHA256 NF_ARENA_SIM_ID "${NF_ARENA_SIM_MANIFEST}")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/arena_build_id.h"
     CONTENT "#pragma once\n#define NF_ARENA_SIM_ID \"${NF_ARENA_SIM_ID}\"\n")
 if(NOT NF_HEADLESS)
+enable_language(C)
 include(FetchContent)
 FetchContent_Declare(enet
     URL https://codeload.github.com/lsalzman/enet/tar.gz/refs/tags/v1.3.18
@@ -515,8 +518,33 @@ target_include_directories(enet INTERFACE "${enet_SOURCE_DIR}/include")
 if(WIN32)
     target_link_libraries(enet PUBLIC winmm ws2_32)
 endif()
-target_sources(nf_platform PRIVATE src/platform/tcp_socket.cpp src/platform/arena_tcp_wire.cpp src/platform/arena_enet_wire.cpp)
-target_link_libraries(nf_platform PRIVATE enet)
+set(UPNPC_BUILD_SHARED OFF)
+set(UPNPC_BUILD_TESTS OFF)
+set(UPNPC_BUILD_SAMPLE OFF)
+set(UPNPC_NO_INSTALL ON)
+FetchContent_Declare(miniupnpc
+    URL https://miniupnp.tuxfamily.org/files/miniupnpc-2.3.5.tar.gz
+    URL_HASH SHA256=b9a1e57233216c5f62572de6d628e73e910f50cdb71e9c0eb89b169ce154d256
+)
+FetchContent_Declare(natpmp
+    URL https://miniupnp.tuxfamily.org/files/libnatpmp-20230423.tar.gz
+    URL_HASH SHA256=0684ed2c8406437e7519a1bd20ea83780db871b3a3a5d752311ba3e889dbfc70
+    SOURCE_SUBDIR unused
+)
+FetchContent_MakeAvailable(miniupnpc natpmp)
+add_library(nf_natpmp STATIC "${natpmp_SOURCE_DIR}/natpmp.c" "${natpmp_SOURCE_DIR}/getgateway.c")
+target_include_directories(nf_natpmp PUBLIC "${natpmp_SOURCE_DIR}")
+if(WIN32)
+    target_sources(nf_natpmp PRIVATE "${natpmp_SOURCE_DIR}/wingettimeofday.c")
+    target_compile_definitions(nf_natpmp PUBLIC NATPMP_STATICLIB)
+    target_link_libraries(nf_natpmp PRIVATE ws2_32 iphlpapi)
+endif()
+target_sources(nf_platform PRIVATE src/platform/tcp_socket.cpp src/platform/arena_tcp_wire.cpp)
+target_sources(nf_arena_net PRIVATE src/platform/arena_enet_wire.cpp src/platform/arena_port_mapping.cpp)
+target_link_libraries(nf_arena_net PRIVATE enet libminiupnpc-static nf_natpmp)
+if(WIN32)
+    target_link_libraries(nf_arena_net PRIVATE bcrypt)
+endif()
 add_executable(nightfire WIN32
     ${NF_APP_SOURCES}
     ${NF_RENDER_BACKEND}
@@ -695,6 +723,7 @@ add_executable(nf_tests
     tests/test_menu.cpp
     tests/test_input.cpp
     tests/test_arena_session.cpp
+    tests/test_arena_online.cpp
     tests/test_pc_options.cpp
     tests/test_ui_hd.cpp
     tests/test_modern_ui.cpp

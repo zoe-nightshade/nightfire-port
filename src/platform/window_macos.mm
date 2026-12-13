@@ -737,6 +737,24 @@ float Window::take_wheel() {
     return w;
 }
 
+std::string Window::clipboard_text() const {
+    @autoreleasepool {
+        NSString* text = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+        if (text.length == 0 || text.length > 256 || text.UTF8String == nullptr) return {};
+        return text.UTF8String;
+    }
+}
+
+bool Window::set_clipboard_text(std::string_view text) const {
+    @autoreleasepool {
+        NSString* value = [[NSString alloc] initWithBytes:text.data() length:text.size() encoding:NSUTF8StringEncoding];
+        if (value == nil) return false;
+        NSPasteboard* board = [NSPasteboard generalPasteboard];
+        [board clearContents];
+        return [board setString:value forType:NSPasteboardTypeString];
+    }
+}
+
 bool Window::key_down(int key) const { return focused_ && native_->down[key & 0xFF]; }
 
 bool Window::key_pressed(int key) {

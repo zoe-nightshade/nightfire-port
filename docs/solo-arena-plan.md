@@ -241,7 +241,30 @@ For a native two-process test on one machine, add `--address 192.168.1.20` to th
 "$nightfire" --disc "$disc" --arena-join "$endpoint" --arena-character 0 --arena-delay-ms 110 --novsync --width 800 --height 480 --fov 72 > guest.log 2>&1
 ```
 
-Put both logs in one directory and compare them with `python3 tools/check_localhost_arena.py --compare-only --logs <directory> --delay-ms 110`. A two-machine playtest, a host/join menu, reconnecting to an interrupted match, and broader determinism coverage remain open.
+Put both logs in one directory and compare them with `python3 tools/check_localhost_arena.py --compare-only --logs <directory> --delay-ms 110`. A two-machine playtest, reconnecting to an interrupted match, and broader determinism coverage remain open.
+
+### Direct internet multiplayer
+
+Open **Multiplayer → Host Online Game**, choose the player count, map, mode, character, and rules, then select **Open lobby**. The host app binds a UDP socket and attempts a temporary UPnP mapping, followed by NAT-PMP if needed. If the router assigns another port, the invitation uses that port. The app renews the lease while hosting and removes it on clean exit. It also queries STUN from the gameplay socket. The default discovery endpoints are Cloudflare and Google, and a successful guest connection confirms reachability.
+
+Copy the invitation in the lobby and share it privately with the other players. They can choose **Multiplayer → Join Online Game**, paste the invitation, select **Connect**, and choose a character after the compatibility check. Once everyone has accepted the setup, the host selects **Start Match**. Either side can cancel while waiting. Initial UDP input buffering is three ticks.
+
+The invitation has 42 Crockford Base32 characters, displayed in six-character groups. Version 1 contains a version byte, reserved flags, an IPv4 address and UDP port in network byte order, a random 128-bit token, and a CRC-16 checksum. Case, spaces, hyphens, and the usual Base32 lookalikes are accepted. The host checks the token before assigning a slot. The connection uses plain ENet, so share invitations only with the intended players and treat them as private while the lobby is open.
+
+Hosting requires a directly reachable IPv4 endpoint. If a firewall, double NAT, or carrier-grade NAT blocks incoming traffic, try having the other player host. STUN can discover an address and port even when incoming connections fail. TCP direct-IP over a LAN or trusted VPN is available in the development commands.
+
+For a terminal run, use an automatically assigned UDP port or specify one explicitly.
+
+```sh
+"$nightfire" --disc "$disc" --arena-host 0 --arena-invite --arena-input-delay-ticks 3
+"$nightfire" --disc "$disc" --arena-join-code "$invitation"
+```
+
+The explicit CLI `--arena-invite` command prints the invitation. You can disable UPnP and NAT-PMP with `--arena-no-port-map`, disable STUN with `--arena-no-stun`, or replace the STUN list with up to four `--arena-stun hostname:port` options. Use `--arena-invite-endpoint IPv4:port` to advertise a known endpoint. The GUI keeps the invitation in the lobby and clipboard.
+
+For an automated localhost check, run `python3 tools/check_localhost_arena.py "$nightfire" "$disc" --transport enet --invite --fake-natpmp --input-delay-ticks 3 --logs build/arena-online-check`. The checker runs local NAT-PMP and STUN fixtures, verifies the bound gameplay port and the mapping's alternate port, renewal, and removal, rejects a different invitation token, then checks a deterministic match and rematch. The pinned dependency archives are fetched by CMake for desktop builds. Their licenses ship in the release notices.
+
+For a public internet playtest, use the same build and equivalent disc data on two physical computers on different networks. Run a match and rematch, switch hosts, and compare the `Arena reachability`, `arena_stats`, `arena_peer_stats`, and checkpoint logs from both computers. Remove any invitation lines before sharing CLI logs. Public internet reachability and behavior with physical routers remain to be verified.
 
 ### Shared match startup
 

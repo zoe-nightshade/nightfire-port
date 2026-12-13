@@ -22,6 +22,7 @@
 
 #include "game/menu_tables.h"
 #include "engine/pc_text.h"
+#include "ui/arena_online.h"
 #include "ui/arena_results.h"
 #include "ui/arena_setup.h"
 #include "ui/modern_end.h"
@@ -43,6 +44,13 @@ struct ModernUiInput {
     bool mouse_inside = false;
     float mouse_x = 0.0f, mouse_y = 0.0f;  // pixels da janela
     float wheel = 0.0f;
+};
+
+struct ArenaOnlineRequest {
+    ui::ArenaOnline::Action action = ui::ArenaOnline::Action::None;
+    solo_arena::Launch launch;
+    uint32_t character = 0;
+    std::string code;
 };
 
 class ModernUiApp {
@@ -80,6 +88,12 @@ public:
     void set_arena_entries(std::vector<ArenaMenuEntry> entries, const FilesBin* weapon_preview_files = nullptr,
                            Settings* arena_settings = nullptr);
     solo_arena::Launch take_arena();
+    ArenaOnlineRequest take_online_request();
+    void paste_arena_invitation(std::string code) { arena_online_.set_code(std::move(code)); }
+    void update_arena_online(std::string status, std::string invitation, int connected, int expected,
+                             bool ready, const solo_arena::Launch& preview);
+    bool choose_arena_online_character();
+    void finish_arena_online(std::string error = {});
     bool arena_results_active() const { return arena_results_.active(); }
     bool arena_leave_active() const { return arena_leave_.open; }
     void open_arena_leave();
@@ -113,6 +127,11 @@ private:
     ui::ResultsScreen results_;
     ui::FrontScreen front_;
     ui::ArenaSetup arena_;
+    ui::ArenaOnline arena_online_;
+    ArenaOnlineRequest online_request_;
+    bool open_arena_setup_ = false;
+    bool online_setup_ = false;
+    bool online_character_ = false;
     ui::ArenaResults arena_results_;
     ui::Dialog arena_leave_;
     ui::NavState arena_leave_nav_;

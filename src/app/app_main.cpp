@@ -43,7 +43,10 @@
 //   --out <arquivo.exe>   com --pack-disc: onde gravar (padrão: <executável>-personal.exe ao lado dele)
 //   --pack-no-movies      com --pack-disc: sem os filmes (uns 850 MB a menos)
 //   --solo-arena <hash>   abre uma arena solo do disco com um bot nas fases compatíveis
-//   --arena-host <porta|IP:porta> / --arena-join <porta|IP:porta>: Arena TCP
+//   --arena-host <porta|IP:porta> / --arena-join <porta|IP:porta>: Arena por IP direto
+//   --arena-transport <tcp|enet>: TCP por padrão ou UDP confiável via ENet
+//   --arena-invite: hospeda por ENet e imprime o convite; com --arena-host 0 escolhe a porta
+//   --arena-join-code <convite>: conecta ao endereço e porta do convite
 //   --arena-players <2|3|4>: total de jogadores definido pelo host (padrão 2)
 //   --arena-mode <nome>: arena, team-arena, king-of-the-hill, team-king-of-the-hill, capture-the-flag,
 //                       demolition, protection, uplink, industrial-espionage, goldeneye-strike,
@@ -207,6 +210,7 @@
 
 #include "data/files_bin.h"
 #include "app/arena_diagnostics.h"
+#include "app/arena_online_job.h"
 #include "app/arena_look_preview.h"
 #include "app/arena_pacing.h"
 #include "app/tcp_arena.h"
@@ -346,6 +350,9 @@ struct Options {
     std::optional<nf::TcpEndpoint> arena_endpoint;
     nf::solo_arena::ArenaTransportKind arena_transport = nf::solo_arena::ArenaTransportKind::Tcp;
     bool arena_host = false;
+    bool arena_bind_explicit = false;
+    nf::solo_arena::ArenaConnectOptions arena_online;
+    bool arena_stun_override = false;
     std::optional<int> arena_players;
     std::optional<int> arena_bots;
     std::optional<uint32_t> arena_mode;
@@ -841,13 +848,44 @@ Options parse_args(int argc, wchar_t** argv) {
             else if (value == L"tcp") o.arena_transport = ArenaTransportKind::Tcp;
             else throw std::runtime_error("Use --arena-transport tcp or enet.");
         }
+        else if (a == L"--arena-join-code") {
+            if (o.arena_endpoint) throw std::runtime_error("Choose one Arena connection option.");
+            const auto invite = nf::arena_net::decode_invitation(narrow(next()));
+            o.arena_transport = nf::solo_arena::ArenaTransportKind::Enet;
+            o.arena_endpoint = invite.endpoint;
+            o.arena_online.token = invite.token;
+        }
+        else if (a == L"--arena-invite") o.arena_online.create_invitation = true;
+        else if (a == L"--arena-test-natpmp-loopback") o.arena_online.test_natpmp_loopback = true;
+        else if (a == L"--arena-no-port-map") o.arena_online.port_mapping = false;
+        else if (a == L"--arena-no-stun") {
+            o.arena_stun_override = true;
+            o.arena_online.stun_services.clear();
+        }
+        else if (a == L"--arena-stun") {
+            if (!o.arena_stun_override) o.arena_online.stun_services.clear();
+            o.arena_stun_override = true;
+            if (o.arena_online.stun_services.size() >= 4) throw std::runtime_error("Supply up to four STUN servers.");
+            const auto value = narrow(next());
+            if (value.size() > 260 || value.find(':') == std::string::npos) {
+                throw std::runtime_error("Use --arena-stun hostname:port.");
+            }
+            o.arena_online.stun_services.push_back(value);
+        }
+        else if (a == L"--arena-invite-endpoint") {
+            o.arena_online.advertised = nf::parse_tcp_endpoint(narrow(next()));
+            if (!o.arena_online.advertised) throw std::runtime_error("Supply a valid Arena invitation endpoint.");
+        }
         else if (a == L"--arena-host" || a == L"--arena-join") {
-            if (o.arena_endpoint) throw std::runtime_error("Choose either --arena-host or --arena-join once.");
-            o.arena_endpoint = nf::parse_tcp_endpoint(narrow(next()));
+            if (o.arena_endpoint) throw std::runtime_error("Choose one Arena connection option.");
+            const auto value = narrow(next());
+            o.arena_host = a == L"--arena-host";
+            o.arena_bind_explicit = value.find(':') != std::string::npos;
+            o.arena_endpoint = value == "0" && o.arena_host ? std::optional(nf::TcpEndpoint{0, 0}) :
+                                                            nf::parse_tcp_endpoint(value);
             if (!o.arena_endpoint) {
                 throw std::runtime_error("Use a port (1-65535) or an IPv4 address and port, for example 192.168.1.20:24680.");
             }
-            o.arena_host = a == L"--arena-host";
         }
         else if (a == L"--arena-players") {
             const auto count = next();
@@ -1079,7 +1117,26 @@ Options parse_args(int argc, wchar_t** argv) {
     }
     o.config_path = config;
     o.command_line = nf::ui::launcher_command_line(argc, argv);
+    using nf::solo_arena::ArenaTransportKind;
+    if (o.arena_online.test_natpmp_loopback && (!o.arena_online.create_invitation || !o.arena_test_duel ||
+        !o.arena_endpoint || o.arena_endpoint->address != nf::TcpEndpoint::kLoopback)) {
+        throw std::runtime_error("The NAT-PMP fixture requires a localhost invitation and --arena-test-duel.");
+    }
+    if (o.arena_online.create_invitation && (!o.arena_endpoint || !o.arena_host)) {
+        throw std::runtime_error("--arena-invite requires --arena-host.");
+    }
+    if (o.arena_endpoint && !o.arena_online.create_invitation &&
+        (o.arena_online.advertised || !o.arena_online.port_mapping || o.arena_stun_override)) {
+        throw std::runtime_error("Arena reachability options require --arena-invite.");
+    }
     if (o.arena_endpoint) {
+        if (o.arena_online.create_invitation) {
+            o.arena_transport = ArenaTransportKind::Enet;
+            if (!o.arena_bind_explicit && !o.arena_online.advertised) o.arena_endpoint->address = 0;
+        } else if (!o.arena_endpoint->port) {
+            throw std::runtime_error("An automatically assigned UDP port requires --arena-invite.");
+        }
+        if (o.arena_online.token) o.arena_transport = ArenaTransportKind::Enet;
         if ((o.arena_test_desync || o.arena_test_final_desync || o.arena_startup_test != ArenaStartupTest::None) && o.arena_host) {
             throw std::runtime_error("Arena fault tests run on the guest.");
         }
@@ -2176,7 +2233,7 @@ int nf_app_main(int argc, wchar_t** argv) {
             nf::arena_net::Setup setup;
             setup.level = opt.solo_arena == 0 ? (test_bots ? kTcpArenaBotTestMap : kTcpArenaSkyrail) : opt.solo_arena;
             setup.test_duel = opt.arena_test_duel;
-            setup.input_delay_ticks = opt.arena_input_delay_ticks.value_or(0);
+            setup.input_delay_ticks = opt.arena_input_delay_ticks.value_or(opt.arena_online.create_invitation ? 3 : 0);
             auto& rules = setup.rules;
             rules.scenario = opt.arena_mode.value_or(kArenaScenario);
             rules.mini_vehicles = opt.arena_mini_vehicles.value_or(MiniVehicles::Off);
@@ -2241,8 +2298,16 @@ int nf_app_main(int argc, wchar_t** argv) {
                     ? "Waiting for " + std::to_string(player_count - 1) + " Arena guest(s) on " + opt.arena_endpoint->text() + ".\n"
                     : "Joining the Arena host at " + opt.arena_endpoint->text() + ".\n");
                 std::printf("Arena transport: %s.\n", opt.arena_transport == ArenaTransportKind::Enet ? "enet" : "tcp");
+                if (opt.arena_online.create_invitation) {
+                    opt.arena_online.report = [printed = false](const ArenaLobbyUpdate& update) mutable {
+                        if (printed || update.invitation.empty()) return;
+                        std::printf("Arena invitation: %s\n", update.invitation.c_str());
+                        std::fflush(stdout);
+                        printed = true;
+                    };
+                }
                 network_arena = std::make_unique<NetworkArena>(opt.arena_transport, opt.arena_host, *opt.arena_endpoint,
-                                                               setup, identity, character, opt.arena_delay_ms);
+                                                               setup, identity, character, opt.arena_delay_ms, opt.arena_online);
             } catch (const std::runtime_error& error) {
                 std::fprintf(stderr, "Arena startup: %s\n", error.what());
                 return 1;
@@ -2969,9 +3034,17 @@ int nf_app_main(int argc, wchar_t** argv) {
             logged_checkpoint.reset();
             g_psi_keyboard_mouse.look_dx = g_psi_keyboard_mouse.look_dy = g_psi_keyboard_mouse.wheel = 0.0f;
         };
+        std::unique_ptr<nf::solo_arena::ArenaOnlineJob> online_job;
+        bool online_character_prompted = false;
+        std::vector<std::future<void>> retiring_arenas;
+        const auto release_network_arena = [&] {
+            retiring_arenas.push_back(std::async(std::launch::async, [arena = std::move(network_arena)]() mutable {
+                arena.reset();
+            }));
+        };
         const auto leave_network_arena = [&](std::optional<PcText> notice) {
             stop_network_arena_round();
-            network_arena.reset();
+            release_network_arena();
             nf::solo_arena::set_local_human(nf::solo_arena::kDefaultHuman);
             window.release_mouse();
             if (notice) modern.arena_end_notice(*notice);
@@ -3004,6 +3077,47 @@ int nf_app_main(int argc, wchar_t** argv) {
                 psi_update_clock();
             }
             ++video_frames;
+            std::erase_if(retiring_arenas, [](const auto& retiring) {
+                return retiring.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+            });
+            if (online_job && !online_job->cancelled()) {
+                const auto update = online_job->snapshot();
+                if (update.choose_character && !std::exchange(online_character_prompted, true) &&
+                    !modern.choose_arena_online_character()) {
+                    online_job->cancel();
+                    modern.finish_arena_online("No multiplayer characters were found on this disc.");
+                }
+                nf::solo_arena::Launch preview;
+                if (update.preview) preview = {update.preview->level, update.preview->rules};
+                modern.update_arena_online(update.status, update.invitation, update.connected, update.expected,
+                                           update.can_start, preview);
+            }
+            if (online_job && online_job->complete()) {
+                const bool cancelled = online_job->cancelled();
+                try {
+                    auto connected = online_job->take();
+                    if (cancelled) {
+                        retiring_arenas.push_back(std::async(std::launch::async, [arena = std::move(connected)]() mutable {
+                            arena.reset();
+                        }));
+                    } else {
+                        char hash[9];
+                        std::snprintf(hash, sizeof(hash), "%08x", connected->setup().level);
+                        const auto level = std::find(levels.begin(), levels.end(), hash);
+                        if (level == levels.end()) throw std::runtime_error("The host's map is unavailable on this disc.");
+                        network_arena = std::move(connected);
+                        nf::solo_arena::set_local_human(network_arena->session().local_slot());
+                        localhost_round = 0;
+                        network_arena_pause_down = false;
+                        modern.finish_arena_online();
+                        request_level(size_t(level - levels.begin()), 1, true, network_arena->rules());
+                        start_pending_level();
+                    }
+                } catch (const std::exception& error) {
+                    if (!cancelled) modern.finish_arena_online(error.what());
+                }
+                online_job.reset();
+            }
             auto* arena_session = network_arena ? &network_arena->session() : nullptr;
             if (network_arena && !network_arena_started) {
                 try {
@@ -3473,6 +3587,59 @@ int nf_app_main(int argc, wchar_t** argv) {
                         }
                         GameState.menu_page = kMmFeMain;
                         request_level(size_t(front - levels.begin()), 1);
+                    }
+                }
+                using OnlineAction = nf::ui::ArenaOnline::Action;
+                auto online_request = modern.take_online_request();
+                if (online_request.action == OnlineAction::Paste) {
+                    modern.paste_arena_invitation(window.clipboard_text());
+                } else if (online_request.action == OnlineAction::Copy) {
+                    window.set_clipboard_text(online_request.code);
+                } else if (online_request.action == OnlineAction::Cancel) {
+                    if (online_job) online_job->cancel();
+                } else if (online_request.action == OnlineAction::Start) {
+                    if (online_job) online_job->start();
+                } else if (online_request.action == OnlineAction::Character) {
+                    if (online_job) online_job->select_character(online_request.character);
+                } else if (online_request.action == OnlineAction::Host || online_request.action == OnlineAction::Join) {
+                    try {
+                        using namespace nf::solo_arena;
+                        if (online_job) throw std::runtime_error("The previous Arena connection is closing.");
+                        const bool host = online_request.action == OnlineAction::Host;
+                        nf::TcpEndpoint endpoint{0, 0};
+                        auto options = opt.arena_online;
+                        nf::arena_net::Setup setup;
+                        uint32_t character = online_request.character;
+                        if (host) {
+                            setup.level = online_request.launch.level;
+                            setup.rules = online_request.launch.rules;
+                            setup.input_delay_ticks = opt.arena_input_delay_ticks.value_or(3);
+                            setup.rules.seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count());
+                            setup.rules.end_top_agent_on_solo_elimination = false;
+                            for (int slot = 0; slot < kMaxHumans; ++slot) {
+                                if (setup.rules.occupied(slot)) setup.rules.human_controls[slot] = HumanControlOptions{};
+                            }
+                            const auto& player = setup.rules.roster[kDefaultHuman];
+                            const auto& choices = arena_characters();
+                            const auto selected = std::ranges::find_if(choices, [&](const auto& choice) {
+                                return choice.skin == player.skin && choice.name_label == player.name_label;
+                            });
+                            if (selected != choices.end()) character = selected->value;
+                            options.create_invitation = true;
+                            options.preserve_bot_characters = true;
+                            if (options.advertised && options.advertised->address == nf::TcpEndpoint::kLoopback) {
+                                endpoint = *options.advertised;
+                            }
+                        } else {
+                            const auto invitation = nf::arena_net::decode_invitation(online_request.code);
+                            endpoint = invitation.endpoint;
+                            options.token = invitation.token;
+                        }
+                        online_character_prompted = false;
+                        online_job = std::make_unique<ArenaOnlineJob>(host, endpoint, std::move(setup), character,
+                                                                     std::move(options), found.source, NF_ARENA_SIM_ID);
+                    } catch (const std::exception& error) {
+                        modern.finish_arena_online(error.what());
                     }
                 }
                 const auto arena = modern.take_arena();

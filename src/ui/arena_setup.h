@@ -45,7 +45,7 @@ public:
 
     void open(std::vector<Entry> maps, std::vector<Entry> scenarios, std::vector<Entry> characters,
               std::vector<Entry> weapon_sets, RespawnChoices respawn_choices, solo_arena::Launch resume = {},
-              WeaponPreview preview = {});
+              WeaponPreview preview = {}, bool online = false);
     void open_character_picker(std::vector<Entry> characters);
     std::optional<uint32_t> character_choice() const { return character_choice_; }
     void close() { open_ = false; }
@@ -99,6 +99,7 @@ private:
 
     std::vector<Entry> maps_, scenarios_, characters_, weapon_sets_;
     bool character_picker_ = false;
+    bool online_ = false;
     std::optional<uint32_t> character_choice_;
     RespawnChoices respawn_choices_{};
     WeaponPreview weapon_preview_;

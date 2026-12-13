@@ -11,6 +11,7 @@
 #include "engine/resetmap.h"
 #include "game/menu_tables.h"
 #include "net/arena_session.h"
+#include "platform/arena_port_mapping.h"
 #include "platform/arena_wire.h"
 
 namespace nf::solo_arena {
@@ -97,8 +98,9 @@ void set_character(ParticipantConfig& player, const ArenaMenuChoice& character) 
     player.name_label = character.name_label;
 }
 
-void transfer(ArenaWire& wire, WireLink& link, std::span<uint8_t> packet, bool write, Deadline deadline) {
-    while (std::chrono::steady_clock::now() < deadline) {
+void transfer(ArenaWire& wire, WireLink& link, std::span<uint8_t> packet, bool write, Deadline deadline,
+              const std::atomic<bool>* cancelled) {
+    while (std::chrono::steady_clock::now() < deadline && !(cancelled && cancelled->load())) {
         wire.pump(0ms);
         if (write ? link.send(packet) == ArenaTransport::Send::Sent : link.read(packet)) {
             if (write) wire.pump(0ms);
@@ -107,13 +109,15 @@ void transfer(ArenaWire& wire, WireLink& link, std::span<uint8_t> packet, bool w
         if (link.closed()) throw std::runtime_error("Arena peer disconnected during setup.");
         wire.pump(2ms);
     }
+    if (cancelled && cancelled->load()) throw std::runtime_error("Arena connection was cancelled.");
     throw std::runtime_error("Arena handshake timed out.");
 }
 
-void exchange_compatibility(ArenaWire& wire, WireLink& link, const Compatibility& identity, Deadline deadline) {
+void exchange_compatibility(ArenaWire& wire, WireLink& link, const Compatibility& identity, Deadline deadline,
+                            const std::atomic<bool>* cancelled) {
     auto hello = encode_compatibility(identity);
-    transfer(wire, link, hello, true, deadline);
-    transfer(wire, link, hello, false, deadline);
+    transfer(wire, link, hello, true, deadline, cancelled);
+    transfer(wire, link, hello, false, deadline, cancelled);
     check_compatibility(identity, decode_compatibility(hello));
 }
 
@@ -124,7 +128,7 @@ class RoutedArenaTransport final : public ArenaTransport {
 public:
     explicit RoutedArenaTransport(std::unique_ptr<ArenaWire> wire) : wire_(std::move(wire)) {}
 
-    Setup host(Setup selected, const Compatibility& identity, uint32_t choice) {
+    Setup host(Setup selected, const Compatibility& identity, uint32_t choice, const ArenaConnectOptions& online) {
         validate_setup(selected);
         local_ = kDefaultHuman;
         slots_ = selected.rules.human_slots();
@@ -132,55 +136,169 @@ public:
         constexpr std::array<uint32_t, kMaxBots> bot_characters{1, 3, 2, 4};
         for (int slot = kFirstBot; slot < kAgentCount; ++slot) {
             if (!selected.rules.occupied(slot)) continue;
-            set_character(selected.rules.roster[slot], get_character(bot_characters[bot_index(slot)]));
+            auto& bot = selected.rules.roster[slot];
+            if (online.preserve_bot_characters && std::ranges::any_of(arena_characters(), [&](const auto& entry) {
+                    return entry.skin != 0 && entry.skin == bot.skin && entry.name_label == bot.name_label;
+                })) continue;
+            set_character(bot, get_character(bot_characters[bot_index(slot)]));
         }
-        const auto lobby_deadline = std::chrono::steady_clock::now() + kLobbyTimeout;
+        ArenaLobbyUpdate update{.status = "Waiting for players", .connected = 1, .expected = std::popcount(slots_)};
+        std::optional<InviteToken> token;
+        auto report = [&] { if (online.report) online.report(update); };
+        if (online.create_invitation) {
+            const auto bound = wire_->bound_endpoint();
+            if (online.port_mapping) {
+                update.status = "Discovering router and mapping the UDP port";
+                report();
+                mapping_ = ArenaPortMapping::create(bound, online.cancelled, online.test_natpmp_loopback);
+            }
+            if (online.cancelled && online.cancelled->load()) throw std::runtime_error("Arena hosting was cancelled.");
+            std::optional<TcpEndpoint> observed;
+            if (!online.stun_services.empty()) {
+                update.status = "Discovering the public UDP endpoint";
+                report();
+                observed = wire_->stun_endpoint(online.stun_services, online.cancelled);
+            }
+            if (online.cancelled && online.cancelled->load()) throw std::runtime_error("Arena hosting was cancelled.");
+            const auto mapped = mapping_ ? std::optional(mapping_->endpoint()) : std::nullopt;
+            std::fprintf(stderr, "Arena reachability: udp_port=%u mapping=%s external=%s stun=%s%s\n",
+                         unsigned(bound.port), mapping_ ? mapping_->method().data() : "none",
+                         mapped ? mapped->text().c_str() : "none", observed ? observed->text().c_str() : "none",
+                         mapped && observed && *mapped != *observed ? " endpoint_disagreement=1" : "");
+            auto advertised = online.advertised;
+            if (advertised) {
+                update.status = "Using the configured endpoint. Waiting for players";
+            } else if (mapped && public_ipv4(mapped->address)) {
+                advertised = mapped;
+                const bool disagreement = observed && *mapped != *observed;
+                update.status = disagreement ? "Router and STUN disagree. Try connecting to confirm reachability" :
+                                               "UDP port mapped. Waiting for players";
+            } else if (observed && public_ipv4(observed->address)) {
+                advertised = observed;
+                update.status = "Public endpoint found. Reachability is unverified";
+            } else if (bound.port && public_ipv4(bound.address)) {
+                advertised = bound;
+                update.status = "Using the listening endpoint. Reachability is unverified";
+            } else {
+                throw std::runtime_error("Could not find a usable public UDP endpoint. Try having the other player host.");
+            }
+            token.emplace();
+            arena_secure_random(*token);
+            update.invitation = encode_invitation({*advertised, *token});
+        }
+        report();
+        const auto lobby_deadline = std::chrono::steady_clock::now() + (token ? 5min : kLobbyTimeout);
         std::array<std::unique_ptr<WireLink>, kMaxHumans> guests;
-        int connected = 1;
         for (int slot : kTcpArenaSlots) {
             if (!remote(slot)) continue;
             auto& socket = guests[slot];
-            socket = wire_->accept(lobby_deadline);
-            const auto deadline = std::min(lobby_deadline, std::chrono::steady_clock::now() + kStartupTimeout);
-            exchange_compatibility(*wire_, *socket, identity, deadline);
-            auto assignment = encode_slot(slot);
-            transfer(*wire_, *socket, assignment, true, deadline);
-            Packet selection{};
-            transfer(*wire_, *socket, selection, false, deadline);
-            set_character(selected.rules.roster[slot], get_character(decode_character(selection)));
-            std::printf("Arena lobby: %d of %d players connected.\n", ++connected, std::popcount(slots_));
+            while (!socket) {
+                socket = wire_->accept(lobby_deadline, online.cancelled);
+                const auto deadline = std::min(lobby_deadline, std::chrono::steady_clock::now() + kStartupTimeout);
+                try {
+                    if (token) {
+                        InviteToken supplied{};
+                        const auto token_deadline = std::min(deadline, std::chrono::steady_clock::now() + 3s);
+                        transfer(*wire_, *socket, supplied, false, token_deadline, online.cancelled);
+                        unsigned difference = 0;
+                        for (size_t i = 0; i < supplied.size(); ++i) difference |= supplied[i] ^ (*token)[i];
+                        if (difference) throw std::runtime_error("The guest sent an invalid Arena invitation.");
+                    }
+                    exchange_compatibility(*wire_, *socket, identity, deadline, online.cancelled);
+                    auto assignment = encode_slot(slot);
+                    transfer(*wire_, *socket, assignment, true, deadline, online.cancelled);
+                    Packet selection{};
+                    const auto character_deadline = token ? std::min(lobby_deadline, std::chrono::steady_clock::now() + 2min) : deadline;
+                    transfer(*wire_, *socket, selection, false, character_deadline, online.cancelled);
+                    set_character(selected.rules.roster[slot], get_character(decode_character(selection)));
+                } catch (const std::runtime_error& error) {
+                    if (!token || (online.cancelled && online.cancelled->load())) throw;
+                    std::fprintf(stderr, "Arena lobby rejected a guest: %s\n", error.what());
+                    update.status = error.what();
+                    report();
+                    socket.reset();
+                }
+            }
+            ++update.connected;
+            update.status = update.connected == update.expected ? "All players are ready" : "Waiting for players";
+            update.preview = selected;
+            report();
+            std::printf("Arena lobby: %d of %d players connected.\n", update.connected, update.expected);
             std::fflush(stdout);
         }
+        wire_->seal_lobby();
         auto setup = encode_setup(selected);
         const auto deadline = std::chrono::steady_clock::now() + kStartupTimeout;
         for (auto& socket : guests) {
             if (!socket) continue;
-            transfer(*wire_, *socket, setup, true, deadline);
+            transfer(*wire_, *socket, setup, true, deadline, online.cancelled);
         }
         for (int slot : kTcpArenaSlots) {
             auto& socket = guests[slot];
             if (!socket) continue;
             Packet ack{};
-            transfer(*wire_, *socket, ack, false, deadline);
+            transfer(*wire_, *socket, ack, false, deadline, online.cancelled);
             if (!decode_setup_ack(ack)) throw std::runtime_error("An Arena guest rejected the host's match setup.");
-            links_[slot] = std::move(socket);
+        }
+        update.preview = selected;
+        update.can_start = true;
+        update.status = "All players are ready";
+        report();
+        while (online.start_requested && !online.start_requested()) {
+            if (online.cancelled && online.cancelled->load()) throw std::runtime_error("Arena hosting was cancelled.");
+            wire_->pump(8ms);
+            for (const auto& guest : guests) {
+                if (guest && guest->closed()) throw std::runtime_error("A guest left the Arena lobby.");
+            }
+        }
+        const auto start_deadline = std::chrono::steady_clock::now() + kStartupTimeout;
+        for (int slot : kTcpArenaSlots) {
+            auto& guest = guests[slot];
+            if (!guest) continue;
+            if (token) {
+                auto start = encode_setup_ack(true);
+                transfer(*wire_, *guest, start, true, start_deadline, online.cancelled);
+            }
+            links_[slot] = std::move(guest);
         }
         return selected;
     }
 
-    Setup join(TcpEndpoint endpoint, const Compatibility& identity, uint32_t choice) {
-        const auto& character = get_character(choice);
-        auto socket = wire_->connect(endpoint, std::chrono::steady_clock::now() + kStartupTimeout);
+    Setup join(TcpEndpoint endpoint, const Compatibility& identity, uint32_t choice, const ArenaConnectOptions& online) {
+        if (online.report) online.report({.status = "Connecting to the host"});
+        auto socket = wire_->connect(endpoint, std::chrono::steady_clock::now() + kStartupTimeout, online.cancelled);
         const auto deadline = std::chrono::steady_clock::now() + kStartupTimeout;
-        exchange_compatibility(*wire_, *socket, identity, deadline);
+        if (online.report) online.report({.status = "Checking build and game data"});
+        if (online.token) {
+            auto token = *online.token;
+            transfer(*wire_, *socket, token, true, deadline, online.cancelled);
+        }
+        exchange_compatibility(*wire_, *socket, identity, deadline, online.cancelled);
         Packet assignment{};
-        transfer(*wire_, *socket, assignment, false, deadline);
+        transfer(*wire_, *socket, assignment, false, deadline, online.cancelled);
         local_ = decode_slot(assignment);
         if (local_ == kDefaultHuman) throw std::runtime_error("The host assigned an unavailable Arena slot.");
+        if (online.character_selection) {
+            if (online.report) online.report({.status = "Choose a character", .choose_character = true});
+            const auto end = std::chrono::steady_clock::now() + 2min;
+            while (true) {
+                if (const auto selection = online.character_selection()) {
+                    choice = *selection;
+                    break;
+                }
+                if (online.cancelled && online.cancelled->load()) throw std::runtime_error("Arena joining was cancelled.");
+                if (socket->closed()) throw std::runtime_error("The host closed the Arena lobby.");
+                if (std::chrono::steady_clock::now() >= end) throw std::runtime_error("Arena character selection timed out.");
+                wire_->pump(8ms);
+            }
+        }
+        const auto& character = get_character(choice);
         auto selection = encode_character(choice);
-        transfer(*wire_, *socket, selection, true, deadline);
+        transfer(*wire_, *socket, selection, true, std::chrono::steady_clock::now() + kStartupTimeout, online.cancelled);
         SetupPacket packet{};
-        transfer(*wire_, *socket, packet, false, std::chrono::steady_clock::now() + kLobbyTimeout + kStartupTimeout);
+        if (online.report) online.report({.status = "Waiting for the host to start the match"});
+        const auto setup_deadline = std::chrono::steady_clock::now() + (online.token ? 5min : kLobbyTimeout) + kStartupTimeout;
+        transfer(*wire_, *socket, packet, false, setup_deadline, online.cancelled);
         const auto ack_deadline = std::chrono::steady_clock::now() + kStartupTimeout;
         Setup setup;
         try {
@@ -202,11 +320,21 @@ public:
             }
         } catch (const std::runtime_error&) {
             auto ack = encode_setup_ack(false);
-            transfer(*wire_, *socket, ack, true, ack_deadline);
+            transfer(*wire_, *socket, ack, true, ack_deadline, online.cancelled);
             throw;
         }
         auto ack = encode_setup_ack(true);
-        transfer(*wire_, *socket, ack, true, ack_deadline);
+        transfer(*wire_, *socket, ack, true, ack_deadline, online.cancelled);
+        if (online.token) {
+            if (online.report) {
+                const int players = std::popcount(slots_);
+                online.report({.status = "Waiting for the host to start the match", .connected = players,
+                               .expected = players, .preview = setup});
+            }
+            Packet start{};
+            transfer(*wire_, *socket, start, false, std::chrono::steady_clock::now() + 5min, online.cancelled);
+            if (!decode_setup_ack(start)) throw std::runtime_error("The host cancelled the match.");
+        }
         links_[kDefaultHuman] = std::move(socket);
         return setup;
     }
@@ -268,6 +396,7 @@ private:
     bool remote(int slot) const { return slot != local_ && (slots_ & slot_bit(slot)); }
     WireLink& link_to(int peer) { return *links_[local_ == kDefaultHuman ? peer : kDefaultHuman]; }
 
+    std::unique_ptr<ArenaPortMapping> mapping_;
     std::unique_ptr<ArenaWire> wire_;
     std::array<std::unique_ptr<WireLink>, kMaxHumans> links_;
     std::array<std::deque<RoutedPacket>, kMaxHumans> forwarding_;
@@ -285,10 +414,10 @@ struct NetworkArena::State {
     ArenaSession session;
 
     State(ArenaTransportKind kind, bool host, TcpEndpoint endpoint, const Setup& selected,
-          const Compatibility& identity, uint32_t character, unsigned delay_ms)
+          const Compatibility& identity, uint32_t character, unsigned delay_ms, const ArenaConnectOptions& online)
         : transport((kind == ArenaTransportKind::Enet ? make_enet_wire : make_tcp_wire)(
               host ? std::optional(endpoint) : std::nullopt)),
-          setup(host ? transport.host(selected, identity, character) : transport.join(endpoint, identity, character)),
+          setup(host ? transport.host(selected, identity, character, online) : transport.join(endpoint, identity, character, online)),
           session(transport, transport.local_slot(), setup.rules.human_slots(), setup.input_delay_ticks,
                   std::chrono::milliseconds(delay_ms)) {}
 };
@@ -296,8 +425,8 @@ struct NetworkArena::State {
 const Rules& NetworkArena::rules() const { return setup().rules; }
 
 NetworkArena::NetworkArena(ArenaTransportKind transport, bool host, TcpEndpoint endpoint, const Setup& setup,
-                           const Compatibility& identity, uint32_t character, unsigned delay_ms)
-    : state_(std::make_unique<State>(transport, host, endpoint, setup, identity, character, delay_ms)) {}
+                           const Compatibility& identity, uint32_t character, unsigned delay_ms, const ArenaConnectOptions& online)
+    : state_(std::make_unique<State>(transport, host, endpoint, setup, identity, character, delay_ms, online)) {}
 
 NetworkArena::~NetworkArena() = default;
 const Setup& NetworkArena::setup() const { return state_->setup; }

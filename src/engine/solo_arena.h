@@ -13,6 +13,7 @@ namespace nf::solo_arena {
 
 constexpr int kMaxHumans = 4;
 constexpr int kDefaultHuman = 0;
+inline constexpr std::array<int, kMaxHumans> kNetworkHumanSlots{0, 2, 1, 3};
 constexpr int kMaxBots = 4;
 constexpr int kFirstBot = kMaxHumans;
 constexpr int kAgentCount = kMaxHumans + kMaxBots;

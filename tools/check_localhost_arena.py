@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import binascii
 from ipaddress import IPv4Address
 from itertools import zip_longest
 from pathlib import Path
 import re
 import socket
 import subprocess
+import struct
 import time
+import threading
 
 
 ASSAULT_MODES = ("demolition", "protection")
@@ -25,10 +28,62 @@ MODE_EVENTS = {
 }
 
 
+class NatPmpFixture:
+    def __init__(self, gameplay_port: int):
+        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.socket.bind(("127.0.0.1", 5351))
+        self.socket.settimeout(0.2)
+        self.gameplay_port = gameplay_port
+        self.mapped_port = gameplay_port + 1 if gameplay_port < 65535 else gameplay_port - 1
+        self.requests: list[tuple[int, int]] = []
+        self.stopped = threading.Event()
+        self.worker = threading.Thread(target=self.serve)
+        self.worker.start()
+
+    def serve(self):
+        while not self.stopped.is_set():
+            try:
+                request, source = self.socket.recvfrom(64)
+            except socket.timeout:
+                continue
+            if request == b"\x00\x00":
+                self.socket.sendto(struct.pack("!BBHII", 0, 128, 0, 1, 0xCB00710A), source)
+            elif len(request) == 12 and request[:4] == b"\x00\x01\x00\x00":
+                private, public, lifetime = struct.unpack("!HHI", request[4:])
+                if private != self.gameplay_port:
+                    continue
+                self.requests.append((public, lifetime))
+                self.socket.sendto(struct.pack("!BBHIHHI", 0, 129, 0, 1, private, self.mapped_port,
+                                               4 if lifetime else 0), source)
+
+    def verify(self, log: str):
+        external = f"mapping=NAT-PMP external=203.0.113.10:{self.mapped_port}"
+        if (external not in log or (self.gameplay_port, 300) not in self.requests or
+                (self.mapped_port, 300) not in self.requests or (0, 0) not in self.requests):
+            raise RuntimeError(f"NAT-PMP did not assign, renew, and delete its lease: {self.requests}")
+        print("Verified NAT-PMP port assignment, lease renewal, and clean removal.")
+
+    def close(self):
+        self.stopped.set()
+        self.worker.join()
+        self.socket.close()
+
+
+def wrong_invitation_token(code: str) -> str:
+    alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    packed = 0
+    for symbol in code.replace("-", ""):
+        packed = (packed << 5) | alphabet.index(symbol)
+    payload = bytearray((packed >> 2).to_bytes(26, "big")[:24])
+    payload[8] ^= 1
+    packed = int.from_bytes(payload + binascii.crc_hqx(payload, 0xFFFF).to_bytes(2, "big"), "big") << 2
+    return "".join(alphabet[(packed >> bit) & 31] for bit in range(205, -1, -5))
+
+
 def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Address | None,
              desync: str | None, startup: str | None, players: int, characters: list[int],
              fps: list[int] | None, render_stall: bool, input_delay_ticks: int | None,
-             look_preview: str | None, bots: int, mode: str, vehicles: str, transport: str) -> None:
+             look_preview: str | None, bots: int, mode: str, vehicles: str, transport: str, invite: bool, natpmp_test: bool) -> None:
     bind_address = str(address) if address else "127.0.0.1"
     socket_type = socket.SOCK_DGRAM if transport == "enet" else socket.SOCK_STREAM
     with socket.socket(socket.AF_INET, socket_type) as listener:
@@ -73,8 +128,49 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
         peers[1][1].extend(["--arena-test-startup", startup])
     expected_exit = 1 if startup in ("build", "assets") else 0
     processes: list[tuple[str, subprocess.Popen]] = []
+    stun = None
+    natpmp = None
+    if invite:
+        stun = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        stun.bind(("127.0.0.1", 0))
+        stun.settimeout(0.1)
+        peers[0][1].extend(["--arena-invite", "--arena-stun", f"127.0.0.1:{stun.getsockname()[1]}",
+                           "--arena-invite-endpoint", f"127.0.0.1:{port}"])
+        peers[0][1].append("--arena-test-natpmp-loopback" if natpmp_test else "--arena-no-port-map")
     try:
+        if natpmp_test:
+            natpmp = NatPmpFixture(int(port))
         for index, (peer, args) in enumerate(peers):
+            if invite and index:
+                host_log = logs / "host.log"
+                deadline = time.monotonic() + 20
+                addressed_gameplay_socket = False
+                while True:
+                    match = re.search(r"^Arena invitation: ([A-Z0-9-]+)$", host_log.read_text(), re.MULTILINE)
+                    if match:
+                        break
+                    if processes[0][1].poll() is not None or time.monotonic() >= deadline:
+                        raise RuntimeError("The ENet host did not publish an invitation")
+                    try:
+                        request, source = stun.recvfrom(256)
+                    except socket.timeout:
+                        continue
+                    if source[1] != int(port) or len(request) != 20 or request[:8] != bytes.fromhex("000100002112a442"):
+                        raise RuntimeError("STUN did not query from the bound gameplay socket")
+                    addressed_gameplay_socket = True
+                    mapping = struct.pack("!HHBBHI", 0x0020, 8, 0, 1, source[1] ^ 0x2112, 0x7F000001 ^ 0x2112A442)
+                    stun.sendto(bytes.fromhex("0101000c") + request[4:] + mapping, source)
+                if not addressed_gameplay_socket or f"stun=127.0.0.1:{port}" not in host_log.read_text():
+                    raise RuntimeError("The ENet host did not confirm its same-socket STUN reply")
+                rejected = subprocess.run(base + ["--arena-join-code", wrong_invitation_token(match[1]), "--arena-character", "0"],
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
+                if (rejected.returncode != 1 or processes[0][1].poll() is not None or
+                        "The guest sent an invalid Arena invitation." not in host_log.read_text()):
+                    raise RuntimeError("The host did not reject the wrong invitation token and keep listening")
+                offset = args.index("--arena-join")
+                args[offset:offset + 2] = ["--arena-join-code", match[1]]
+                print("Verified STUN discovery on the gameplay socket and joined using the generated invitation.")
+
             with (logs / f"{peer}.log").open("w") as output:
                 processes.append((peer, subprocess.Popen(base + args, stdout=output, stderr=subprocess.STDOUT)))
             if (bots or mode != "arena") and 0 < index < players - 1:
@@ -97,11 +193,17 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
         for peer, proc in processes:
             if proc.returncode != expected_exit:
                 raise RuntimeError(f"{peer} exited with {proc.returncode}")
+        if natpmp:
+            natpmp.verify((logs / "host.log").read_text())
     finally:
+        if stun is not None:
+            stun.close()
         for _, proc in processes:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
+        if natpmp:
+            natpmp.close()
 
     print(f"Ran {players} instances using {bind_address}:{port}")
 
@@ -405,6 +507,8 @@ def main() -> None:
     fault.add_argument("--desync", action="store_true", help="Verify detection of a deliberate guest-side state change")
     fault.add_argument("--final-desync", action="store_true", help="Inject a guest-side state change on the final tick")
     parser.add_argument("--transport", choices=("tcp", "enet"), default="tcp")
+    parser.add_argument("--invite", action="store_true", help="Join by invitation and exercise a local fake STUN server")
+    parser.add_argument("--fake-natpmp", action="store_true", help="Exercise lease assignment, renewal and removal")
     parser.add_argument("--players", type=int, choices=(2, 3, 4), default=2)
     parser.add_argument("--mode", choices=("arena", "team-arena", "king-of-the-hill", "team-king-of-the-hill", "capture-the-flag", *ASSAULT_MODES, *DISC_MODES, *SURVIVAL_MODES), default="arena")
     parser.add_argument("--vehicles", choices=("off", "tanks", "helicopters"), default="off")
@@ -416,6 +520,10 @@ def main() -> None:
     parser.add_argument("--diagnostics", action="store_true", help="Validate per-round diagnostics in existing logs")
     parser.add_argument("--look-preview", choices=("on", "off", "no-interp"), help="Inject timed mouse movement on the guest")
     args = parser.parse_args()
+    if args.fake_natpmp and not args.invite:
+        parser.error("--fake-natpmp requires --invite")
+    if args.invite and (args.transport != "enet" or args.players != 2 or args.address or args.startup):
+        parser.error("--invite uses two ENet processes and a loopback STUN fixture")
     if not 0 <= args.delay_ms <= 500:
         parser.error("--delay-ms must be between 0 and 500")
     desync = "final" if args.final_desync else ("play" if args.desync else None)
@@ -450,7 +558,7 @@ def main() -> None:
         if not args.compare_only:
             run_duel(args.app_executable.resolve(), args.disc.resolve(), logs, args.delay_ms, args.address,
                      desync, args.startup, args.players, characters, args.fps, args.render_stall, args.input_delay_ticks,
-                     args.look_preview, args.bots, args.mode, args.vehicles, args.transport)
+                     args.look_preview, args.bots, args.mode, args.vehicles, args.transport, args.invite, args.fake_natpmp)
         verify_logs(logs, args.delay_ms, desync, args.startup, args.players, characters, args.fps, args.render_stall,
                     args.input_delay_ticks, args.diagnostics or not args.compare_only, args.look_preview, args.bots, args.mode, args.vehicles,
                     current_run=not args.compare_only)
