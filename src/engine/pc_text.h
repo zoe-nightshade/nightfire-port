@@ -286,6 +286,8 @@ enum class PcText : uint16_t {
     ArenaLastStanding,
     ArenaOutOfLives,
     ArenaReplay,
+    ArenaVerifyingResult,
+    ArenaUnverifiedResult,
     ArenaWaitingForRematch,
     ArenaLeaveTitle,
     ArenaLeaveBody,

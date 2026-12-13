@@ -2466,7 +2466,9 @@ Done:
   60 Hz step and shared aiming projection, with optional per-human gameplay controls in the match rules.
 - Network Arena: `--arena-host <port|IPv4:port>` and `--arena-join <port|IPv4:port>` start a match over TCP.
   A bare port uses loopback. The host can set `--arena-players` to two, three, or four and relays messages between guests.
-  Each app checks the shared setup and state hashes. A rematch requires every player's agreement, and leaving ends the session.
+  Each app checks the shared setup and verifies initial, periodic, and final state hashes.
+  Rematches require a verified result and every player's agreement. Protocol deadlines cover startup,
+  required input and sends, simulation progress, and checkpoints while the rematch vote stays open.
   `tools/check_localhost_arena.py --players 4` compares desktop traces across two rounds and checks the return to the main menu.
 - Formats: `FILES.BIN`, level packs, map items, textures, static and skinned geometry, placement,
   object types, skeletons, skins, animation sequences, loadable sections (NIS cutscenes), level catalog.

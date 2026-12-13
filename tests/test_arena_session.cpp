@@ -95,9 +95,9 @@ struct Sessions {
         }
     }
 
-    void pump(bool finished = false) {
+    void pump() {
         for (const auto& participant : participants) {
-            if (participant) participant->poll(network.now, finished);
+            if (participant) participant->poll(network.now);
         }
     }
 };
@@ -328,7 +328,7 @@ TEST(arena_input_delay_ends_the_round_if_a_peer_leaves_during_the_neutral_prefix
     sessions.pump();
     CHECK(sessions[0].ready(1));
     sessions.network.deliver(2, 0, {TransportEvent::Kind::Disconnected});
-    CHECK(reports_error([&] { sessions[0].poll(sessions.network.now, false); }, "left the Arena"));
+    CHECK(reports_error([&] { sessions[0].poll(sessions.network.now); }, "left the Arena"));
 }
 
 TEST(arena_session_exchanges_four_participants_inputs_with_asymmetric_latency) {
@@ -384,24 +384,25 @@ TEST(arena_session_waits_for_a_blocked_send_and_drains_final_input_on_disconnect
     CHECK(sessions[2].input_wait().missing_peers == slot_bit(0));
     sessions.network.links[0][2].blocked = false;
     sessions[0].flush(sessions.network.now);
-    sessions[2].poll(sessions.network.now, false);
+    sessions[2].poll(sessions.network.now);
     CHECK(sessions[0].ready(1));
     CHECK(sessions[2].ready(1));
     sessions.network.deliver(2, 0, {TransportEvent::Kind::Disconnected});
-    sessions[0].poll(sessions.network.now, false);
+    sessions[0].poll(sessions.network.now);
     TickInputs frame;
     sessions[0].take(1, frame);
     CHECK(frame[2] == guest);
     CHECK(!sessions[0].can_submit());
-    CHECK(reports_error([&] { sessions[0].poll(sessions.network.now, true); }, "left the Arena"));
+    sessions[0].finish(1, {}, sessions.network.now);
+    CHECK(reports_error([&] { sessions[0].poll(sessions.network.now); }, "left before the Arena result"));
 }
 
 TEST(arena_session_uses_the_supplied_clock_for_startup_and_input_timeouts) {
     Sessions sessions(slot_bit(0) | slot_bit(1));
     sessions[0].start(1, {}, sessions.network.now);
-    sessions[0].poll(sessions.network.now, false);
+    sessions[0].poll(sessions.network.now);
     sessions.network.now += 44s;
-    sessions[0].poll(sessions.network.now, false);
+    sessions[0].poll(sessions.network.now);
     CHECK(!sessions[0].can_submit());
     CHECK(sessions[0].next_local_tick() == 1);
     sessions[1].start(1, {}, sessions.network.now);
@@ -412,9 +413,47 @@ TEST(arena_session_uses_the_supplied_clock_for_startup_and_input_timeouts) {
     sessions.network.now += 14s;
     const Message ping{MessageKind::Ping, 1, 1, {}};
     sessions.network.deliver(1, 0, {TransportEvent::Kind::Message, ping});
-    sessions[0].poll(sessions.network.now, false);
+    sessions[0].poll(sessions.network.now);
     sessions.network.now += 1s;
-    CHECK(reports_error([&] { sessions[0].poll(sessions.network.now, false); }, "Timed out"));
+    CHECK(reports_error([&] { sessions[0].poll(sessions.network.now); }, "Timed out"));
+}
+
+TEST(arena_session_times_out_when_local_ready_is_blocked_with_input_delay) {
+    Sessions sessions(slot_bit(0) | slot_bit(2), 3);
+    sessions.network.links[0][2].blocked = true;
+    sessions.start(1);
+    sessions.pump();
+    sessions[0].poll(sessions.network.now);
+    CHECK(sessions[0].next_local_tick() == 4);
+    CHECK(!sessions[0].ready(1) && !sessions[0].can_submit());
+    sessions.network.now += 44s;
+    sessions[0].poll(sessions.network.now);
+    sessions.network.now += 1s;
+    CHECK(reports_error([&] { sessions[0].poll(sessions.network.now); }, "sending the initial Arena state"));
+}
+
+TEST(arena_session_times_out_if_peer_never_loads_an_agreed_rematch) {
+    Sessions sessions(slot_bit(0) | slot_bit(2), 3);
+    sessions.start(1);
+    sessions.pump();
+    sessions.pump();
+    for (int slot : {0, 2}) {
+        TickInputs frame;
+        sessions[slot].take(1, frame);
+        sessions[slot].finish(1, {}, sessions.network.now);
+        sessions[slot].request_rematch(sessions.network.now);
+    }
+    sessions.pump();
+    sessions.pump();
+    sessions.pump();
+    CHECK(sessions[0].rematch_ready() && sessions[2].rematch_ready());
+    sessions[0].start(1, {}, sessions.network.now);
+    sessions[0].poll(sessions.network.now);
+    sessions.network.now += 44s;
+    sessions[0].poll(sessions.network.now);
+    CHECK(!sessions[0].can_submit());
+    sessions.network.now += 1s;
+    CHECK(reports_error([&] { sessions[0].poll(sessions.network.now); }, "loading the Arena rematch"));
 }
 
 TEST(arena_session_requires_all_rematch_votes_and_accepts_early_ready) {
@@ -422,19 +461,32 @@ TEST(arena_session_requires_all_rematch_votes_and_accepts_early_ready) {
     sessions.start(2);
     sessions.pump();
     sessions.pump();
+    for (int slot : {0, 1, 2}) {
+        TickInputs frame;
+        sessions[slot].take(2, frame);
+        sessions[slot].finish(2, {}, sessions.network.now);
+    }
     sessions[0].request_rematch(sessions.network.now);
     sessions[1].request_rematch(sessions.network.now);
-    sessions.pump(true);
+    CHECK(!sessions[0].final_verified());
+    CHECK(!sessions[0].rematch_ready());
+    sessions.pump();
+    sessions.pump();
+    sessions.pump();
+    CHECK(sessions[0].final_verified() && sessions[1].final_verified());
     CHECK(!sessions[0].rematch_ready());
     CHECK(!sessions[1].rematch_ready());
     CHECK(reports_error([&] { sessions[0].start(2, {}, sessions.network.now); }, "not been agreed"));
+    // A completed match can wait for a person's vote without a protocol timeout.
+    sessions.network.now += 60s;
+    sessions.pump();
     sessions[2].request_rematch(sessions.network.now);
-    sessions[2].poll(sessions.network.now, true);
-    sessions[0].poll(sessions.network.now, true);
+    sessions[2].poll(sessions.network.now);
+    sessions[0].poll(sessions.network.now);
     CHECK(sessions[0].rematch_ready());
     sessions[0].start(2, {}, sessions.network.now);
-    sessions[0].poll(sessions.network.now, false);
-    sessions[1].poll(sessions.network.now, true);
+    sessions[0].poll(sessions.network.now);
+    sessions[1].poll(sessions.network.now);
     CHECK(sessions[1].rematch_ready());
     sessions[1].start(2, {}, sessions.network.now);
     sessions[2].start(2, {}, sessions.network.now);
@@ -462,7 +514,7 @@ TEST(arena_session_requires_all_rematch_votes_and_accepts_early_ready) {
     }
     const Message stale{MessageKind::Input, 1, 2, {}};
     sessions.network.deliver(2, 0, {TransportEvent::Kind::Message, stale});
-    CHECK(reports_error([&] { sessions[0].poll(sessions.network.now, false); }, "Unexpected Arena round"));
+    CHECK(reports_error([&] { sessions[0].poll(sessions.network.now); }, "Unexpected Arena round"));
 }
 
 TEST(arena_protocol_round_trips_setup_and_input_and_rejects_invalid_data) {
@@ -497,6 +549,8 @@ TEST(arena_protocol_round_trips_setup_and_input_and_rejects_invalid_data) {
 
     Message checkpoint{MessageKind::Hash, 9, 60, {}};
     for (size_t i = 0; i < checkpoint.hashes.parts.size(); ++i) checkpoint.hashes.parts[i] = 0xfedcba9876543210ull - i;
+    CHECK(decode_message(encode_message(checkpoint)) == checkpoint);
+    checkpoint.kind = MessageKind::Final;
     CHECK(decode_message(encode_message(checkpoint)) == checkpoint);
     for (const auto kind : {MessageKind::Ping, MessageKind::Pong}) {
         const Message probe{kind, 7, 500, {}};
@@ -588,7 +642,7 @@ TEST(arena_session_detects_initial_mismatch_before_accepting_inputs) {
     SimulationHashes different;
     different.parts[Participants] = 42;
     sessions[0].start(2, {}, sessions.network.now);
-    sessions[0].poll(sessions.network.now, false);
+    sessions[0].poll(sessions.network.now);
     CHECK(!sessions[0].can_submit());
     sessions[2].start(2, different, sessions.network.now);
     sessions.pump();
@@ -624,7 +678,7 @@ TEST(arena_session_compares_the_same_checkpoint_and_keeps_the_consumed_inputs) {
             CHECK(sessions[2].should_hash(tick));
             sessions[2].report_hash(tick, changed, sessions.network.now);
             sessions[2].flush(sessions.network.now);
-            sessions[0].poll(sessions.network.now, false);
+            sessions[0].poll(sessions.network.now);
             CHECK(!sessions[0].desync());
             CHECK(sessions[0].verified_through() == 30);
         }
@@ -639,10 +693,10 @@ TEST(arena_session_compares_the_same_checkpoint_and_keeps_the_consumed_inputs) {
         }
     }
     sessions[0].report_hash(60, matching, sessions.network.now);
-    sessions[0].poll(sessions.network.now, false);
+    sessions[0].poll(sessions.network.now);
     CHECK(sessions[0].desync() && sessions[0].desync()->tick == 60);
     sessions.network.deliver(0, 2, {TransportEvent::Kind::Disconnected});
-    sessions[2].poll(sessions.network.now, false);
+    sessions[2].poll(sessions.network.now);
     CHECK(sessions[2].desync() && sessions[2].desync()->tick == 60);
     CHECK(!sessions[2].can_submit());
     const auto history = sessions[0].recent_inputs(60);
@@ -652,6 +706,154 @@ TEST(arena_session_compares_the_same_checkpoint_and_keeps_the_consumed_inputs) {
         CHECK(history.back().tick == 60);
         CHECK(history[28].inputs[2].actions[kActFire] == 1.0f);
     }
+}
+
+TEST(arena_session_verifies_final_checkpoints_with_either_tick_alignment) {
+    using namespace nf::solo_arena;
+    for (uint32_t final_tick : {30u, 31u}) {
+        Sessions sessions(slot_bit(0) | slot_bit(2));
+        sessions.start(1);
+        sessions.pump();
+        sessions.pump();
+        SimulationHashes outcome;
+        outcome.parts[Match] = 37;
+        for (uint32_t tick = 1; tick <= final_tick; ++tick) {
+            for (int slot : {0, 2}) sessions[slot].submit({}, sessions.network.now);
+            sessions.pump();
+            sessions.pump();
+            TickInputs frame;
+            sessions[2].take(tick, frame);
+            if (tick == final_tick) {
+                sessions[2].finish(tick, outcome, sessions.network.now);
+                sessions[2].flush(sessions.network.now);
+                sessions[0].poll(sessions.network.now);
+                CHECK(!sessions[0].final_verified() && !sessions[0].desync());
+            }
+            sessions[0].take(tick, frame);
+            if (tick == final_tick) {
+                sessions[0].finish(tick, outcome, sessions.network.now);
+            } else if (tick == 30) {
+                for (int slot : {0, 2}) sessions[slot].report_hash(tick, {}, sessions.network.now);
+            }
+        }
+        sessions.pump();
+        sessions.pump();
+        for (int slot : {0, 2}) {
+            CHECK(sessions[slot].final_verified());
+            CHECK(sessions[slot].verified_through() == final_tick);
+            CHECK(!sessions[slot].can_submit());
+            sessions[slot].request_rematch(sessions.network.now);
+        }
+        sessions.pump();
+        sessions.pump();
+        CHECK(sessions[0].rematch_ready() && sessions[2].rematch_ready());
+    }
+}
+
+TEST(arena_session_does_not_accept_a_rematch_for_different_final_scores) {
+    using namespace nf::solo_arena;
+    Sessions sessions(slot_bit(0) | slot_bit(2), 1);
+    sessions.start(1);
+    sessions.pump();
+    sessions.pump();
+    SimulationHashes otherwise_identical;
+    otherwise_identical.parts[Match] = 73;
+    TickInputs frame;
+    for (int slot : {0, 2}) {
+        sessions[slot].take(1, frame);
+        sessions[slot].finish(1, slot == 0 ? SimulationHashes{} : otherwise_identical, sessions.network.now);
+        sessions[slot].request_rematch(sessions.network.now);
+    }
+    sessions.pump();
+    sessions.pump();
+    for (int slot : {0, 2}) {
+        const auto& mismatch = sessions[slot].desync();
+        CHECK(mismatch && mismatch->final && !mismatch->initial && mismatch->tick == 1);
+        CHECK(!sessions[slot].final_verified() && !sessions[slot].rematch_ready());
+    }
+}
+
+TEST(arena_session_rejects_a_peer_finishing_while_local_play_continues) {
+    Sessions sessions(slot_bit(0) | slot_bit(2), 3);
+    sessions.start(1);
+    sessions.pump();
+    sessions.pump();
+    TickInputs frame;
+    sessions[2].take(1, frame);
+    sessions[2].finish(1, {}, sessions.network.now);
+    sessions[2].flush(sessions.network.now);
+    sessions[0].poll(sessions.network.now);
+    CHECK(!sessions[0].final_verified());
+    sessions[0].take(1, frame);
+    CHECK(reports_error([&] { sessions[0].poll(sessions.network.now); }, "finishing tick"));
+}
+
+TEST(arena_session_times_out_a_missing_final_checkpoint_while_votes_are_pending) {
+    Sessions sessions(slot_bit(0) | slot_bit(2), 3);
+    sessions.start(1);
+    sessions.pump();
+    sessions.pump();
+    TickInputs frame;
+    sessions[0].take(1, frame);
+    sessions[0].finish(1, {}, sessions.network.now);
+    sessions[0].request_rematch(sessions.network.now);
+    sessions[0].poll(sessions.network.now);
+    sessions.network.now += 14s;
+    sessions.network.deliver(2, 0, {TransportEvent::Kind::Message, {MessageKind::Ping, 1, 77, {}}});
+    sessions[0].poll(sessions.network.now);
+    CHECK(!sessions[0].rematch_ready());
+    sessions.network.now += 1s;
+    CHECK(reports_error([&] { sessions[0].poll(sessions.network.now); }, "verifying the final Arena result"));
+}
+
+TEST(arena_session_times_out_periodic_checkpoints_even_when_valid_inputs_arrive) {
+    Sessions sessions(slot_bit(0) | slot_bit(2));
+    sessions.start(1);
+    sessions.pump();
+    sessions.pump();
+    for (uint32_t tick = 1; tick <= 30; ++tick) {
+        for (int slot : {0, 2}) sessions[slot].submit({}, sessions.network.now);
+        sessions.pump();
+        sessions.pump();
+        TickInputs frame;
+        for (int slot : {0, 2}) sessions[slot].take(tick, frame);
+    }
+    sessions[0].report_hash(30, {}, sessions.network.now);
+    sessions.pump();
+    sessions.network.now += 14s;
+    for (int slot : {0, 2}) sessions[slot].submit({}, sessions.network.now);
+    sessions.pump();
+    sessions.pump();
+    CHECK(sessions[0].ready(31));
+    sessions.network.now += 1s;
+    CHECK(reports_error([&] { sessions[0].poll(sessions.network.now); }, "waiting for an Arena state checkpoint"));
+}
+
+TEST(arena_session_times_out_a_blocked_send_despite_incoming_input) {
+    Sessions sessions(slot_bit(0) | slot_bit(2));
+    sessions.start(1);
+    sessions.pump();
+    sessions.pump();
+    sessions.network.links[0][2].blocked = true;
+    sessions[0].submit({}, sessions.network.now);
+    sessions.network.now += 14s;
+    sessions[2].submit({}, sessions.network.now);
+    sessions[2].flush(sessions.network.now);
+    sessions[0].poll(sessions.network.now);
+    CHECK(sessions[0].input_wait().pending_sends == slot_bit(2));
+    sessions.network.now += 1s;
+    CHECK(reports_error([&] { sessions[0].poll(sessions.network.now); }, "sending Arena data"));
+}
+
+TEST(arena_session_bounds_time_waiting_for_the_local_simulation_to_consume_ready_input) {
+    Sessions sessions(slot_bit(0) | slot_bit(2), 1);
+    sessions.start(1);
+    sessions.pump();
+    sessions.pump();
+    sessions[0].poll(sessions.network.now);
+    CHECK(sessions[0].ready(1));
+    sessions.network.now += 15s;
+    CHECK(reports_error([&] { sessions[0].poll(sessions.network.now); }, "advancing the local Arena simulation"));
 }
 
 TEST(arena_tcp_endpoint_supports_loopback_lan_and_vpn_addresses) {

@@ -16,6 +16,7 @@ struct Desync {
     uint32_t tick;
     int peer;
     bool initial;
+    bool final;
     solo_arena::SimulationHashes local;
     solo_arena::SimulationHashes remote;
 };
@@ -54,10 +55,12 @@ public:
 
     int local_slot() const { return local_slot_; }
     void start(uint32_t first_tick, const solo_arena::SimulationHashes& initial, Time now);
-    void poll(Time now, bool round_finished);
+    void poll(Time now);
     // Try sending newly queued input without waiting for the next receive poll.
     void flush(Time now);
-    // The game calls this only once its round has finished.
+    void finish(uint32_t tick, const solo_arena::SimulationHashes& hashes, Time now);
+    bool final_verified() const { return final_verified_; }
+    // Records a vote while verification is pending and sends it after verification.
     void request_rematch(Time now);
     bool rematch_pending() const { return rematch_requested_; }
     bool rematch_ready() const;
@@ -83,7 +86,9 @@ private:
     };
     struct Peer {
         std::deque<Outgoing> outgoing;
-        Time last_receive{};
+        Time last_input{};
+        Time last_send{};
+        std::optional<uint32_t> final_tick;
         std::optional<Message> next_round_ready;
         PeerTiming timing;
         Time next_probe_at{};
@@ -104,6 +109,7 @@ private:
     struct Checkpoint {
         uint32_t tick;
         std::optional<solo_arena::SimulationHashes> local;
+        std::optional<Time> reported_at;
         std::array<std::optional<solo_arena::SimulationHashes>, solo_arena::kMaxHumans> from_peer{};
         unsigned sent = 0;
     };
@@ -113,12 +119,14 @@ private:
     void queue_for_peers(const Message& message, Time send_at);
     void queue_probes(Time now);
     void receive_probe(Peer& peer, const Message& message, Time now);
-    void receive_message(int slot, const Message& message);
+    void receive_message(int slot, const Message& message, Time now);
     void receive(int slot, Time now);
     void send(int slot, Time now);
     bool peer_closed() const;
     Checkpoint& checkpoint(uint32_t tick);
-    void verify_checkpoints();
+    void verify_checkpoints(Time now);
+    void check_progress(Time now);
+    void send_rematch_vote(Time now);
 
     ArenaTransport& transport_;
     const int local_slot_;
@@ -138,6 +146,9 @@ private:
     uint32_t next_local_ = 0;
     uint32_t next_play_ = 0;
     uint32_t next_hash_ = 0;
+    std::optional<uint32_t> final_tick_;
+    std::optional<Time> ready_since_;
+    bool final_verified_ = false;
     bool rematch_requested_ = false;
 };
 

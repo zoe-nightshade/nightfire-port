@@ -53,12 +53,12 @@ void ArenaResults::follow(const solo_arena::Round* round, Mode mode) {
 }
 
 int ArenaResults::button_count() const {
-    if (mode_ == Mode::WaitingForPeer) return 1;
+    if (mode_ == Mode::Verifying || mode_ == Mode::WaitingForPeer) return 1;
     return mode_ == Mode::Connected ? 2 : int(kActions.size());
 }
 
 ArenaResults::Action ArenaResults::action_at(int index) const {
-    if (mode_ == Mode::WaitingForPeer || (mode_ == Mode::Connected && index == 1)) return Action::MainMenu;
+    if (button_count() == 1 || (mode_ == Mode::Connected && index == 1)) return Action::MainMenu;
     return kActions[index];
 }
 
@@ -110,7 +110,8 @@ void ArenaResults::draw(DrawList& list, const Frame& frame) const {
     list.text({left, 173.0f, right, 215.0f}, text(PcText::ArenaMatchResults), tk.type.header, tk.color.accent);
     const std::wstring title = outcome(round.result());
     list.text({left, 222.0f, right, 304.0f}, title, fit_style(frame, title, tk.type.page_title, width, 30.0f), tk.color.text);
-    list.text({left, 307.0f, right, 351.0f}, text(reason_text(round.result().reason)), tk.type.body, tk.color.text_2);
+    const auto status = mode_ == Mode::Verifying ? PcText::ArenaVerifyingResult : reason_text(round.result().reason);
+    list.text({left, 307.0f, right, 351.0f}, text(status), tk.type.body, tk.color.text_2);
     if (round.team_game()) {
         const auto label = [&](Team team) {
             return widen(team_name(team)) + L"  " + std::to_wstring(round.team_scores[int(team)]);

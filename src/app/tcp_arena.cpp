@@ -367,7 +367,7 @@ void TcpArena::log_desync(const Desync& mismatch) const {
                          "score_limit=%d slots=%02x phase=%s local_hash=%016llx peer_hash=%016llx\n",
                  mismatch.round, mismatch.tick, state_->session.local_slot(), mismatch.peer, config.level,
                  config.rules.seed.value_or(0), round().scenario, config.rules.score_limit, participants,
-                 mismatch.initial ? "initial" : "play",
+                 mismatch.initial ? "initial" : mismatch.final ? "final" : "play",
                  display(mismatch.local.combined()), display(mismatch.remote.combined()));
     for (size_t i = 0; i < kHashPartNames.size(); ++i) {
         const auto local = mismatch.local.parts[i];

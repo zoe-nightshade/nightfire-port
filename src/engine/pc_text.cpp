@@ -398,6 +398,8 @@ const Entry kTable[] = {
     {"Último agente de pé", "Last agent standing"},
     {"Sem vidas restantes", "Out of lives"},
     {"Jogar novamente", "Play again"},
+    {"Verificando o resultado da partida…", "Verifying the match result…"},
+    {"Não foi possível verificar o resultado da partida.", "The match result could not be verified."},
     {"Aguardando o outro jogador aceitar a revanche.", "Waiting for the other player to accept the rematch."},
     {"Sair da partida?", "Leave match?"},
     {"Sair encerra a partida para os dois jogadores.", "Leaving ends the match for both players."},

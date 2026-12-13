@@ -12,7 +12,7 @@
 namespace nf::arena_net {
 namespace {
 
-constexpr uint32_t kProtocol = 0x4e464a0a;
+constexpr uint32_t kProtocol = 0x4e464a0b;
 constexpr uint32_t kHello = 1;
 constexpr uint32_t kSetup = 2;
 constexpr uint32_t kSetupAck = 3;
@@ -22,6 +22,7 @@ constexpr size_t kBuildDigits = 64;
 constexpr size_t kAssetWord = 2 + kBuildDigits / sizeof(uint32_t);
 constexpr unsigned kKindBits = 3;
 constexpr uint32_t kKindMask = (1u << kKindBits) - 1;
+static_assert(uint32_t(MessageKind::Final) <= kKindMask);
 static_assert((2 + solo_arena::HashPartCount * 2) * sizeof(uint32_t) <= Packet{}.size());
 
 void put(std::span<uint8_t> packet, size_t word, uint32_t value) {
@@ -274,7 +275,7 @@ Packet encode_message(const Message& message) {
     put(packet, 0, (message.round << kKindBits) | uint32_t(message.kind));
     put(packet, 1, message.tick);
     size_t word = 2;
-    if (message.kind == MessageKind::Hash || message.kind == MessageKind::Ready) {
+    if (message.kind == MessageKind::Hash || message.kind == MessageKind::Ready || message.kind == MessageKind::Final) {
         for (uint64_t part : message.hashes.parts) {
             put(packet, word++, uint32_t(part));
             put(packet, word++, uint32_t(part >> 32));
@@ -293,12 +294,12 @@ Packet encode_message(const Message& message) {
 Message decode_message(const Packet& packet) {
     const uint32_t header = get(packet, 0);
     const uint32_t kind = header & kKindMask;
-    if (kind == 0 || kind > uint32_t(MessageKind::Pong) || (header >> kKindBits) == 0) {
+    if (kind == 0 || kind > uint32_t(MessageKind::Final) || (header >> kKindBits) == 0) {
         throw std::runtime_error("Invalid Arena message header.");
     }
     Message message{MessageKind(kind), header >> kKindBits, get(packet, 1), {}};
     size_t word = 2;
-    if (message.kind == MessageKind::Hash || message.kind == MessageKind::Ready) {
+    if (message.kind == MessageKind::Hash || message.kind == MessageKind::Ready || message.kind == MessageKind::Final) {
         for (auto& part : message.hashes.parts) {
             const uint32_t low = get(packet, word++);
             part = low | (uint64_t(get(packet, word++)) << 32);

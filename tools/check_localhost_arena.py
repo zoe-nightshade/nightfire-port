@@ -26,7 +26,7 @@ MODE_EVENTS = {
 
 
 def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Address | None,
-             desync: bool, startup: str | None, players: int, characters: list[int],
+             desync: str | None, startup: str | None, players: int, characters: list[int],
              fps: list[int] | None, render_stall: bool, input_delay_ticks: int | None,
              look_preview: str | None, bots: int, mode: str, vehicles: str) -> None:
     bind_address = str(address) if address else "127.0.0.1"
@@ -66,7 +66,7 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
         if look_preview == "no-interp":
             peers[1][1].append("--no-interp")
     if desync:
-        peers[1][1].append("--arena-test-desync")
+        peers[1][1].append("--arena-test-final-desync" if desync == "final" else "--arena-test-desync")
     if startup:
         peers[1][1].extend(["--arena-test-startup", startup])
     expected_exit = 1 if startup in ("build", "assets") else 0
@@ -104,17 +104,26 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
     print(f"Ran {players} instances using {bind_address}:{port}")
 
 
-def verify_desync(runs: list[str], initial: bool = False) -> None:
+def verify_desync(runs: list[str], phase: str) -> None:
+    initial = phase == "initial"
     reported = []
     histories = []
     for run in runs:
-        phase = "initial" if initial else "play"
         line = re.search(rf"arena_desync round=1 tick=(\d+) .*phase={phase} local_hash=(\w+) peer_hash=(\w+)", run)
         start = re.search(r"localhost_tick (\d+)", run)
         if initial and (not line or start or "localhost_ready" in run):
             raise RuntimeError("The initial mismatch did not prevent the first tick")
-        if not initial and (not line or not start or int(line[1]) != int(start[1]) + 29):
+        if phase == "play" and (not line or not start or int(line[1]) != int(start[1]) + 29):
             raise RuntimeError("The first state checkpoint did not detect the injected desync")
+        if phase == "final":
+            if not line or not start or f"localhost_result tick={line[1]} " not in run:
+                raise RuntimeError("The final checkpoint did not detect the injected desync at match end")
+            first, final = int(start[1]), int(line[1])
+            previous = first - 1 + ((final - first) // 30) * 30
+            if previous < first or f"localhost_verified round=1 tick={previous}\n" not in run:
+                raise RuntimeError("The last periodic checkpoint did not pass before the final mismatch")
+            if "localhost_final_verified" in run or "localhost_rematch_requested" in run:
+                raise RuntimeError("An inconsistent final result was accepted")
         reported.append((line[1], line[2], line[3]))
         mismatches = re.findall(r"^arena_desync_component (\w+) mismatch", run, re.MULTILINE)
         if mismatches != ["participants"]:
@@ -124,7 +133,7 @@ def verify_desync(runs: list[str], initial: bool = False) -> None:
             raise RuntimeError("Unexpected input history at the mismatching checkpoint")
         if "localhost_desync_notice" not in run or "localhost_main_menu rounds=1" not in run:
             raise RuntimeError("The desync did not return the player to the main menu with a notice")
-        if "localhost_result" in run:
+        if phase != "final" and "localhost_result" in run:
             raise RuntimeError("A desynced match ran to completion")
     if histories[0] != histories[1]:
         raise RuntimeError("The peers logged different input histories")
@@ -134,7 +143,7 @@ def verify_desync(runs: list[str], initial: bool = False) -> None:
     if initial:
         print(f"Both instances rejected different initial participant state at tick {tick}, before any input.")
     else:
-        print(f"Both instances detected the participant desync at tick {tick}, recorded inputs, and returned to the main menu.")
+        print(f"Both instances detected the {phase} participant desync at tick {tick}, recorded inputs, and returned to the main menu.")
 
 
 def verify_pacing(runs: list[str], names: list[str], fps: list[int] | None, render_stall: bool,
@@ -195,9 +204,10 @@ def verify_diagnostics(run: str, local: int, peers: set[int], results: list[str]
     print(f"Slot {local} reported RTT and stall diagnostics for both rounds.")
 
 
-def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, players: int,
+def verify_logs(logs: Path, delay_ms: int, desync: str | None, startup: str | None, players: int,
                 characters: list[int], fps: list[int] | None, render_stall: bool,
-                input_delay_ticks: int | None, diagnostics: bool, look_preview: str | None, bots: int, mode: str, vehicles: str) -> None:
+                input_delay_ticks: int | None, diagnostics: bool, look_preview: str | None, bots: int, mode: str, vehicles: str,
+                *, require_final: bool = True) -> None:
     names = ["host", "guest"] + [f"guest{i}" for i in range(2, players)]
     runs = [(logs / f"{name}.log").read_text(errors="replace") for name in names]
     if startup in ("build", "assets"):
@@ -207,7 +217,7 @@ def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, pl
         print(f"Both instances rejected {reason} before loading the arena.")
         return
     if desync or startup == "state":
-        verify_desync(runs, startup == "state")
+        verify_desync(runs, "initial" if startup == "state" else desync)
         return
     traces = [re.findall(r"localhost_tick [^\r\n]+", run) for run in runs]
     if not all(traces):
@@ -275,6 +285,7 @@ def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, pl
                     run.count(f"localhost_vehicle_{event}") != 2 for event in ("operated", "exited", "respawned")):
                 raise RuntimeError("The vehicle fixture did not verify operation, exit, and respawn in both matches")
     seen_slots = []
+    require_final = require_final or any("localhost_final_verified" in run for run in runs)
     for index, run in enumerate(runs):
         roster = re.search(r"localhost_peer slot=(\d+) slots=([0-9a-f]+)", run)
         if not roster or int(roster[2], 16) != expected_mask:
@@ -286,7 +297,14 @@ def verify_logs(logs: Path, delay_ms: int, desync: bool, startup: str | None, pl
             result_tick = int(result.split()[1].split("=")[1])
             first_tick = int(traces[0][0].split()[1])
             last_checkpoint = first_tick - 1 + ((result_tick - first_tick + 1) // 30) * 30
-            if (str(number), str(last_checkpoint)) not in checkpoints:
+            if require_final:
+                final_line = f"localhost_final_verified round={number} tick={result_tick}\n"
+                if final_line not in run:
+                    raise RuntimeError(f"Round {number} did not verify the final result at tick {result_tick}")
+                vote = run.find(f"localhost_rematch_requested round={number}\n")
+                if 0 <= vote < run.index(final_line):
+                    raise RuntimeError(f"Round {number} offered a rematch before final verification")
+            elif (str(number), str(last_checkpoint)) not in checkpoints:
                 raise RuntimeError(f"Round {number} did not verify through tick {last_checkpoint}")
             if f"localhost_ready round={number} tick={first_tick - 1} " not in run:
                 raise RuntimeError(f"Round {number} skipped initial state verification")
@@ -351,13 +369,15 @@ def main() -> None:
     parser.add_argument("--input-delay-ticks", type=int, choices=range(16), help="Fixed input delay set by the Arena host")
     parser.add_argument("--address", type=IPv4Address, help="IPv4 address assigned to this machine for a two-process test")
     parser.add_argument("--compare-only", action="store_true", help="Compare existing host.log and guest.log")
-    parser.add_argument("--desync", action="store_true", help="Verify detection of a deliberate guest-side state change")
+    fault = parser.add_mutually_exclusive_group()
+    fault.add_argument("--desync", action="store_true", help="Verify detection of a deliberate guest-side state change")
+    fault.add_argument("--final-desync", action="store_true", help="Inject a guest-side state change on the final tick")
     parser.add_argument("--players", type=int, choices=(2, 3, 4), default=2)
     parser.add_argument("--mode", choices=("arena", "team-arena", "king-of-the-hill", "team-king-of-the-hill", "capture-the-flag", *ASSAULT_MODES, *DISC_MODES, *SURVIVAL_MODES), default="arena")
     parser.add_argument("--vehicles", choices=("off", "tanks", "helicopters"), default="off")
     parser.add_argument("--bots", type=int, choices=range(5), default=0)
     parser.add_argument("--characters", type=int, nargs="+", help="Character IDs in host and guest join order")
-    parser.add_argument("--startup", choices=("slow", "build", "assets", "state"), help="Exercise a guest startup condition")
+    fault.add_argument("--startup", choices=("slow", "build", "assets", "state"), help="Exercise a guest startup condition")
     parser.add_argument("--fps", type=int, nargs="+", help="Render caps in host and guest process order")
     parser.add_argument("--render-stall", action="store_true", help="Pause rendering for 120 ms on the first guest")
     parser.add_argument("--diagnostics", action="store_true", help="Validate per-round diagnostics in existing logs")
@@ -365,9 +385,10 @@ def main() -> None:
     args = parser.parse_args()
     if not 0 <= args.delay_ms <= 500:
         parser.error("--delay-ms must be between 0 and 500")
-    if args.desync and args.startup:
-        parser.error("Choose --desync or --startup")
-    if args.players != 2 and (args.desync or args.startup):
+    desync = "final" if args.final_desync else ("play" if args.desync else None)
+    if args.final_desync and (args.mode != "arena" or args.bots or args.vehicles != "off"):
+        parser.error("The final mismatch fixture uses a standard Arena duel")
+    if args.players != 2 and (desync or args.startup):
         parser.error("The fault tests use two players")
     if args.vehicles != "off" and (args.mode != "arena" or args.players != 2 or args.bots):
         parser.error("The mini-vehicle test uses two human players in Arena")
@@ -381,7 +402,7 @@ def main() -> None:
         parser.error("The scripted team duel needs two or four players")
     if args.fps and (len(args.fps) != args.players or any(not 10 <= cap <= 1000 for cap in args.fps)):
         parser.error("Supply one render cap between 10 and 1000 for each player")
-    if (args.fps or args.render_stall or args.look_preview) and (args.desync or args.startup not in (None, "slow")):
+    if (args.fps or args.render_stall or args.look_preview) and (desync or args.startup not in (None, "slow")):
         parser.error("Use render pacing checks with matches that play to completion")
     characters = args.characters if args.characters is not None else [0] * args.players
     if len(characters) != args.players or any(not 0 <= choice < 29 for choice in characters):
@@ -395,10 +416,11 @@ def main() -> None:
         logs = args.logs.resolve()
         if not args.compare_only:
             run_duel(args.app_executable.resolve(), args.disc.resolve(), logs, args.delay_ms, args.address,
-                     args.desync, args.startup, args.players, characters, args.fps, args.render_stall, args.input_delay_ticks,
+                     desync, args.startup, args.players, characters, args.fps, args.render_stall, args.input_delay_ticks,
                      args.look_preview, args.bots, args.mode, args.vehicles)
-        verify_logs(logs, args.delay_ms, args.desync, args.startup, args.players, characters, args.fps, args.render_stall,
-                    args.input_delay_ticks, args.diagnostics or not args.compare_only, args.look_preview, args.bots, args.mode, args.vehicles)
+        verify_logs(logs, args.delay_ms, desync, args.startup, args.players, characters, args.fps, args.render_stall,
+                    args.input_delay_ticks, args.diagnostics or not args.compare_only, args.look_preview, args.bots, args.mode, args.vehicles,
+                    require_final=not args.compare_only)
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"{error}\nLogs are in {args.logs.resolve()}\n")
 

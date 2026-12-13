@@ -54,6 +54,8 @@ TEST(localhost_arena_results_offer_replay_then_wait_with_main_menu_available) {
         keys[nf::key::Return] = true;
         return results.frame(0.016f, input, canvas, default_tokens());
     };
+    results.follow(&round, ArenaResults::Mode::Verifying);
+    CHECK(select() == ArenaResults::Action::MainMenu);
     results.follow(&round, ArenaResults::Mode::Connected);
     CHECK(select() == ArenaResults::Action::Replay);
     results.follow(&round, ArenaResults::Mode::WaitingForPeer);
