@@ -38,6 +38,7 @@
 #include "engine/sound.h"
 #include "engine/ainetwork.h"
 #include "engine/arena_assault.h"
+#include "engine/arena_bots.h"
 #include "engine/arena_flags.h"
 #include "engine/arena_tick_buffer.h"
 #include "engine/arena_hash.h"
@@ -738,6 +739,93 @@ void arena_probe_shared_controls() {
     std::puts("Arena: as opções de mira por participante prevaleceram sobre as preferências locais.");
 }
 
+void arena_probe_bot_hashes() {
+    using namespace nf::solo_arena;
+    obj_tag* agent = live_agent(kFirstBot);
+    arena_probe_check(agent != nullptr, "bot da prova de hashes");
+    auto* drone = static_cast<Drone_tag*>(agent->data);
+
+    const auto bot_differs = [](SimulationHashes before, const char* message) {
+        const auto after = simulation_hashes();
+        arena_probe_check(before.parts[Bots] != after.parts[Bots], message);
+        before.parts[Bots] = after.parts[Bots];
+        arena_probe_check(before == after, "mutação privada afeta apenas o hash dos bots");
+    };
+
+    auto before = simulation_hashes();
+    const auto view_fov = glb_viewer[kDefaultHuman]->fov;
+    glb_viewer[kDefaultHuman]->fov = view_fov + 0.125f;
+    arena_probe_check(simulation_hashes() == before, "projeção local fica fora dos hashes");
+    glb_viewer[kDefaultHuman]->fov = view_fov;
+
+    const int weapon = anim_of(agent)->weapon;
+    PICKUPINFO ammo{};
+    ammo.kind = kPickupAmmo;
+    ammo.item = uint16_t(weapon);
+    ammo.count = 1;
+    arena_probe_check(bots::take_pickup(agent, ammo), "bot recolhe uma bala de reserva");
+    bot_differs(before, "munição de reserva altera o hash dos bots");
+
+    before = simulation_hashes();
+    bots::stun(agent);
+    bot_differs(before, "tempo de atordoamento altera o hash dos bots");
+
+    drone->opponent = nullptr;
+    GameState.frame += 180;
+    bots::spawn(drone, kFirstBot);
+    obj_tag* first = nullptr;
+    obj_tag* second = nullptr;
+    for (obj_tag* item = control_first_object(); item != nullptr; item = item->next) {
+        if (item->type != kPickupObjectType || (item->life & 1) != 0 ||
+            pickup_of(item)->state != kPickupResting || !bots::wants_pickup(kFirstBot, *pickup_of(item))) continue;
+        if (first == nullptr) first = item;
+        else if (Vec_SqDist3D(&first->pos, &item->pos) > 0.0f) {
+            second = item;
+            break;
+        }
+    }
+    arena_probe_check(first != nullptr && second != nullptr, "dois itens disponíveis para o bot");
+    const auto select_pickup = [&](obj_tag* pickup) {
+        const auto position = agent->pos;
+        agent->pos = pickup->pos;
+        const auto* selected = bots::pickup_goal(drone, kFirstBot, false);
+        agent->pos = position;
+        arena_probe_check(selected == pickup, "bot escolhe o item mais próximo");
+    };
+    select_pickup(first);
+    before = simulation_hashes();
+    bots::pickup_removed(first);
+    bot_differs(before, "identidade do item desejado altera o hash dos bots");
+
+    bots::spawn(drone, kFirstBot);
+    select_pickup(second);
+    bot_differs(before, "dois destinos de coleta têm identidades distintas no hash");
+    bots::abandon_pickup(kFirstBot);
+    before = simulation_hashes();
+    bots::pickup_removed(second);
+    bot_differs(before, "identidade do item descartado altera o hash dos bots");
+
+    ++GameState.frame;
+    before = simulation_hashes();
+    bots::abandon_pickup(kFirstBot);
+    bot_differs(before, "tempo de reconsideração altera o hash dos bots");
+
+    before = simulation_hashes();
+    PICKUPINFO armour{};
+    armour.kind = kPickupArmour;
+    arena_probe_check(bots::take_pickup(agent, armour), "bot recolhe um colete");
+    bot_differs(before, "armadura altera o hash dos bots");
+
+    const auto life = agent->life;
+    agent->life |= 1;
+    arena_probe_check(live_agent(kFirstBot) == nullptr, "bot sem corpo ativo");
+    before = simulation_hashes();
+    bots::record_death(kFirstBot, kDefaultHuman);
+    bot_differs(before, "o último adversário altera o hash durante o renascimento");
+    agent->life = life;
+    std::puts("Arena: mutações privadas do bot alteram somente seu componente do hash.");
+}
+
 int check_arena_participants() {
     using namespace nf::solo_arena;
     Input_SetTickSource(arena_probe_actions);
@@ -746,6 +834,7 @@ int check_arena_participants() {
     arena_probe_check(first == second, "escolha local não muda o duelo e os renascimentos");
 
     auto full = arena_probe_rules();
+    full.bots[0].personality = BotPersonality::Greedy;
     for (auto& participant : full.roster) participant.enabled = true;
     load_arena_probe(0x07000024, kDefaultHuman, full);
     arena_probe_tick(8);
@@ -755,6 +844,7 @@ int check_arena_participants() {
     RADAROBJ* contacts = nullptr;
     arena_probe_check(MP_GetRadarObjects(live_agent(kDefaultHuman), &contacts) == 7, "sete contatos no radar");
     std::puts("Arena: quatro humanos e quatro bots vivos no mesmo mapa.");
+    arena_probe_bot_hashes();
 
     arena_probe_capture_flag(kDefaultHuman, false);
     arena_probe_protection(kDefaultHuman);

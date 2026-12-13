@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 
 struct Drone_tag;
 struct PICKUPINFO;
@@ -8,6 +9,23 @@ struct obj_tag;
 
 namespace nf::solo_arena::bots {
 
+// Read-only view used by the shared simulation hash, including between lives.
+struct RuntimeState {
+    std::span<const bool> owned;
+    std::span<const int16_t> magazine;
+    std::span<const int16_t> reserve;
+    float armour;
+    int last_killer;
+    int weapon;
+    uint32_t ready_at;
+    uint32_t stunned_until;
+    const obj_tag* pickup;
+    const obj_tag* rejected_pickup;
+    uint32_t reconsider_at;
+    uint32_t pickup_deadline;
+};
+
+RuntimeState runtime_state(int slot);
 bool can_use_weapon(int weapon);
 void reset();
 void spawn(Drone_tag* drone, int slot);

@@ -251,6 +251,10 @@ Add `--startup slow`, `--startup build`, `--startup assets`, or `--startup state
 
 Network Arena exchanges simulation hashes every 30 completed ticks. Checkpoints are compared in round and tick order while normal input exchange continues. The hash covers selected shared state in ten components, including gameplay RNG, player and bot state, weapons, projectiles, pickups, map objects, objectives, and match timers. Field serialization uses stable participant and object identities and excludes rendering and local preferences.
 
+The bot component includes weapon ownership, magazines and reserve ammo, armor, weapon readiness and stun timers, and the current and rejected pickup targets with their decision timers. It also covers the drone's sight counters and burst state. Pickup targets use the tracked objects' simulation-order IDs. The bot slot retains the opponent that last killed it, so a difference in a future revenge target can be detected while the bot waits to respawn. The disc-backed `--arena-participants` probe exercises these private-state checks and the exclusion of local camera projection.
+
+The remaining audit covers objective-specific decisions such as Uplink route retry timers, navigation state, and type-specific state for doors, mounted guns, and destructible scenery. Existing checkpoints cover selected fields for those objects.
+
 The finishing tick always carries a final checkpoint, including when it falls between periodic checkpoints. The match hash includes the result, winner or winning team, and final scores. Results can appear immediately, with **Play again** available once every peer agrees on the finishing tick and state. A finishing-tick disagreement or an unverified result after a disconnect ends the session with a notice.
 
 Startup and rematch loading have 45 seconds to verify the initial checkpoint. During a match, the session reports required input, transmission, simulation, and checkpoint stalls after 15 seconds without the corresponding progress. Ping and Pong traffic do not extend these deadlines. Waiting for other players to choose **Play again** has no deadline.

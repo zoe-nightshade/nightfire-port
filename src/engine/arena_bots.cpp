@@ -145,6 +145,12 @@ bool visible_pickup(obj_tag* obj) {
 
 }  // namespace
 
+RuntimeState runtime_state(int slot) {
+    const BotState& bot = state(slot);
+    return {bot.owned, bot.magazine, bot.reserve, bot.armour, bot.last_killer, bot.weapon, bot.ready_at,
+            bot.stunned_until, bot.pickup, bot.rejected_pickup, bot.reconsider_at, bot.pickup_deadline};
+}
+
 void reset() { states = {}; }
 
 void spawn(Drone_tag* drone, int slot) {

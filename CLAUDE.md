@@ -2467,6 +2467,7 @@ Done:
 - Network Arena: `--arena-host <port|IPv4:port>` and `--arena-join <port|IPv4:port>` start a match over TCP.
   A bare port uses loopback. The host can set `--arena-players` to two, three, or four and relays messages between guests.
   Each app checks the shared setup and verifies initial, periodic, and final state hashes.
+  The bot component includes inventory, decision timers, pickup targets, and revenge state between lives.
   Rematches require a verified result and every player's agreement. Protocol deadlines cover startup,
   required input and sends, simulation progress, and checkpoints while the rematch vote stays open.
   Round diagnostics measure local capture-to-simulation latency, input lead, schedule lag and recovery, and tick time.

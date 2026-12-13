@@ -6,6 +6,7 @@
 
 #include "engine/anim.h"
 #include "engine/arena_assault.h"
+#include "engine/arena_bots.h"
 #include "engine/arena_espionage.h"
 #include "engine/arena_flags.h"
 #include "engine/arena_goldeneye.h"
@@ -115,11 +116,20 @@ void human_state(Hash& state, Hash& inventory, obj_tag* object, int slot, const 
     }
 }
 
-void bot_state(Hash& hash, obj_tag* object, const ObjectIds& ids) {
+void bot_state(Hash& hash, obj_tag* object, int slot, const ObjectIds& ids) {
+    const auto runtime = bots::runtime_state(slot);
+    hash.range(runtime.owned);
+    hash.range(runtime.magazine);
+    hash.range(runtime.reserve);
+    hash.add(runtime.armour, runtime.last_killer, runtime.weapon, runtime.ready_at, runtime.stunned_until,
+             object_id(ids, runtime.pickup), object_id(ids, runtime.rejected_pickup),
+             runtime.reconsider_at, runtime.pickup_deadline);
+    if (object == nullptr) return;
     const auto& bot = *static_cast<const Drone_tag*>(object->data);
     const auto& anim = *anim_of(object);
     hash.add(bot.health, bot.armour, bot.type, bot.behaviour_type, bot.firing, bot.fire_ready,
              bot.lost_sight, bot.stun_time, bot.last_shot, bot.next_shot, bot.aiming, bot.skin,
+             bot.seen_ticks, bot.lost_ticks, bot.opp_dist, bot.clip, bot.clip_size, bot.burst, bot.burst_over,
              object_id(ids, bot.opponent), anim.weapon, anim.next_weapon, anim.walk_pos);
 }
 
@@ -245,12 +255,12 @@ SimulationHashes simulation_hashes() {
         Hash& state = hashes[human_slot(slot) ? Participants : Bots];
         state.add(slot);
         body(state, object);
-        if (object == nullptr) continue;
         if (human_slot(slot)) {
+            if (object == nullptr) continue;
             hashes[Inventory].add(slot);
             human_state(state, hashes[Inventory], object, slot, ids);
         } else {
-            bot_state(state, object, ids);
+            bot_state(state, object, slot, ids);
         }
     }
     for (obj_tag* obj = control_first_object(); obj != nullptr; obj = obj->next) {
