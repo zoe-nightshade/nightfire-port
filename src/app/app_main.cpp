@@ -324,6 +324,7 @@ ModernUiApp* g_modern_app = nullptr;
 // a câmera lenta do agendador dos ticks.
 WeaponWheel g_wheel;
 nf::arena_net::ArenaSession* g_arena_session = nullptr;
+nf::arena_net::ArenaRoundDiagnostics* g_arena_diagnostics = nullptr;
 
 enum class ArenaStartupTest { None, SlowLoad, DifferentBuild, DifferentAssets, DifferentState };
 
@@ -2905,19 +2906,34 @@ int nf_app_main(int argc, wchar_t** argv) {
             const auto end = std::chrono::steady_clock::now();
             auto& stats = *arena_diagnostics;
             stats.observe_wait(end, {});
+            if (!nf::solo_arena::finished()) stats.record_behind(arena_pacing->deadline(GameState.frame + 1), end);
             const auto& session = network_arena->session();
             const auto frames = frame_count - arena_start_frame_count;
             const auto seconds = std::chrono::duration<double>(end - arena_pacing->start()).count();
             const auto ms = [](auto elapsed) { return std::chrono::duration<double, std::milli>(elapsed).count(); };
+            std::string lead_counts;
+            for (uint32_t lead = 0; lead <= arena_peak_input_lead; ++lead) {
+                if (lead != 0) lead_counts += ',';
+                lead_counts += std::to_string(stats.input_lead_counts[lead]);
+            }
             std::printf("arena_stats round=%u slot=%d status=%s seconds=%.3f ticks=%u frames=%llu tps=%.2f fps=%.2f "
                         "input_delay_ticks=%u input_lead_avg=%.2f input_lead_peak=%u stalls=%u stall_ms=%.2f "
-                        "longest_stall_ms=%.2f missing_local_ms=%.2f longest_render_ms=%.2f\n",
+                        "longest_stall_ms=%.2f missing_local_ms=%.2f longest_render_ms=%.2f "
+                        "input_samples=%u input_latency_mean_ms=%.2f input_latency_p50_ms=%u input_latency_p95_ms=%u "
+                        "input_latency_max_ms=%.2f input_lead_counts=%s "
+                        "schedule_lag_mean_ms=%.2f schedule_lag_max_ms=%.2f behind_schedule_ms=%.2f "
+                        "longest_catchup_ms=%.2f tick_processing_mean_ms=%.2f tick_processing_max_ms=%.2f\n",
                         localhost_round, session.local_slot(), status, seconds, stats.ticks,
                         static_cast<unsigned long long>(frames), seconds > 0.0 ? stats.ticks / seconds : 0.0,
                         seconds > 0.0 ? frames / seconds : 0.0, network_arena->setup().input_delay_ticks,
                         stats.ticks ? double(stats.input_lead_total) / stats.ticks : 0.0, arena_peak_input_lead,
                         stats.stalls, ms(stats.total_stall), ms(stats.longest_stall), ms(stats.missing_local),
-                        stats.longest_render_seconds * 1000.0);
+                        stats.longest_render_seconds * 1000.0,
+                        stats.input_samples, stats.input_samples ? ms(stats.input_latency_total) / stats.input_samples : 0.0,
+                        stats.latency_percentile_ms(50), stats.latency_percentile_ms(95), ms(stats.input_latency_max),
+                        lead_counts.c_str(), stats.ticks ? ms(stats.schedule_lag_total) / stats.ticks : 0.0,
+                        ms(stats.schedule_lag_max), ms(stats.behind_schedule), ms(stats.longest_catchup),
+                        stats.ticks ? ms(stats.tick_processing_total) / stats.ticks : 0.0, ms(stats.tick_processing_max));
             for (const int slot : nf::solo_arena::kTcpArenaSlots) {
                 if (!network_arena->rules().occupied(slot) || slot == session.local_slot()) continue;
                 const auto& peer = session.peer_timing(slot);
@@ -2927,6 +2943,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                             ms(stats.missing_input[slot]), ms(stats.pending_send[slot]), peer.peak_send_queue);
             }
             std::fflush(stdout);
+            g_arena_diagnostics = nullptr;
             arena_diagnostics.reset();
         };
         const auto stop_network_arena_round = [&] {
@@ -3044,8 +3061,10 @@ int nf_app_main(int argc, wchar_t** argv) {
                 arena_session->start(first_tick, nf::solo_arena::simulation_hashes(), arena_loaded_at);
                 network_arena_started = true;
                 g_arena_session = arena_session;
-                Input_SetTickSource([](uint32_t tick, TickInputs& inputs) { g_arena_session->take(tick, inputs); },
-                                    [](uint32_t tick) { return g_arena_session->ready(tick); });
+                Input_SetTickSource([](uint32_t tick, TickInputs& inputs) {
+                    g_arena_session->take(tick, inputs);
+                    if (g_arena_diagnostics) g_arena_diagnostics->record_consumption(tick, std::chrono::steady_clock::now());
+                }, [](uint32_t tick) { return g_arena_session->ready(tick); });
                 ++localhost_round;
                 if (test_localhost) {
                     const auto& rules = nf::solo_arena::rules();
@@ -3477,7 +3496,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                 arena_pacing.emplace(std::chrono::steady_clock::now(), GameState.frame + 1,
                                      network_arena->setup().input_delay_ticks);
                 arena_start_frame_count = frame_count;
-                arena_diagnostics.emplace();
+                g_arena_diagnostics = &arena_diagnostics.emplace();
                 arena_extra_ticks = arena_max_batch = arena_peak_input_lead = 0;
                 arena_wait_vblank = VBlankCount - 1;
             }
@@ -3499,12 +3518,15 @@ int nf_app_main(int argc, wchar_t** argv) {
                 const uint32_t input_budget = arena_pacing->input_budget(scheduled_at, arena_session->next_local_tick());
                 try {
                     for (uint32_t n = 0; n < input_budget && arena_session->can_submit(); ++n) {
-                        if (localhost_duel) localhost_duel->set_local_keys(arena_session->next_local_tick(), local,
-                                                                          opt.arena_test_look);
+                        const uint32_t input_tick = arena_session->next_local_tick();
+                        if (localhost_duel) localhost_duel->set_local_keys(input_tick, local, opt.arena_test_look);
                         auto* player = nf::solo_arena::live_agent(local);
                         const BLData* info = player != nullptr ? bloke_of(player) : nullptr;
                         const bool aiming = info != nullptr && info->cam_mode == 0 && (anim_of(player)->flags & 1) != 0;
-                        arena_session->submit(Input_CollectLocalTick(local, aiming && info->zoom_max > 1.0f), scheduled_at);
+                        const auto input = Input_CollectLocalTick(local, aiming && info->zoom_max > 1.0f);
+                        const auto captured_at = std::chrono::steady_clock::now();
+                        arena_session->submit(input, scheduled_at);
+                        arena_diagnostics->record_capture(input_tick, captured_at);
                     }
                     if (input_budget != 0) arena_session->flush(scheduled_at);
                 } catch (const std::runtime_error& error) {
@@ -3525,10 +3547,12 @@ int nf_app_main(int argc, wchar_t** argv) {
                     const uint32_t input_lead = arena_session->local_input_lead();
                     if (localhost_duel) localhost_duel->before_tick(tick);
                     GS_SetRefreshRate(60, 60);
+                    const auto tick_started = std::chrono::steady_clock::now();
                     gameflow_main();
+                    const auto tick_finished = std::chrono::steady_clock::now();
                     if (GameState.frame != tick) break;
+                    arena_diagnostics->record_tick(input_lead, arena_pacing->deadline(tick), tick_started, tick_finished);
                     update_look();
-                    arena_diagnostics->record_tick(input_lead);
                     ++GameCount;
                     ++vblanks_since_draw;
                     ++slowmo_ticks;

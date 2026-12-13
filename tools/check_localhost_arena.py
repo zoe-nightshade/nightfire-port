@@ -175,7 +175,8 @@ def verify_pacing(runs: list[str], names: list[str], fps: list[int] | None, rend
 
 
 def verify_diagnostics(run: str, local: int, peers: set[int], results: list[str],
-                       first_tick: int, expect_remote_wait: bool, expect_render_stall: bool) -> None:
+                       first_tick: int, expect_remote_wait: bool, expect_render_stall: bool,
+                       require_latency: bool) -> None:
     def records(prefix: str) -> list[dict[str, str]]:
         return [dict(field.split("=", 1) for field in line.split()[1:])
                 for line in run.splitlines() if line.startswith(prefix + " ")]
@@ -184,6 +185,7 @@ def verify_diagnostics(run: str, local: int, peers: set[int], results: list[str]
     links = records("arena_peer_stats")
     if len(summaries) != len(results) or len(links) != len(results) * len(peers):
         raise RuntimeError(f"Missing round or peer diagnostics for slot {local}")
+    require_latency = require_latency or any("input_samples" in summary for summary in summaries)
     for number, (summary, result) in enumerate(zip(summaries, results), start=1):
         result_tick = int(result.split()[1].split("=", 1)[1])
         if (summary["round"], summary["slot"], summary["status"], int(summary["ticks"])) != (
@@ -201,13 +203,41 @@ def verify_diagnostics(run: str, local: int, peers: set[int], results: list[str]
             raise RuntimeError("The host diagnostics did not attribute any wait to a delayed peer")
         if number == 1 and expect_render_stall and float(summary["longest_render_ms"]) < 100:
             raise RuntimeError("The guest diagnostics missed the injected render stall")
+        if require_latency:
+            if "input_samples" not in summary:
+                raise RuntimeError(f"Missing input latency diagnostics for slot {local}")
+            ticks = int(summary["ticks"])
+            delay = int(summary["input_delay_ticks"])
+            if int(summary["input_samples"]) != max(0, ticks - delay):
+                raise RuntimeError(f"Slot {local} counted unsampled startup or unconsumed inputs")
+            mean, p50, p95, maximum = (float(summary[f"input_latency_{stat}_ms"])
+                                       for stat in ("mean", "p50", "p95", "max"))
+            if not (0 <= p50 <= p95 <= maximum and 0 <= mean <= maximum):
+                raise RuntimeError(f"Invalid input latency metrics for slot {local}")
+            leads = [int(value) for value in summary["input_lead_counts"].split(",")]
+            if (len(leads) != int(summary["input_lead_peak"]) + 1 or min(leads) < 0 or sum(leads) != ticks or
+                    abs(sum(lead * count for lead, count in enumerate(leads)) / ticks -
+                        float(summary["input_lead_avg"])) > 0.0051):
+                raise RuntimeError(f"Invalid input lead distribution for slot {local}")
+            lag = float(summary["schedule_lag_max_ms"])
+            behind = float(summary["behind_schedule_ms"])
+            catchup = float(summary["longest_catchup_ms"])
+            if (not 0 <= float(summary["schedule_lag_mean_ms"]) <= lag or
+                    not 0 <= catchup <= behind <= float(summary["seconds"]) * 1000 + 1 or
+                    not 0 < float(summary["tick_processing_mean_ms"]) <= float(summary["tick_processing_max_ms"])):
+                raise RuntimeError(f"Invalid simulation timings for slot {local}")
+            if number == 1 and expect_render_stall and min(lag, catchup) < 80:
+                raise RuntimeError(f"Slot {local} missed schedule lag or recovery after the render stall")
+            print(f"Slot {local} round {number}: capture to simulation p50={p50:g} ms, p95={p95:g} ms, "
+                  f"max={maximum:.2f} ms, mean={mean:.2f} ms. "
+                  f"Schedule lag peak={lag:.2f} ms, behind={behind:.2f} ms, longest recovery={catchup:.2f} ms.")
     print(f"Slot {local} reported RTT and stall diagnostics for both rounds.")
 
 
 def verify_logs(logs: Path, delay_ms: int, desync: str | None, startup: str | None, players: int,
                 characters: list[int], fps: list[int] | None, render_stall: bool,
                 input_delay_ticks: int | None, diagnostics: bool, look_preview: str | None, bots: int, mode: str, vehicles: str,
-                *, require_final: bool = True) -> None:
+                *, current_run: bool = True) -> None:
     names = ["host", "guest"] + [f"guest{i}" for i in range(2, players)]
     runs = [(logs / f"{name}.log").read_text(errors="replace") for name in names]
     if startup in ("build", "assets"):
@@ -285,7 +315,7 @@ def verify_logs(logs: Path, delay_ms: int, desync: str | None, startup: str | No
                     run.count(f"localhost_vehicle_{event}") != 2 for event in ("operated", "exited", "respawned")):
                 raise RuntimeError("The vehicle fixture did not verify operation, exit, and respawn in both matches")
     seen_slots = []
-    require_final = require_final or any("localhost_final_verified" in run for run in runs)
+    require_final = current_run or any("localhost_final_verified" in run for run in runs)
     for index, run in enumerate(runs):
         roster = re.search(r"localhost_peer slot=(\d+) slots=([0-9a-f]+)", run)
         if not roster or int(roster[2], 16) != expected_mask:
@@ -324,7 +354,7 @@ def verify_logs(logs: Path, delay_ms: int, desync: str | None, startup: str | No
         if diagnostics:
             verify_diagnostics(run, slot, set(expected_slots) - {slot}, results[0], first_tick,
                                slot == 0 and delay_ms * 60 > (input_delay_ticks or 0) * 1000,
-                               index == 1 and render_stall)
+                               index == 1 and render_stall, current_run)
     if sorted(seen_slots) != sorted(expected_slots) or seen_slots[0] != 0:
         raise RuntimeError(f"Invalid player assignments {seen_slots}")
     waits = [re.findall(r"localhost_waits (\d+)", run) for run in runs]
@@ -420,7 +450,7 @@ def main() -> None:
                      args.look_preview, args.bots, args.mode, args.vehicles)
         verify_logs(logs, args.delay_ms, desync, args.startup, args.players, characters, args.fps, args.render_stall,
                     args.input_delay_ticks, args.diagnostics or not args.compare_only, args.look_preview, args.bots, args.mode, args.vehicles,
-                    require_final=not args.compare_only)
+                    current_run=not args.compare_only)
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"{error}\nLogs are in {args.logs.resolve()}\n")
 

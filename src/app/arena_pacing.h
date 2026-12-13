@@ -28,6 +28,10 @@ public:
         return budget(now, next_input_tick - input_delay_ticks_);
     }
 
+    Time deadline(uint32_t tick) const {
+        return start_ + std::chrono::ceil<Time::duration>(TickDuration{uint32_t(tick - first_tick_)});
+    }
+
     Time start() const { return start_; }
     uint32_t first_tick() const { return first_tick_; }
 

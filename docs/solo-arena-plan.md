@@ -193,13 +193,30 @@ In the same-Mac test with 3 buffered ticks and 110 ms of artificial input delive
 
 Redirect each process's terminal output to its own log. An `arena_stats` line appears when an active round finishes or is interrupted. It includes the effective tick and render rates, configured input delay, mean and peak queued local ticks, total and longest input stall, and longest render pass. The mean input lead is sampled just before executing a tick, so it includes the input for that tick.
 
+Capture-to-simulation latency measures the elapsed time from collecting a local input frame to consuming it on its assigned tick. `input_samples` counts the consumed samples after the neutral startup prefix. The log reports mean, median, 95th percentile, and maximum latency for each peer's own inputs. The percentiles use 1 ms buckets through the first second and 100 ms buckets above it, with an overflow bucket starting at 16 seconds. Mean and maximum use the measured durations. The clocks and measurements stay local. Instant mouse look can preview an input before its simulation tick, and hardware event and display timings are separate from this measurement.
+
+`input_lead_counts` lists the number of ticks observed at each queue depth, starting at zero. The mean and maximum schedule lag describe how late ticks started relative to the local 60 Hz timeline. `behind_schedule_ms` counts elapsed time with a tick at least one period overdue, and `longest_catchup_ms` records the longest continuous overdue interval. Mean and maximum tick processing times cover the game loop step. Rematches start a fresh set of measurements.
+
 An `arena_peer_stats` line for each other player reports the mean round-trip time, jitter, and times spent waiting for that player's input or waiting to send local input to that player. Jitter here is the mean absolute change between successive round trips. Guest-to-guest probes pass through the host. These are application-level timings and include polling, relay, and response queue delays. The TCP session does not report packet loss.
 
 Input stalls start when the app observes a due simulation tick blocked on input. It checks at each poll and counts overlapping blockers once in the round's total. Per-peer wait times can overlap. A match can sustain nearly 60 ticks per second while often waiting on an overdue tick. The longest render pass gives a separate measure of rendering work or a blocked presentation. If rendering interrupts polling during an input stall, the observed stall includes that time.
 
-The desktop checker validates the round and peer reports in new runs. Use `--compare-only --diagnostics` to check saved logs. To compare buffering, use `--fps 30 45 --delay-ms 40 --input-delay-ticks 0` and repeat with `--input-delay-ticks 3`. Use `--render-stall` to check attribution during a 120 ms render delay.
+The desktop checker validates the round and peer reports in new runs. Use `--compare-only --diagnostics` to check saved logs. To compare buffering, use `--fps 30 45 --delay-ms 40 --input-delay-ticks 0` and repeat with 2, 3, and 6 ticks. Use `--render-stall` to check attribution and schedule recovery during a 120 ms render delay.
 
 In a same-Mac comparison with 40 ms of artificial input delivery delay, the host recorded 25.3 seconds of observed input wait across two rounds with zero buffering and 0.23 seconds with a three-tick buffer. Both settings produced the same simulation trace.
+
+A capture-to-simulation run on one Apple Silicon Mac used a 30 FPS host, a 45 FPS guest, and 40 ms of artificial delay on guest inputs. Latency figures show the host's per-round percentiles. Wait and schedule times are host totals across the match and rematch.
+
+| Buffered ticks | Median latency | 95th percentile latency | Input wait | At least one tick behind |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 41–43 ms | 46–65 ms | 25.234 s | 25.322 s |
+| 2 | 41 ms | 45–50 ms | 13.048 s | 0.857 s |
+| 3 | 50 ms | 51 ms | 0.095 s | 0.061 s |
+| 6 | 100 ms | 100 ms | 0 s | 0.045 s |
+
+All four configurations ran at about 60 ticks per second and reproduced the 1,518-tick scripted trace. In this test, three ticks absorbed most of the artificial delay with half the median capture-to-simulation latency of six ticks.
+
+With zero configured buffering and zero artificial delivery delay, the two-player host had a 2 ms 95th percentile in both rounds. A four-player run with three buffered ticks, 110 ms of artificial delay, and a 120 ms pause on one guest matched all 2,922 ticks at about 59.9 ticks per second. The host still spent essentially both rounds at least one tick behind its schedule, with 107–112 ms median input latency. With zero artificial delivery delay, the guest's 120 ms render pause produced 133 ms peak schedule lag and a 120 ms continuous overdue interval. These runs measured loopback on one Mac.
 
 ### Direct-IP multiplayer on a LAN or VPN
 

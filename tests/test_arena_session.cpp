@@ -132,6 +132,58 @@ TEST(arena_diagnostics_measures_overlapping_tick_blockers_without_double_countin
     CHECK(stats.missing_local == 5ms);
 }
 
+TEST(arena_diagnostics_measures_only_consumed_local_captures_across_tick_wrap) {
+    ArenaRoundDiagnostics stats;
+    const ArenaSession::Time start{};
+    constexpr auto first = std::numeric_limits<uint32_t>::max() - 1;
+    stats.record_capture(first + 3, start);
+    stats.record_consumption(first, start);
+    stats.record_consumption(first + 1, start + 17ms);
+    stats.record_consumption(first + 2, start + 34ms);
+    CHECK(stats.input_samples == 0);
+    stats.record_consumption(first + 3, start + 51ms);
+    stats.record_consumption(first + 3, start + 60ms);
+
+    stats.record_capture(first + 4, start + 60ms);
+    stats.record_consumption(first + 4, start + 70ms);
+    stats.record_capture(first + 5, start + 70ms);
+    stats.record_consumption(first + 5, start + 3309ms);
+    stats.record_capture(first + 6, start + 3309ms);
+    CHECK(stats.input_samples == 3);
+    CHECK(stats.latency_percentile_ms(50) == 51);
+    CHECK(stats.latency_percentile_ms(95) == 3200);
+    CHECK(stats.input_latency_max == 3239ms);
+    CHECK(stats.input_latency_total == 3300ms);
+}
+
+TEST(arena_diagnostics_counts_overdue_intervals_once_until_catch_up) {
+    ArenaRoundDiagnostics stats;
+    using nf::solo_arena::ArenaPacing;
+    const ArenaSession::Time start{};
+    const ArenaPacing pacing(start, 3);
+    const auto period = std::chrono::ceil<ArenaRoundDiagnostics::Duration>(ArenaPacing::TickDuration{1});
+    stats.record_tick(1, pacing.deadline(3), start, start + 1ms);
+    stats.record_tick(4, pacing.deadline(4), start + 80ms, start + 81ms);
+    stats.record_tick(3, pacing.deadline(5), start + 81ms, start + 83ms);
+    stats.record_tick(2, pacing.deadline(6), start + 83ms, start + 84ms);
+    stats.record_tick(1, pacing.deadline(7), start + 84ms, start + 85ms);
+    stats.record_tick(1, pacing.deadline(8), start + 85ms, start + 86ms);
+    const auto first_catchup = start + 85ms - (pacing.deadline(4) + period);
+    CHECK(stats.behind_schedule == first_catchup);
+    CHECK(stats.longest_catchup == first_catchup);
+    stats.record_behind(pacing.deadline(9), start + 125ms);
+    CHECK(stats.behind_schedule == first_catchup + (start + 125ms - (pacing.deadline(9) + period)));
+    CHECK(stats.longest_catchup == first_catchup);
+    CHECK(stats.schedule_lag_max == start + 80ms - pacing.deadline(4));
+    CHECK(stats.tick_processing_total == 7ms);
+    CHECK(stats.tick_processing_max == 2ms);
+    CHECK(stats.input_lead_total == 12);
+    CHECK(stats.input_lead_counts[1] == 3);
+    CHECK(stats.input_lead_counts[2] == 1);
+    CHECK(stats.input_lead_counts[3] == 1);
+    CHECK(stats.input_lead_counts[4] == 1);
+}
+
 TEST(arena_session_measures_round_trip_latency_and_jitter_per_peer) {
     Sessions sessions(slot_bit(0) | slot_bit(2));
     sessions.network.links[0][2].probe_delay = 5ms;
