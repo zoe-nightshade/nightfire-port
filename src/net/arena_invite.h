@@ -9,7 +9,7 @@
 
 namespace nf::arena_net {
 
-using InviteToken = std::array<uint8_t, 16>;
+using InviteToken = std::array<uint8_t, 3>;
 
 struct Invitation {
     TcpEndpoint endpoint;

@@ -12,7 +12,7 @@
 namespace nf::arena_net {
 namespace {
 
-constexpr uint32_t kProtocol = 0x4e464a0b;
+constexpr uint32_t kProtocol = 0x4e464a0c;
 constexpr uint32_t kHello = 1;
 constexpr uint32_t kSetup = 2;
 constexpr uint32_t kSetupAck = 3;

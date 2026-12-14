@@ -1,24 +1,43 @@
 #include "net/arena_invite.h"
 
-#include <algorithm>
 #include <stdexcept>
 
 namespace nf::arena_net {
 namespace {
 
 constexpr std::string_view kAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-constexpr uint8_t kVersion = 1;
-constexpr size_t kPayload = 24;
-constexpr size_t kSymbols = 42;
-using Bytes = std::array<uint8_t, kPayload + 2>;
+constexpr uint32_t kVersion = 0;
+constexpr size_t kAddressBit = 2;
+constexpr size_t kPortBit = 34;
+constexpr size_t kTokenBit = 50;
+constexpr size_t kChecksumBit = 74;
+constexpr size_t kSymbols = 16;
+using Bytes = std::array<uint8_t, 10>;
+static_assert(kSymbols * 5 == Bytes{}.size() * 8);
 
-uint16_t checksum(const Bytes& bytes) {
-    uint16_t crc = 0xffff;
-    for (size_t i = 0; i < kPayload; ++i) {
-        crc ^= uint16_t(bytes[i]) << 8;
-        for (int bit = 0; bit < 8; ++bit) crc = uint16_t((crc << 1) ^ ((crc & 0x8000) ? 0x1021 : 0));
+uint32_t read_bits(const Bytes& bytes, size_t offset, size_t width) {
+    uint32_t value = 0;
+    for (size_t bit = offset; bit < offset + width; ++bit) {
+        value = (value << 1) | ((bytes[bit / 8] >> (7 - bit % 8)) & 1);
     }
-    return crc;
+    return value;
+}
+
+void write_bits(Bytes& bytes, size_t offset, size_t width, uint32_t value) {
+    for (size_t i = 0; i < width; ++i) {
+        const size_t bit = offset + i;
+        const uint32_t digit = (value >> (width - 1 - i)) & 1;
+        bytes[bit / 8] |= uint8_t(digit << (7 - bit % 8));
+    }
+}
+
+uint32_t checksum(const Bytes& bytes) {
+    uint32_t crc = 0;
+    for (size_t bit = 0; bit < kChecksumBit; ++bit) {
+        const bool feedback = ((crc >> 5) ^ read_bits(bytes, bit, 1)) != 0;
+        crc = ((crc << 1) & 0x3f) ^ (feedback ? 0x2f : 0);
+    }
+    return crc ^ 0x3f;
 }
 
 int decode_symbol(char symbol) {
@@ -45,26 +64,19 @@ bool public_ipv4(uint32_t address) {
 std::string encode_invitation(const Invitation& invitation) {
     if (!valid_invitation_endpoint(invitation.endpoint)) throw std::runtime_error("The invitation has an invalid IPv4 endpoint.");
     Bytes bytes{};
-    bytes[0] = kVersion;
-    const auto [address, port] = invitation.endpoint;
-    for (int i = 0; i < 4; ++i) bytes[2 + i] = uint8_t(address >> (24 - i * 8));
-    bytes[6] = uint8_t(port >> 8);
-    bytes[7] = uint8_t(port);
-    std::ranges::copy(invitation.token, bytes.begin() + 8);
-    const uint16_t crc = checksum(bytes);
-    bytes[kPayload] = uint8_t(crc >> 8);
-    bytes[kPayload + 1] = uint8_t(crc);
+    write_bits(bytes, 0, 2, kVersion);
+    write_bits(bytes, kAddressBit, 32, invitation.endpoint.address);
+    write_bits(bytes, kPortBit, 16, invitation.endpoint.port);
+    for (size_t i = 0; i < invitation.token.size(); ++i) {
+        write_bits(bytes, kTokenBit + i * 8, 8, invitation.token[i]);
+    }
+    write_bits(bytes, kChecksumBit, 6, checksum(bytes));
 
     std::string result;
-    result.reserve(kSymbols + kSymbols / 6);
-    for (size_t symbol = 0; symbol < kSymbols; ++symbol) {
-        if (symbol != 0 && symbol % 6 == 0) result += '-';
-        unsigned value = 0;
-        for (size_t bit = symbol * 5; bit < (symbol + 1) * 5; ++bit) {
-            value <<= 1;
-            if (bit < bytes.size() * 8) value |= (bytes[bit / 8] >> (7 - bit % 8)) & 1;
-        }
-        result += kAlphabet[value];
+    result.reserve(kSymbols + 3);
+    for (size_t i = 0; i < kSymbols; ++i) {
+        if (i != 0 && i % 4 == 0) result += '-';
+        result += kAlphabet[read_bits(bytes, i * 5, 5)];
     }
     return result;
 }
@@ -74,27 +86,22 @@ Invitation decode_invitation(std::string_view code) {
     Bytes bytes{};
     size_t count = 0;
     for (char symbol : code) {
-        if (symbol == '-' || symbol == ' ' || symbol == '\t' || symbol == '\r' || symbol == '\n') continue;
+        if (symbol == '-' || std::string_view(" \t\r\n\v\f").find(symbol) != std::string_view::npos) continue;
         const int value = decode_symbol(symbol);
         if (value < 0 || count == kSymbols) throw std::runtime_error("The invitation contains invalid characters or is too long.");
-        for (unsigned n = 0; n < 5; ++n) {
-            if ((value & (1 << (4 - n))) == 0) continue;
-            const size_t bit = count * 5 + n;
-            if (bit >= bytes.size() * 8) throw std::runtime_error("The invitation has invalid padding.");
-            bytes[bit / 8] |= uint8_t(1u << (7 - bit % 8));
-        }
+        write_bits(bytes, count * 5, 5, uint32_t(value));
         ++count;
     }
     if (count != kSymbols) throw std::runtime_error("The invitation has the wrong length.");
-    if (checksum(bytes) != (uint16_t(bytes[kPayload]) << 8 | bytes[kPayload + 1])) {
+    if (checksum(bytes) != read_bits(bytes, kChecksumBit, 6)) {
         throw std::runtime_error("The invitation checksum does not match.");
     }
-    if (bytes[0] != kVersion || bytes[1] != 0) throw std::runtime_error("Unsupported invitation version or flags.");
-    const uint32_t address = (uint32_t(bytes[2]) << 24) | (uint32_t(bytes[3]) << 16) |
-                             (uint32_t(bytes[4]) << 8) | bytes[5];
-    Invitation invitation{{address, uint16_t((unsigned(bytes[6]) << 8) | bytes[7])}, {}};
+    if (read_bits(bytes, 0, 2) != kVersion) throw std::runtime_error("Unsupported invitation version.");
+    Invitation invitation{{read_bits(bytes, kAddressBit, 32), uint16_t(read_bits(bytes, kPortBit, 16))}, {}};
     if (!valid_invitation_endpoint(invitation.endpoint)) throw std::runtime_error("The invitation has an invalid IPv4 endpoint.");
-    std::copy_n(bytes.begin() + 8, invitation.token.size(), invitation.token.begin());
+    for (size_t i = 0; i < invitation.token.size(); ++i) {
+        invitation.token[i] = uint8_t(read_bits(bytes, kTokenBit + i * 8, 8));
+    }
     return invitation;
 }
 

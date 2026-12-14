@@ -10,44 +10,48 @@
 
 using namespace nf::arena_net;
 
-TEST(arena_invitation_round_trips_endpoint_and_full_token) {
-    Invitation invite{{0x01020304, 65535}, {}};
-    for (size_t i = 0; i < invite.token.size(); ++i) invite.token[i] = uint8_t(i * 17);
-    const auto code = encode_invitation(invite);
-    CHECK(code.size() == 48);
-    CHECK(decode_invitation(code) == invite);
-    std::string pasted = "\t";
-    for (char digit : code) {
-        if (digit == '0') pasted += 'o';
-        else if (digit == '1') pasted += 'l';
-        else if (digit >= 'A' && digit <= 'Z') pasted += char(digit + 'a' - 'A');
-        else if (digit == '-') pasted += ' ';
-        else pasted += digit;
+TEST(arena_invitation_matches_network_bit_order_and_crc6_vectors) {
+    struct Vector {
+        Invitation invitation;
+        std::string_view code;
+    };
+    const Vector vectors[]{
+        {{{0x01020304, 65535}, {0x00, 0x11, 0x22}}, "0108-1G9Z-ZZ00-8J42"},
+        {{{0xdfffffff, 1}, {0xff, 0xff, 0xff}}, "6ZZZ-ZZY0-01ZZ-ZZY3"},
+        {{{nf::TcpEndpoint::kLoopback, 0x1234}, {0x89, 0xab, 0xcd}}, "3Z00-0024-HMH6-NWTY"},
+    };
+    for (const auto& vector : vectors) {
+        const auto code = encode_invitation(vector.invitation);
+        CHECK(code.size() == 19);
+        CHECK(code == vector.code);
+        CHECK(decode_invitation(code) == vector.invitation);
     }
-    pasted += "\r\n";
-    CHECK(decode_invitation(pasted) == invite);
+    CHECK(decode_invitation(" \tOlO8\rIg9z-zzOO\v8j42\f\n") == vectors[0].invitation);
+    CHECK(decode_invitation("01081G9ZZZ008J42") == vectors[0].invitation);
 }
 
 TEST(arena_invitation_rejects_typing_errors_and_invalid_ipv4_endpoints) {
-    const auto rejects = [](std::string_view text) {
+    const auto rejects = [](std::string_view text, std::string_view reason = {}) {
         try {
             (void)decode_invitation(text);
             return false;
-        } catch (const std::runtime_error&) {
-            return true;
+        } catch (const std::runtime_error& error) {
+            return std::string_view(error.what()).find(reason) != std::string_view::npos;
         }
     };
-    auto code = encode_invitation({{nf::TcpEndpoint::kLoopback, 1}, {}});
+    const std::string code = "3Z00-0024-HMH6-NWTY";
     CHECK(rejects(std::string_view(code).substr(1)));
     CHECK(rejects(code + "0"));
-    code[6] = 'U';
-    CHECK(rejects(code));
-    code[6] = 'Z';
-    CHECK(rejects(code));
+    auto mistyped = code;
+    mistyped[6] = 'U';
+    CHECK(rejects(mistyped, "invalid characters"));
+    mistyped[6] = 'Z';
+    CHECK(rejects(mistyped, "checksum"));
+    CHECK(rejects("BZ00-0024-HMH6-NWV0", "version"));
+    CHECK(rejects("0000-0004-HMH6-NWTF", "IPv4 endpoint"));
+    CHECK(rejects("3Z00-0020-00H6-NWTE", "IPv4 endpoint"));
+    CHECK(rejects("7000-0024-HMH6-NWVB", "IPv4 endpoint"));
     CHECK(rejects(std::string(10000, '-')));
-    CHECK(!valid_invitation_endpoint({0, 1}));
-    CHECK(!valid_invitation_endpoint({0xe0000001, 1}));
-    CHECK(!valid_invitation_endpoint({0x01020304, 0}));
     CHECK(!public_ipv4(0x64400001));
     CHECK(!public_ipv4(0xc0a80102));
     CHECK(public_ipv4(0x01020304));
@@ -100,15 +104,15 @@ TEST(arena_online_ui_enables_start_after_lobby_readiness) {
     CHECK(press(nf::key::Down) == ArenaOnline::Action::None);
     CHECK(press(nf::key::Return) == ArenaOnline::Action::Host);
     menu.show(ArenaOnline::Page::Hosting);
-    menu.update("Waiting", "invitation", L"1 / 2", false);
+    menu.update("Waiting", "3Z00-0024-HMH6-NWTY", L"1 / 2", false);
     CHECK(press(nf::key::Return) == ArenaOnline::Action::Copy);
     CHECK(press(nf::key::Down) == ArenaOnline::Action::None);
     CHECK(press(nf::key::Return) == ArenaOnline::Action::None);
-    menu.update("All players are ready", "invitation", L"2 / 2", true);
+    menu.update("All players are ready", "3Z00-0024-HMH6-NWTY", L"2 / 2", true);
     CHECK(press(nf::key::Return) == ArenaOnline::Action::Start);
     CHECK(press(nf::key::Escape) == ArenaOnline::Action::Cancel);
     menu.show(ArenaOnline::Page::Join);
     CHECK(press(nf::key::Return) == ArenaOnline::Action::Paste);
-    menu.set_code("invitation");
+    menu.set_code("3Z00-0024-HMH6-NWTY");
     CHECK(press(nf::key::Return) == ArenaOnline::Action::Connect);
 }

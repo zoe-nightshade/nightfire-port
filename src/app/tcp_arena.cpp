@@ -22,6 +22,8 @@ using namespace nf::arena_net;
 
 constexpr auto kStartupTimeout = 30s;
 constexpr auto kLobbyTimeout = 120s;
+constexpr auto kInvitationFailureDelay = 500ms;
+constexpr int kMaxInvitationFailures = 16;
 constexpr size_t kMaxQueuedPackets = kMaxHumans * ArenaTickBuffer::kCapacity;
 using Deadline = std::chrono::steady_clock::time_point;
 
@@ -188,6 +190,7 @@ public:
         }
         report();
         const auto lobby_deadline = std::chrono::steady_clock::now() + (token ? 5min : kLobbyTimeout);
+        int invitation_failures = 0;
         std::array<std::unique_ptr<WireLink>, kMaxHumans> guests;
         for (int slot : kTcpArenaSlots) {
             if (!remote(slot)) continue;
@@ -195,6 +198,7 @@ public:
             while (!socket) {
                 socket = wire_->accept(lobby_deadline, online.cancelled);
                 const auto deadline = std::min(lobby_deadline, std::chrono::steady_clock::now() + kStartupTimeout);
+                bool authenticating = token.has_value();
                 try {
                     if (token) {
                         InviteToken supplied{};
@@ -203,6 +207,7 @@ public:
                         unsigned difference = 0;
                         for (size_t i = 0; i < supplied.size(); ++i) difference |= supplied[i] ^ (*token)[i];
                         if (difference) throw std::runtime_error("The guest sent an invalid Arena invitation.");
+                        authenticating = false;
                     }
                     exchange_compatibility(*wire_, *socket, identity, deadline, online.cancelled);
                     auto assignment = encode_slot(slot);
@@ -214,9 +219,18 @@ public:
                 } catch (const std::runtime_error& error) {
                     if (!token || (online.cancelled && online.cancelled->load())) throw;
                     std::fprintf(stderr, "Arena lobby rejected a guest: %s\n", error.what());
+                    socket.reset();
+                    if (authenticating && ++invitation_failures >= kMaxInvitationFailures) {
+                        throw std::runtime_error("Too many invalid invitation attempts. Open a new lobby for a fresh code.");
+                    }
                     update.status = error.what();
                     report();
-                    socket.reset();
+                    if (authenticating) {
+                        const auto retry = std::min(lobby_deadline, std::chrono::steady_clock::now() + kInvitationFailureDelay);
+                        while (std::chrono::steady_clock::now() < retry && !(online.cancelled && online.cancelled->load())) {
+                            wire_->pump(8ms);
+                        }
+                    }
                 }
             }
             ++update.connected;

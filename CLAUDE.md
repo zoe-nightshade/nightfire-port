@@ -2468,6 +2468,7 @@ Done:
   Add `--arena-transport enet` on each peer to use reliable UDP with the same setup and session.
   The Modern Multiplayer menu offers direct online hosting and joining by invitation. It uses leased
   UDP mappings, same-socket STUN, and the existing match setup and character picker.
+  Invitations fit in 16 Base32 characters and use a rate-limited 24-bit lobby token.
   A bare port uses loopback. The host can set `--arena-players` to two, three, or four and relays messages between guests.
   Each app checks the shared setup and verifies initial, periodic, and final state hashes.
   The bot component includes inventory, decision timers, pickup targets, and revenge state between lives.

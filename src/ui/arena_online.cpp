@@ -113,7 +113,7 @@ void ArenaOnline::draw(DrawList& list, const Frame& frame) const {
     }
     const std::string& code = page_ == Page::Hosting ? invitation_ : code_;
     if (!code.empty() || page_ == Page::Join) {
-        const auto shown = code.empty() ? std::wstring(L"Paste your friend's invitation") : widen(code);
+        const auto shown = code.empty() ? std::wstring(L"Paste a 16-character invitation") : widen(code);
         list.fill({left, 469, right, 532}, tk.color.hairline_2.with_alpha(.30f), 4);
         const Rect field{left + 14, 469, right - 14, 532};
         list.text(field, shown, fit_style(frame, shown, tk.type.body, field.w(), 20), tk.color.accent);

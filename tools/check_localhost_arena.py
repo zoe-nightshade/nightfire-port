@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import binascii
 from ipaddress import IPv4Address
 from itertools import zip_longest
 from pathlib import Path
@@ -71,13 +70,18 @@ class NatPmpFixture:
 
 def wrong_invitation_token(code: str) -> str:
     alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    group = f"[{alphabet}]{{4}}"
+    if not re.fullmatch(f"{group}(?:-{group}){{3}}", code):
+        raise RuntimeError("Expected a compact 16-character Arena invitation")
     packed = 0
     for symbol in code.replace("-", ""):
         packed = (packed << 5) | alphabet.index(symbol)
-    payload = bytearray((packed >> 2).to_bytes(26, "big")[:24])
-    payload[8] ^= 1
-    packed = int.from_bytes(payload + binascii.crc_hqx(payload, 0xFFFF).to_bytes(2, "big"), "big") << 2
-    return "".join(alphabet[(packed >> bit) & 31] for bit in range(205, -1, -5))
+    payload = (packed >> 6) ^ 1
+    remainder = payload << 6
+    while remainder.bit_length() > 6:
+        remainder ^= 0x6F << (remainder.bit_length() - 7)
+    packed = (payload << 6) | (remainder ^ 0x3F)
+    return "".join(alphabet[(packed >> bit) & 31] for bit in range(75, -1, -5))
 
 
 def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Address | None,
