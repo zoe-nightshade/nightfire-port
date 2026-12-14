@@ -45,7 +45,7 @@
 //   --solo-arena <hash>   abre uma arena solo do disco com um bot nas fases compatíveis
 //   --arena-host <porta|IP:porta> / --arena-join <porta|IP:porta>: Arena por IP direto
 //   --arena-transport <tcp|enet>: TCP por padrão ou UDP confiável via ENet
-//   --arena-invite: hospeda por ENet e imprime o convite; com --arena-host 0 escolhe a porta
+//   --arena-invite: hospeda por ENet e imprime os convites; com --arena-host 0 escolhe a porta
 //   --arena-join-code <convite>: conecta ao endereço e porta do convite
 //   --arena-players <2|3|4>: total de jogadores definido pelo host (padrão 2)
 //   --arena-mode <nome>: arena, team-arena, king-of-the-hill, team-king-of-the-hill, capture-the-flag,
@@ -2299,11 +2299,14 @@ int nf_app_main(int argc, wchar_t** argv) {
                     : "Joining the Arena host at " + opt.arena_endpoint->text() + ".\n");
                 std::printf("Arena transport: %s.\n", opt.arena_transport == ArenaTransportKind::Enet ? "enet" : "tcp");
                 if (opt.arena_online.create_invitation) {
-                    opt.arena_online.report = [printed = false](const ArenaLobbyUpdate& update) mutable {
-                        if (printed || update.invitation.empty()) return;
-                        std::printf("Arena invitation: %s\n", update.invitation.c_str());
+                    opt.arena_online.report = [printed = false, printed_same_computer = false](const ArenaLobbyUpdate& update) mutable {
+                        if (!update.invitation.empty() && !std::exchange(printed, true)) {
+                            std::printf("Arena invitation: %s\n", update.invitation.c_str());
+                        }
+                        if (!update.same_computer_invitation.empty() && !std::exchange(printed_same_computer, true)) {
+                            std::printf("Arena same-computer invitation: %s\n", update.same_computer_invitation.c_str());
+                        }
                         std::fflush(stdout);
-                        printed = true;
                     };
                 }
                 network_arena = std::make_unique<NetworkArena>(opt.arena_transport, opt.arena_host, *opt.arena_endpoint,
@@ -3089,8 +3092,8 @@ int nf_app_main(int argc, wchar_t** argv) {
                 }
                 nf::solo_arena::Launch preview;
                 if (update.preview) preview = {update.preview->level, update.preview->rules};
-                modern.update_arena_online(update.status, update.invitation, update.connected, update.expected,
-                                           update.can_start, preview);
+                modern.update_arena_online(update.status, update.invitation, update.same_computer_invitation,
+                                           update.connected, update.expected, update.can_start, preview);
             }
             if (online_job && online_job->complete()) {
                 const bool cancelled = online_job->cancelled();

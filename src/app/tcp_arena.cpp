@@ -149,6 +149,11 @@ public:
         auto report = [&] { if (online.report) online.report(update); };
         if (online.create_invitation) {
             const auto bound = wire_->bound_endpoint();
+            token.emplace();
+            arena_secure_random(*token);
+            if (bound.address == 0 || bound.address == TcpEndpoint::kLoopback) {
+                update.same_computer_invitation = encode_invitation({{TcpEndpoint::kLoopback, bound.port}, *token});
+            }
             if (online.port_mapping) {
                 update.status = "Discovering router and mapping the UDP port";
                 report();
@@ -181,12 +186,12 @@ public:
             } else if (bound.port && public_ipv4(bound.address)) {
                 advertised = bound;
                 update.status = "Using the listening endpoint. Reachability is unverified";
+            } else if (!update.same_computer_invitation.empty()) {
+                update.status = "Internet invitation unavailable. Use the same-computer invitation or have the other player host.";
             } else {
                 throw std::runtime_error("Could not find a usable public UDP endpoint. Try having the other player host.");
             }
-            token.emplace();
-            arena_secure_random(*token);
-            update.invitation = encode_invitation({*advertised, *token});
+            if (advertised) update.invitation = encode_invitation({*advertised, *token});
         }
         report();
         const auto lobby_deadline = std::chrono::steady_clock::now() + (token ? 5min : kLobbyTimeout);

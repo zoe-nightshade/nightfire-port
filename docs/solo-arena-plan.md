@@ -247,13 +247,15 @@ Put both logs in one directory and compare them with `python3 tools/check_localh
 
 Open **Multiplayer → Host Online Game**, choose the player count, map, mode, character, and rules, then select **Open lobby**. The host app binds a UDP socket and attempts a temporary UPnP mapping, followed by NAT-PMP if needed. If the router assigns another port, the invitation uses that port. The app renews the lease while hosting and removes it on clean exit. It also queries STUN from the gameplay socket. The default discovery endpoints are Cloudflare and Google, and a successful guest connection confirms reachability.
 
-Copy the invitation in the lobby and share it privately with the other players. They can choose **Multiplayer → Join Online Game**, paste the invitation, select **Connect**, and choose a character after the compatibility check. Once everyone has accepted the setup, the host selects **Start Match**. Either side can cancel while waiting. Initial UDP input buffering is three ticks.
+Select **Copy Internet Invitation** in the lobby and share it privately with the other players. They can choose **Multiplayer → Join Online Game**, paste the invitation, select **Connect**, and choose a character after the compatibility check. Once everyone has accepted the setup, the host selects **Start Match**. Either side can cancel while waiting. Initial UDP input buffering is three ticks.
+
+To play with two instances on one computer, select **Copy Same-Computer Invitation** in the host lobby. Paste it into **Join Online Game** in the second instance. This code uses the host's loopback address and local UDP port. It works even if public endpoint discovery yields no usable address. Both instances share the same lobby and match settings.
 
 The invitation has 16 Crockford Base32 characters, displayed in four groups of four. The 80-bit payload packs a two-bit format version (initially 0), a 32-bit IPv4 address, a 16-bit UDP port, a random 24-bit token, and a six-bit CRC-6/GSM checksum. Fields are written most-significant bit first. The checksum covers the preceding 74 bits. Case, whitespace, hyphens, and the usual Base32 lookalikes are accepted. Both players need a build that supports compact invitations.
 
 The host checks the token before assigning a slot. Failed authentication delays the next check by at least half a second across the lobby. After 16 failed checks the lobby closes, and the host can open a new one with a fresh code. The token authorizes entry to that lobby over plain ENet. Share the invitation privately with the intended players.
 
-Hosting requires a directly reachable IPv4 endpoint. If a firewall, double NAT, or carrier-grade NAT blocks incoming traffic, try having the other player host. STUN can discover an address and port even when incoming connections fail. TCP direct-IP over a LAN or trusted VPN is available in the development commands.
+Internet hosting requires a directly reachable IPv4 endpoint. If a firewall, double NAT, or carrier-grade NAT blocks incoming traffic, try having the other player host. STUN can discover an address and port even when incoming connections fail. TCP direct-IP over a LAN or trusted VPN is available in the development commands.
 
 For a terminal run, use an automatically assigned UDP port or specify one explicitly.
 
@@ -262,9 +264,9 @@ For a terminal run, use an automatically assigned UDP port or specify one explic
 "$nightfire" --disc "$disc" --arena-join-code "$invitation"
 ```
 
-The explicit CLI `--arena-invite` command prints the invitation. You can disable UPnP and NAT-PMP with `--arena-no-port-map`, disable STUN with `--arena-no-stun`, or replace the STUN list with up to four `--arena-stun hostname:port` options. Use `--arena-invite-endpoint IPv4:port` to advertise a known endpoint. The GUI keeps the invitation in the lobby and clipboard.
+The explicit CLI `--arena-invite` command prints the available invitations. You can disable UPnP and NAT-PMP with `--arena-no-port-map`, disable STUN with `--arena-no-stun`, or replace the STUN list with up to four `--arena-stun hostname:port` options. Use `--arena-invite-endpoint IPv4:port` to advertise a known endpoint. The GUI keeps the invitation in the lobby and clipboard.
 
-For an automated localhost check, run `python3 tools/check_localhost_arena.py "$nightfire" "$disc" --transport enet --invite --fake-natpmp --input-delay-ticks 3 --fps 30 45 --logs build/arena-online-check`. The checker runs local NAT-PMP and STUN fixtures, verifies the bound gameplay port and the mapping's alternate port, renewal, and removal, rejects a different invitation token, then checks a deterministic match and rematch. The pinned dependency archives are fetched by CMake for desktop builds. Their licenses ship in the release notices.
+For an automated localhost check, run `python3 tools/check_localhost_arena.py "$nightfire" "$disc" --transport enet --invite --fake-natpmp --input-delay-ticks 3 --fps 30 45 --logs build/arena-online-check`. The checker runs local NAT-PMP and STUN fixtures, verifies that the same-computer code uses the bound gameplay port and that the internet code uses the mapping's alternate port, checks mapping renewal and removal, rejects a different token, then joins with the same-computer code and checks a match and rematch. Omit `--fake-natpmp` to exercise hosting without a usable internet endpoint. The pinned dependency archives are fetched by CMake for desktop builds. Their licenses ship in the release notices.
 
 For a public internet playtest, use the same build and equivalent disc data on two physical computers on different networks. Run a match and rematch, switch hosts, and compare the `Arena reachability`, `arena_stats`, `arena_peer_stats`, and checkpoint logs from both computers. Remove any invitation lines before sharing CLI logs. Public internet reachability and behavior with physical routers remain to be verified.
 

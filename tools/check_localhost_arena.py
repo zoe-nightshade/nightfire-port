@@ -68,20 +68,26 @@ class NatPmpFixture:
         self.socket.close()
 
 
-def wrong_invitation_token(code: str) -> str:
-    alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-    group = f"[{alphabet}]{{4}}"
+INVITATION_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def invitation_payload(code: str) -> int:
+    group = f"[{INVITATION_ALPHABET}]{{4}}"
     if not re.fullmatch(f"{group}(?:-{group}){{3}}", code):
         raise RuntimeError("Expected a compact 16-character Arena invitation")
     packed = 0
     for symbol in code.replace("-", ""):
-        packed = (packed << 5) | alphabet.index(symbol)
-    payload = (packed >> 6) ^ 1
+        packed = (packed << 5) | INVITATION_ALPHABET.index(symbol)
+    return packed >> 6
+
+
+def wrong_invitation_token(code: str) -> str:
+    payload = invitation_payload(code) ^ 1
     remainder = payload << 6
     while remainder.bit_length() > 6:
         remainder ^= 0x6F << (remainder.bit_length() - 7)
     packed = (payload << 6) | (remainder ^ 0x3F)
-    return "".join(alphabet[(packed >> bit) & 31] for bit in range(75, -1, -5))
+    return "".join(INVITATION_ALPHABET[(packed >> bit) & 31] for bit in range(75, -1, -5))
 
 
 def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Address | None,
@@ -93,7 +99,7 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
     with socket.socket(socket.AF_INET, socket_type) as listener:
         listener.bind((bind_address, 0))
         port = str(listener.getsockname()[1])
-    endpoint = f"{bind_address}:{port}" if address else port
+    endpoint = f"{bind_address}:{port}" if address or natpmp_test else port
     logs.mkdir(parents=True, exist_ok=True)
     config = logs / "nightfire-test.ini"
     config.write_text("[ui]\nskip_intro_videos=true\n")
@@ -138,8 +144,7 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
         stun = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         stun.bind(("127.0.0.1", 0))
         stun.settimeout(0.1)
-        peers[0][1].extend(["--arena-invite", "--arena-stun", f"127.0.0.1:{stun.getsockname()[1]}",
-                           "--arena-invite-endpoint", f"127.0.0.1:{port}"])
+        peers[0][1].extend(["--arena-invite", "--arena-stun", f"127.0.0.1:{stun.getsockname()[1]}"])
         peers[0][1].append("--arena-test-natpmp-loopback" if natpmp_test else "--arena-no-port-map")
     try:
         if natpmp_test:
@@ -150,11 +155,13 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
                 deadline = time.monotonic() + 20
                 addressed_gameplay_socket = False
                 while True:
-                    match = re.search(r"^Arena invitation: ([A-Z0-9-]+)$", host_log.read_text(), re.MULTILINE)
-                    if match:
+                    log = host_log.read_text()
+                    same_computer = re.search(r"^Arena same-computer invitation: ([A-Z0-9-]+)$", log, re.MULTILINE)
+                    internet = re.search(r"^Arena invitation: ([A-Z0-9-]+)$", log, re.MULTILINE)
+                    if same_computer and f"stun=127.0.0.1:{port}" in log and (internet or not natpmp_test):
                         break
                     if processes[0][1].poll() is not None or time.monotonic() >= deadline:
-                        raise RuntimeError("The ENet host did not publish an invitation")
+                        raise RuntimeError("The ENet host did not publish the expected invitations")
                     try:
                         request, source = stun.recvfrom(256)
                     except socket.timeout:
@@ -166,14 +173,26 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
                     stun.sendto(bytes.fromhex("0101000c") + request[4:] + mapping, source)
                 if not addressed_gameplay_socket or f"stun=127.0.0.1:{port}" not in host_log.read_text():
                     raise RuntimeError("The ENet host did not confirm its same-socket STUN reply")
-                rejected = subprocess.run(base + ["--arena-join-code", wrong_invitation_token(match[1]), "--arena-character", "0"],
-                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
+                local_payload = invitation_payload(same_computer[1])
+                expected_local = (int(IPv4Address("127.0.0.1")) << 16) | int(port)
+                if local_payload >> 24 != expected_local:
+                    raise RuntimeError("The same-computer invitation did not use the local UDP port")
+                if natpmp:
+                    internet_payload = invitation_payload(internet[1])
+                    expected_internet = (int(IPv4Address("203.0.113.10")) << 16) | natpmp.mapped_port
+                    if internet_payload >> 24 != expected_internet:
+                        raise RuntimeError("The internet invitation did not use the external UDP port")
+                    if (internet_payload ^ local_payload) & 0xFFFFFF:
+                        raise RuntimeError("The invitations did not share the same lobby token")
+                rejected = subprocess.run(
+                    base + ["--arena-join-code", wrong_invitation_token(same_computer[1]), "--arena-character", "0"],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
                 if (rejected.returncode != 1 or processes[0][1].poll() is not None or
                         "The guest sent an invalid Arena invitation." not in host_log.read_text()):
                     raise RuntimeError("The host did not reject the wrong invitation token and keep listening")
                 offset = args.index("--arena-join")
-                args[offset:offset + 2] = ["--arena-join-code", match[1]]
-                print("Verified STUN discovery on the gameplay socket and joined using the generated invitation.")
+                args[offset:offset + 2] = ["--arena-join-code", same_computer[1]]
+                print("Verified same-socket STUN and the same-computer invitation's bound endpoint.")
 
             with (logs / f"{peer}.log").open("w") as output:
                 processes.append((peer, subprocess.Popen(base + args, stdout=output, stderr=subprocess.STDOUT)))
@@ -199,6 +218,8 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
                 raise RuntimeError(f"{peer} exited with {proc.returncode}")
         if natpmp:
             natpmp.verify((logs / "host.log").read_text())
+        elif invite and "Arena invitation: " in (logs / "host.log").read_text():
+            raise RuntimeError("A private-only endpoint should not produce an internet invitation")
     finally:
         if stun is not None:
             stun.close()
@@ -511,7 +532,7 @@ def main() -> None:
     fault.add_argument("--desync", action="store_true", help="Verify detection of a deliberate guest-side state change")
     fault.add_argument("--final-desync", action="store_true", help="Inject a guest-side state change on the final tick")
     parser.add_argument("--transport", choices=("tcp", "enet"), default="tcp")
-    parser.add_argument("--invite", action="store_true", help="Join by invitation and exercise a local fake STUN server")
+    parser.add_argument("--invite", action="store_true", help="Join with the same-computer invitation and exercise a local fake STUN server")
     parser.add_argument("--fake-natpmp", action="store_true", help="Exercise lease assignment, renewal and removal")
     parser.add_argument("--players", type=int, choices=(2, 3, 4), default=2)
     parser.add_argument("--mode", choices=("arena", "team-arena", "king-of-the-hill", "team-king-of-the-hill", "capture-the-flag", *ASSAULT_MODES, *DISC_MODES, *SURVIVAL_MODES), default="arena")

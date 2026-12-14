@@ -28,6 +28,7 @@ void ArenaOnline::show(Page page) {
     if (page == Page::Closed || page == Page::Entry) code_.clear();
     status_.clear();
     invitation_.clear();
+    same_computer_invitation_.clear();
     details_.clear();
     nav_.reset();
 }
@@ -38,9 +39,11 @@ void ArenaOnline::set_code(std::string code) {
     focus_ = code_.empty() ? 0 : 1;
 }
 
-void ArenaOnline::update(std::string status, std::string invitation, std::wstring details, bool ready) {
+void ArenaOnline::update(std::string status, std::string invitation, std::string same_computer_invitation,
+                         std::wstring details, bool ready) {
     status_ = std::move(status);
     invitation_ = std::move(invitation);
+    same_computer_invitation_ = std::move(same_computer_invitation);
     details_ = std::move(details);
     ready_ = ready;
 }
@@ -54,8 +57,9 @@ std::vector<ArenaOnline::Button> ArenaOnline::buttons() const {
             return {{L"Paste Invitation", Action::Paste}, {L"Connect", Action::Connect, !code_.empty()},
                     {L"Back", Action::Back}};
         case Page::Hosting:
-            return {{L"Copy Invitation", Action::Copy, !invitation_.empty()}, {L"Start Match", Action::Start, ready_},
-                    {L"Cancel", Action::Cancel}};
+            return {{L"Copy Internet Invitation", Action::Copy, !invitation_.empty()},
+                    {L"Copy Same-Computer Invitation", Action::CopySameComputer, !same_computer_invitation_.empty()},
+                    {L"Start Match", Action::Start, ready_}, {L"Cancel", Action::Cancel}};
         case Page::Joining:
             return {{L"Cancel", Action::Cancel}};
         case Page::Error:
@@ -111,14 +115,19 @@ void ArenaOnline::draw(DrawList& list, const Frame& frame) const {
         const float y = 338 + 39 * float(i);
         list.text({left, y, right, y + 39}, lines[i], tk.type.body, tk.color.text);
     }
-    const std::string& code = page_ == Page::Hosting ? invitation_ : code_;
-    if (!code.empty() || page_ == Page::Join) {
-        const auto shown = code.empty() ? std::wstring(L"Paste a 16-character invitation") : widen(code);
+    const auto actions = buttons();
+    const std::string* code = &code_;
+    if (page_ == Page::Hosting) {
+        const bool show_same_computer = invitation_.empty() ||
+            (!same_computer_invitation_.empty() && actions[focus_].action == Action::CopySameComputer);
+        code = show_same_computer ? &same_computer_invitation_ : &invitation_;
+    }
+    if (!code->empty() || page_ == Page::Join) {
+        const auto shown = code->empty() ? std::wstring(L"Paste a 16-character invitation") : widen(*code);
         list.fill({left, 469, right, 532}, tk.color.hairline_2.with_alpha(.30f), 4);
         const Rect field{left + 14, 469, right - 14, 532};
         list.text(field, shown, fit_style(frame, shown, tk.type.body, field.w(), 20), tk.color.accent);
     }
-    const auto actions = buttons();
     for (int i = 0; i < int(actions.size()); ++i) {
         Rect row = button_rect(box, i);
         if (i == focus_) list.fill(row, tk.color.hairline_2.with_alpha(.36f), 4);

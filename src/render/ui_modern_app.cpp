@@ -272,8 +272,8 @@ solo_arena::Launch ModernUiApp::take_arena() { return std::exchange(chosen_arena
 
 ArenaOnlineRequest ModernUiApp::take_online_request() { return std::exchange(online_request_, {}); }
 
-void ModernUiApp::update_arena_online(std::string status, std::string invitation, int connected, int expected,
-                                      bool ready, const solo_arena::Launch& preview) {
+void ModernUiApp::update_arena_online(std::string status, std::string invitation, std::string same_computer_invitation,
+                                      int connected, int expected, bool ready, const solo_arena::Launch& preview) {
     if (arena_online_.page() != ui::ArenaOnline::Page::Hosting && arena_online_.page() != ui::ArenaOnline::Page::Joining) return;
     std::wstring details;
     if (expected) details = std::to_wstring(connected) + L" / " + std::to_wstring(expected) + L" players";
@@ -288,7 +288,8 @@ void ModernUiApp::update_arena_online(std::string status, std::string invitation
             if (player.enabled && player.name_label) details += L"  ·  " + arena_label(player.name_label);
         }
     }
-    arena_online_.update(std::move(status), std::move(invitation), std::move(details), ready);
+    arena_online_.update(std::move(status), std::move(invitation), std::move(same_computer_invitation),
+                         std::move(details), ready);
 }
 
 bool ModernUiApp::choose_arena_online_character() {
@@ -308,7 +309,7 @@ void ModernUiApp::finish_arena_online(std::string error) {
     }
     if (!error.empty()) {
         arena_online_.show(ui::ArenaOnline::Page::Error);
-        arena_online_.update(std::move(error), {}, {}, false);
+        arena_online_.update(std::move(error), {}, {}, {}, false);
         return;
     }
     arena_online_.show(ui::ArenaOnline::Page::Closed);
@@ -517,7 +518,10 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
                 arena_online_.show(Page::Entry);
                 break;
             case Action::Copy:
-                online_request_ = {.action = action, .code = arena_online_.invitation()};
+                online_request_ = {.action = Action::Copy, .code = arena_online_.invitation()};
+                break;
+            case Action::CopySameComputer:
+                online_request_ = {.action = Action::Copy, .code = arena_online_.same_computer_invitation()};
                 break;
             case Action::Paste:
             case Action::Start:

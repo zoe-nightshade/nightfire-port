@@ -66,6 +66,7 @@ enum class ArenaTransportKind { Tcp, Enet };
 struct ArenaLobbyUpdate {
     std::string status;
     std::string invitation;
+    std::string same_computer_invitation;
     int connected = 0;
     int expected = 0;
     bool can_start = false;
