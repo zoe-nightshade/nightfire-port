@@ -143,10 +143,13 @@ void move(obj_tag* car, float forward, float strafe, float rise) {
     constexpr float radius = 0.25f;
     const float s = std::sin(v.heading);
     const float c = std::cos(v.heading);
+    // O avanço do helicóptero segue o mesmo eixo de mira da câmera.
+    const float pitch = v.helicopter ? v.pitch : 0.0f;
+    const float horizontal = std::cos(pitch) * forward;
     _VECTOR next = car->pos;
-    next.x += s * forward + c * strafe;
-    next.z += c * forward - s * strafe;
-    next.y += rise;
+    next.x += s * horizontal + c * strafe;
+    next.z += c * horizontal - s * strafe;
+    next.y += rise - std::sin(pitch) * forward;
     if (!v.helicopter) {
         _VECTOR floor = next;
         floor.y += 0.3f;

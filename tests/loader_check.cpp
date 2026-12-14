@@ -219,6 +219,8 @@ struct ArenaProbeInput {
     int moving = -1;
     int firing = -1;
     int using_action = -1;
+    float forward = 1.0f;
+    float look_y = 0.0f;
 };
 ArenaProbeInput arena_probe_input;
 enum class ArenaTrace { Duel, CaptureFlag, Skirmish, Protection, Vehicle };
@@ -231,7 +233,8 @@ nf::solo_arena::ArenaTickBuffer arena_trace_buffer;
 
 void arena_probe_actions(uint32_t, TickInputs& inputs) {
     if (const int slot = arena_probe_input.moving; nf::solo_arena::human_slot(slot)) {
-        inputs[slot].actions[kActForward] = 1.0f;
+        inputs[slot].actions[kActForward] = arena_probe_input.forward;
+        inputs[slot].actions[kActLookY] = arena_probe_input.look_y;
         if (arena_perturb_input && !arena_input_perturbed && slot == 2) {
             inputs[slot].yaw = 0.03125f;
             if (arena_trace == ArenaTrace::Vehicle) inputs[slot].actions[kActTurn] = 0.25f;
@@ -667,6 +670,53 @@ void arena_probe_vehicle(int local) {
     std::puts("Arena: minitanque dirigido pelo segundo humano, com disparos e reaparecimento.");
 }
 
+void arena_probe_helicopter_pitch() {
+    using namespace nf::solo_arena;
+    auto config = arena_probe_rules();
+    config.mini_vehicles = MiniVehicles::Helicopters;
+    load_arena_probe(0x07000026, kDefaultHuman, config);
+    obj_tag* helicopter = control_first_object();
+    while (helicopter != nullptr && !Car_IsMiniVehicle(helicopter)) helicopter = helicopter->next;
+    auto* driver = live_agent(kDefaultHuman);
+    arena_probe_check(helicopter != nullptr && Car_GetMatchState(helicopter).helicopter && driver != nullptr,
+                      "helicóptero e piloto carregados do mapa");
+    _VECTOR pose{helicopter->pos.x - 0.8f, helicopter->pos.y - 1.1f, helicopter->pos.z, 1.0f};
+    _VECTOR facing{};
+    Player_StandAtNewPosition(driver, &pose, &facing, 0);
+    arena_probe_tick(16);
+    arena_probe_input.using_action = kDefaultHuman;
+    arena_probe_tick();
+    arena_probe_check(bloke_of(driver)->ride == helicopter, "piloto assume o helicóptero com o comando de uso");
+
+    arena_probe_input = {.moving = kDefaultHuman, .forward = 0.0f, .look_y = -1.0f};
+    arena_probe_tick(16);
+    arena_probe_check(Car_GetMatchState(helicopter).pitch > 0.3f, "piloto aponta o helicóptero para baixo");
+    const _VECTOR start = helicopter->pos;
+    arena_probe_input.look_y = 0.0f;
+    arena_probe_input.forward = 1.0f;
+    arena_probe_tick(12);
+    const _VECTOR bottom = helicopter->pos;
+    arena_probe_check(Vec_SqDist2D(&start, &bottom) > 0.35f && bottom.y < start.y - 0.2f,
+                      "helicóptero inclinado para baixo avança e desce");
+    arena_probe_input.forward = -1.0f;
+    arena_probe_tick(12);
+    arena_probe_check(Vec_SqDist2D(&bottom, &helicopter->pos) > 0.35f && helicopter->pos.y > bottom.y + 0.2f,
+                      "helicóptero inclinado para baixo recua e sobe");
+
+    arena_probe_input.forward = 0.0f;
+    arena_probe_input.look_y = 1.0f;
+    arena_probe_tick(32);
+    arena_probe_check(Car_GetMatchState(helicopter).pitch < -0.3f, "piloto aponta o helicóptero para cima");
+    const _VECTOR level = helicopter->pos;
+    arena_probe_input.look_y = 0.0f;
+    arena_probe_input.forward = 1.0f;
+    arena_probe_tick(12);
+    arena_probe_check(Vec_SqDist2D(&level, &helicopter->pos) > 0.35f && helicopter->pos.y > level.y + 0.2f,
+                      "helicóptero inclinado para cima avança e sobe");
+    arena_probe_input = {};
+    std::puts("Arena: helicóptero avança e recua na direção da mira.");
+}
+
 void arena_probe_protection(int local) {
     using namespace nf::solo_arena;
     constexpr uint32_t skyrail = 0x07000024;
@@ -1042,6 +1092,7 @@ int check_arena_participants() {
     Input_SetTickSource(arena_probe_actions);
     arena_probe_skyrail_hill(true);
     arena_probe_skyrail_hill(false);
+    arena_probe_helicopter_pitch();
     const auto first = arena_probe_duel(kDefaultHuman);
     const auto second = arena_probe_duel(2);
     arena_probe_check(first == second, "escolha local não muda o duelo e os renascimentos");
