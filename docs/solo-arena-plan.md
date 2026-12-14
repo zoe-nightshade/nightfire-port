@@ -270,6 +270,35 @@ For an automated localhost check, run `python3 tools/check_localhost_arena.py "$
 
 For a public internet playtest, use the same build and equivalent disc data on two physical computers on different networks. Run a match and rematch, switch hosts, and compare the `Arena reachability`, `arena_stats`, `arena_peer_stats`, and checkpoint logs from both computers. Remove any invitation lines before sharing CLI logs. Public internet reachability and behavior with physical routers remain to be verified.
 
+### Two-code UDP connectivity probe
+
+Build the standalone desktop probe with `cmake --build build --target nf_arena_probe`. It can run without the game data. It binds the ENet socket before STUN and keeps that socket through the code exchange, UDP probes, and reliable ENet handshake. It uses the existing compact code format. The return code carries the host's token and the guest's discovered endpoint.
+
+On the host's machine, use a fresh return-code file path. The probe prints that path along with the host invitation.
+
+```sh
+return_dir="$(mktemp -d)"
+build/nf_arena_probe host --return-file "$return_dir/guest-code"
+```
+
+On the guest's machine, paste the host invitation into the following command. Send its printed return code back to the host.
+
+```sh
+build/nf_arena_probe join '<host invitation>'
+```
+
+In a second terminal on the host's machine, use the file path the probe printed.
+
+```sh
+printf '%s\n' '<guest return code>' > '<path printed by the host>'
+```
+
+Each stage waits up to 120 seconds by default. Use `--timeout SECONDS` to change it and Ctrl+C to cancel. The two default STUN services are queried from each gameplay socket. Repeat `--stun HOST:PORT` to override them. The probe reports each observation, agreement across STUN services, rejected and accepted packet counts, the observed peer address and port, and the ENet result. It accepts a changed UDP source port at the advertised IPv4 address and verifies the token again over reliable ENet.
+
+Use `--loopback` on both sides for a one-machine test. Use `--direct` on both sides to test the one-code connection path, and omit the return file in that mode. Run `python3 tools/check_arena_probe.py build/nf_arena_probe` for the local regression test. The fixture introduces a delayed exchange, inconsistent STUN observations, changed peer ports, dropped and duplicated probes, and malformed traffic.
+
+A successful loopback run verifies the software path. For internet acceptance, run the two-code exchange from different networks using the default STUN services, record the result on each side, and keep the actual invitation codes private. When using the same router, its UDP hairpinning behavior also affects probes aimed at the public endpoints. [UDP hole punching](https://datatracker.ietf.org/doc/html/rfc5128#section-3.3)
+
 ### Shared match startup
 
 Both apps exchange the protocol version, a simulation build ID derived from shared source files, and fingerprints of the complete `ACTION.ELF` and `FILES.BIN` bytes. The fingerprints depend on game bytes, so equivalent ISO and extracted copies match. An incompatible build or game-data error appears in the terminal before the map loads.

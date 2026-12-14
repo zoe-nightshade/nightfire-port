@@ -2470,6 +2470,8 @@ Done:
   UDP mappings, same-socket STUN, and the existing match setup and character picker.
   Invitations fit in 16 Base32 characters and use a rate-limited 24-bit lobby token.
   The host lobby offers a separate same-computer invitation using the local UDP port.
+  The standalone `nf_arena_probe` target tests a two-code UDP exchange and ENet handshake without game data.
+  See the [probe instructions](docs/solo-arena-plan.md#two-code-udp-connectivity-probe) for the two-network test.
   A bare port uses loopback. The host can set `--arena-players` to two, three, or four and relays messages between guests.
   Each app checks the shared setup and verifies initial, periodic, and final state hashes.
   The bot component includes inventory, decision timers, pickup targets, and revenge state between lives.

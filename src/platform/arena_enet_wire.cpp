@@ -1,4 +1,4 @@
-#include "platform/arena_wire.h"
+#include "platform/arena_enet_probe.h"
 
 #include <algorithm>
 #include <array>
@@ -6,6 +6,7 @@
 #include <deque>
 #include <random>
 #include <stdexcept>
+#include <utility>
 
 #include <enet/enet.h>
 #ifdef _WIN32
@@ -24,6 +25,35 @@ using Send = ArenaTransport::Send;
 constexpr size_t kPeerLimit = solo_arena::kMaxHumans;
 constexpr size_t kPacketLimit = kPeerLimit * solo_arena::ArenaTickBuffer::kCapacity;
 constexpr enet_uint32 kConnectTag = 0x4e46454e;
+constexpr std::array<uint8_t, 4> kPunchHeader{'N', 'F', 'P', 1};
+constexpr auto kProbeInterval = 150ms;
+using PunchNonce = std::array<uint8_t, 8>;
+constexpr size_t kPunchNonceOffset = 6 + InviteToken{}.size();
+using PunchPacket = std::array<uint8_t, kPunchNonceOffset + PunchNonce{}.size()>;
+
+ENetAddress enet_address(TcpEndpoint endpoint) {
+    return {ENET_HOST_TO_NET_32(endpoint.address), endpoint.port};
+}
+
+TcpEndpoint tcp_endpoint(const ENetAddress& address) {
+    return {ENET_NET_TO_HOST_32(address.host), address.port};
+}
+
+struct StunQuery {
+    ENetAddress server;
+    StunTransaction id{};
+    std::optional<TcpEndpoint> result;
+};
+
+struct PunchAttempt {
+    TcpEndpoint target;
+    InviteToken token;
+    ArenaPunchStats& stats;
+    PunchNonce nonce{};
+    Clock::time_point next_probe{};
+    Clock::time_point next_reply{};
+    bool confirmed = false;
+};
 
 bool stopped(const std::atomic<bool>* cancelled) { return cancelled && cancelled->load(); }
 
@@ -90,22 +120,27 @@ private:
     uint64_t generation_;
 };
 
-class EnetWire final : public ArenaWire {
+class EnetWire final : public ArenaEnetProbe {
 public:
-    explicit EnetWire(std::optional<TcpEndpoint> listen) : hosting_(listen.has_value()) {
+    EnetWire(bool hosting, std::optional<TcpEndpoint> bind) : hosting_(hosting) {
         (void)enet_runtime();
-        ENetAddress address{};
-        if (listen) {
-            address.host = ENET_HOST_TO_NET_32(listen->address);
-            address.port = listen->port;
-        }
-        host_.reset(enet_host_create(listen ? &address : nullptr, hosting_ ? kPeerLimit : 1, 1, 0, 0));
+        ENetAddress address = enet_address(bind.value_or(TcpEndpoint{}));
+        host_.reset(enet_host_create(bind ? &address : nullptr, hosting_ ? kPeerLimit : 1, 1, 0, 0));
         if (!host_) throw std::runtime_error("Could not open the Arena UDP socket.");
         host_->maximumPacketSize = SetupPacket{}.size();
         host_->maximumWaitingData = kPacketLimit * host_->maximumPacketSize;
     }
 
     void pump(std::chrono::milliseconds wait) override {
+        struct PumpScope {
+            EnetWire* previous;
+            ~PumpScope() { pump_owner_ = previous; }
+        } scope{std::exchange(pump_owner_, this)};
+        host_->intercept = stun_ || punch_ ? &EnetWire::intercept : nullptr;
+        if (punch_ && Clock::now() >= punch_->next_probe) {
+            send_punch(punch_->stats.peer.value_or(punch_->target), false, punch_->nonce);
+            punch_->next_probe = Clock::now() + kProbeInterval;
+        }
         ENetEvent event{};
         int status = enet_host_service(host_.get(), &event, enet_uint32(wait.count()));
         for (size_t i = 0; status > 0 && i < kPacketLimit; ++i) {
@@ -119,12 +154,7 @@ public:
     std::unique_ptr<WireLink> accept(WireDeadline deadline, const std::atomic<bool>* cancelled) override {
         while (!stopped(cancelled) && Clock::now() < deadline) {
             pump(4ms);
-            while (!accepted_.empty()) {
-                const auto [peer, generation] = accepted_.front();
-                accepted_.pop_front();
-                auto& state = state_for(*peer);
-                if (state.connected && state.generation == generation) return std::make_unique<EnetLink>(*peer, state);
-            }
+            if (auto link = take_accepted()) return link;
         }
         if (stopped(cancelled)) throw std::runtime_error("Arena hosting was cancelled.");
         throw std::runtime_error("Timed out waiting for Arena UDP guests.");
@@ -132,7 +162,7 @@ public:
 
     std::unique_ptr<WireLink> connect(TcpEndpoint endpoint, WireDeadline deadline,
                                       const std::atomic<bool>* cancelled) override {
-        const ENetAddress address{ENET_HOST_TO_NET_32(endpoint.address), endpoint.port};
+        const auto address = enet_address(endpoint);
         auto* peer = enet_host_connect(host_.get(), &address, 1, kConnectTag);
         if (!peer) throw std::runtime_error("Could not start the Arena UDP connection.");
         auto& state = state_for(*peer);
@@ -162,61 +192,143 @@ public:
         if (enet_socket_get_address(host_->socket, &address) != 0 || !address.port) {
             throw std::runtime_error("Could not read the bound Arena UDP port.");
         }
-        return {ENET_NET_TO_HOST_32(address.host), address.port};
+        return tcp_endpoint(address);
     }
 
     std::optional<TcpEndpoint> stun_endpoint(std::span<const std::string> services,
-                                               const std::atomic<bool>* cancelled) override {
-        struct InterceptScope {
-            explicit InterceptScope(EnetWire& wire) : wire(wire) {
-                stun_owner_ = &wire;
-                wire.host_->intercept = &EnetWire::intercept;
-            }
-            ~InterceptScope() {
-                wire.host_->intercept = nullptr;
-                stun_owner_ = nullptr;
-            }
-            EnetWire& wire;
-        } scope(*this);
-
+                                             const std::atomic<bool>* cancelled) override {
         for (const auto& service : services) {
             if (stopped(cancelled)) break;
-            const auto colon = service.rfind(':');
-            if (colon == std::string::npos || colon == 0) continue;
-            const auto port = parse_tcp_endpoint(std::string_view(service).substr(colon + 1));
-            if (!port || std::string_view(service).substr(colon + 1).find(':') != std::string_view::npos) continue;
-            stun_server_ = {};
-            stun_server_.port = port->port;
-            if (enet_address_set_host(&stun_server_, service.substr(0, colon).c_str()) != 0) continue;
-            arena_secure_random(stun_id_);
-            stun_result_.reset();
-            auto request = stun_binding_request(stun_id_);
-            ENetBuffer bytes{};
-            bytes.data = request.data();
-            bytes.dataLength = request.size();
-            const auto deadline = Clock::now() + 900ms;
-            auto next_send = Clock::now();
-            while (!stopped(cancelled) && Clock::now() < deadline) {
-                if (Clock::now() >= next_send) {
-                    if (enet_socket_send(host_->socket, &stun_server_, &bytes, 1) < 0) break;
-                    next_send += 300ms;
-                }
-                pump(10ms);
-                if (stun_result_) return stun_result_;
-            }
+            if (const auto result = query_stun(service, cancelled)) return result;
         }
         return std::nullopt;
     }
 
+    std::vector<std::optional<TcpEndpoint>> stun_observations(
+        std::span<const std::string> services, const std::atomic<bool>* cancelled) override {
+        std::vector<std::optional<TcpEndpoint>> results;
+        results.reserve(services.size());
+        for (const auto& service : services) {
+            results.push_back(stopped(cancelled) ? std::nullopt : query_stun(service, cancelled));
+        }
+        return results;
+    }
+
+    std::unique_ptr<WireLink> punch(TcpEndpoint endpoint, const InviteToken& token, WireDeadline deadline,
+                                    const std::atomic<bool>* cancelled, ArenaPunchStats& stats) override {
+        PunchAttempt attempt{endpoint, token, stats};
+        arena_secure_random(attempt.nonce);
+        punch_ = &attempt;
+        struct PunchScope {
+            PunchAttempt*& current;
+            ~PunchScope() { current = nullptr; }
+        } scope{punch_};
+        while (!stopped(cancelled) && Clock::now() < deadline) {
+            pump(10ms);
+            if (hosting_) {
+                if (auto link = take_accepted()) return link;
+            } else if (attempt.confirmed) {
+                return connect(*stats.peer, std::min(deadline, Clock::now() + 15s), cancelled);
+            }
+        }
+        if (stopped(cancelled)) throw std::runtime_error("Arena punch probe was cancelled.");
+        if (stats.peer) throw std::runtime_error("Peer probes arrived, but ENet did not connect before the deadline.");
+        throw std::runtime_error("No valid peer probes arrived. Check the return-code exchange and try separate networks.");
+    }
+
 private:
+    std::unique_ptr<WireLink> take_accepted() {
+        while (!accepted_.empty()) {
+            const auto [peer, generation] = accepted_.front();
+            accepted_.pop_front();
+            auto& state = state_for(*peer);
+            if (!state.connected || state.generation != generation) continue;
+            auto link = std::make_unique<EnetLink>(*peer, state);
+            if (!punch_ || punch_->stats.peer == tcp_endpoint(peer->address)) return link;
+        }
+        return {};
+    }
+
+    std::optional<TcpEndpoint> query_stun(const std::string& service, const std::atomic<bool>* cancelled) {
+        const auto colon = service.find(':');
+        if (colon == std::string::npos || colon == 0 || colon != service.rfind(':')) return std::nullopt;
+        const auto port = parse_tcp_endpoint(std::string_view(service).substr(colon + 1));
+        if (!port) return std::nullopt;
+        ENetAddress server{};
+        server.port = port->port;
+        if (enet_address_set_host(&server, service.substr(0, colon).c_str()) != 0) return std::nullopt;
+        stun_ = StunQuery{server};
+        arena_secure_random(stun_->id);
+        auto request = stun_binding_request(stun_->id);
+        ENetBuffer bytes{};
+        bytes.data = request.data();
+        bytes.dataLength = request.size();
+        const auto deadline = Clock::now() + 900ms;
+        auto next_send = Clock::now();
+        while (!stun_->result && !stopped(cancelled) && Clock::now() < deadline) {
+            if (Clock::now() >= next_send) {
+                if (enet_socket_send(host_->socket, &server, &bytes, 1) < 0) break;
+                next_send += 300ms;
+            }
+            pump(10ms);
+        }
+        const auto result = stun_->result;
+        stun_.reset();
+        return result;
+    }
+
+    void send_punch(TcpEndpoint endpoint, bool reply, std::span<const uint8_t> nonce) {
+        PunchPacket packet{};
+        std::ranges::copy(kPunchHeader, packet.begin());
+        packet[4] = uint8_t(hosting_);
+        packet[5] = uint8_t(reply);
+        std::ranges::copy(punch_->token, packet.begin() + 6);
+        std::ranges::copy(nonce, packet.begin() + kPunchNonceOffset);
+        const auto dest = enet_address(endpoint);
+        ENetBuffer data{};
+        data.data = packet.data();
+        data.dataLength = packet.size();
+        const int sent = enet_socket_send(host_->socket, &dest, &data, 1);
+        if (sent > 0) ++punch_->stats.sent;
+        else if (sent < 0) ++punch_->stats.send_errors;
+    }
+
+    void receive_punch(TcpEndpoint from, std::span<const uint8_t> bytes) {
+        auto& attempt = *punch_;
+        if (bytes.size() != PunchPacket{}.size() || bytes[3] != kPunchHeader[3] ||
+            bytes[4] != uint8_t(!hosting_) || bytes[5] > 1 || from.address != attempt.target.address || from.port == 0 ||
+            !std::equal(attempt.token.begin(), attempt.token.end(), bytes.begin() + 6)) {
+            ++attempt.stats.rejected;
+            return;
+        }
+        const auto nonce = bytes.subspan(kPunchNonceOffset);
+        const bool reply = bytes[5] == 1;
+        if (reply && !std::ranges::equal(nonce, attempt.nonce)) {
+            ++attempt.stats.rejected;
+            return;
+        }
+        ++attempt.stats.received;
+        if (!attempt.confirmed || reply) attempt.stats.peer = from;
+        if (reply) attempt.confirmed = true;
+        else if (Clock::now() >= attempt.next_reply) {
+            send_punch(from, true, nonce);
+            attempt.next_reply = Clock::now() + 100ms;
+        }
+    }
+
     static int ENET_CALLBACK intercept(ENetHost* host, ENetEvent*) {
-        auto* wire = stun_owner_;
+        auto* wire = pump_owner_;
         if (wire == nullptr || wire->host_.get() != host) return 0;
         const auto& source = host->receivedAddress;
-        if (source.host != wire->stun_server_.host || source.port != wire->stun_server_.port) return 0;
         const std::span bytes(host->receivedData, host->receivedDataLength);
-        if (!stun_datagram(bytes)) return 0;
-        if (const auto result = stun_binding_endpoint(bytes, wire->stun_id_)) wire->stun_result_ = result;
+        if (wire->punch_ && bytes.size() >= 3 &&
+            std::equal(kPunchHeader.begin(), kPunchHeader.begin() + 3, bytes.begin())) {
+            wire->receive_punch(tcp_endpoint(source), bytes);
+            return 1;
+        }
+        auto& stun = wire->stun_;
+        if (!stun || source.host != stun->server.host || source.port != stun->server.port || !stun_datagram(bytes)) return 0;
+        if (const auto result = stun_binding_endpoint(bytes, stun->id)) stun->result = result;
         return 1;
     }
 
@@ -254,10 +366,9 @@ private:
         }
     }
 
-    inline static thread_local EnetWire* stun_owner_ = nullptr;
-    ENetAddress stun_server_{};
-    StunTransaction stun_id_{};
-    std::optional<TcpEndpoint> stun_result_;
+    inline static thread_local EnetWire* pump_owner_ = nullptr;
+    std::optional<StunQuery> stun_;
+    PunchAttempt* punch_ = nullptr;
     const bool hosting_;
     bool sealed_ = false;
     std::unique_ptr<ENetHost, decltype(&enet_host_destroy)> host_{nullptr, &enet_host_destroy};
@@ -281,7 +392,11 @@ void arena_secure_random(std::span<uint8_t> bytes) {
 }
 
 std::unique_ptr<ArenaWire> make_enet_wire(std::optional<TcpEndpoint> listen) {
-    return std::make_unique<EnetWire>(listen);
+    return std::make_unique<EnetWire>(listen.has_value(), listen);
+}
+
+std::unique_ptr<ArenaEnetProbe> make_enet_probe_wire(bool hosting, TcpEndpoint bind) {
+    return std::make_unique<EnetWire>(hosting, bind);
 }
 
 }  // namespace nf::arena_net

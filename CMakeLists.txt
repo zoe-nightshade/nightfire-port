@@ -545,6 +545,10 @@ target_link_libraries(nf_arena_net PRIVATE enet libminiupnpc-static nf_natpmp)
 if(WIN32)
     target_link_libraries(nf_arena_net PRIVATE bcrypt)
 endif()
+add_executable(nf_arena_probe tools/nf_arena_probe.cpp)
+target_link_libraries(nf_arena_probe PRIVATE nf_arena_net)
+target_compile_options(nf_arena_probe PRIVATE ${NF_OPTIONS})
+
 add_executable(nightfire WIN32
     ${NF_APP_SOURCES}
     ${NF_RENDER_BACKEND}
