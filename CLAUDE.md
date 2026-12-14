@@ -2458,6 +2458,7 @@ Done:
 - Arena participant model: four stable human slots and four bot slots, explicit teams, shared player lifecycle,
   and a separate local presentation slot. The regular setup menu configures one human. The disc-backed participant
   probe (`nf_loader_check <disc> --arena-participants`) exercises multiple human bodies with scripted input.
+  On Skyrail it also checks that bots defend from within the hill and can take damage there from Militek grenades.
 - Arena tick input: a full roster can receive gameplay input for each tick. The participant probe records
   device input and replays movement and weapon changes with a different local camera. Seeded match loading
   and `tools/check_arena_ticks.py` support cross-process checks of a duel, Capture the Flag, a full eight-participant

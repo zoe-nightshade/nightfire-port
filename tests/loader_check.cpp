@@ -9,6 +9,7 @@
 
 #include <filesystem>
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cctype>
 #include <cmath>
@@ -40,6 +41,7 @@
 #include "engine/arena_assault.h"
 #include "engine/arena_bots.h"
 #include "engine/arena_flags.h"
+#include "engine/arena_hill.h"
 #include "engine/arena_uplink.h"
 #include "engine/arena_tick_buffer.h"
 #include "engine/arena_hash.h"
@@ -528,6 +530,105 @@ void arena_probe_skirmish(int local) {
     std::printf("Arena: quatro bots lutaram até o placar final, %d baixas.\n", bot_kills);
 }
 
+void arena_probe_skyrail_hill(bool defend) {
+    using namespace nf::solo_arena;
+    Rules config;
+    config.scenario = defend ? kTeamKingOfTheHillScenario : kKingOfTheHillScenario;
+    config.seed = 0x52cb9df2u;
+    config.score_limit = 99;
+    for (int slot = kFirstBot; slot < kAgentCount; ++slot) {
+        config.roster[slot].enabled = true;
+        if (defend) config.roster[slot].team = Team::Phoenix;
+    }
+    load_arena_probe(0x07000024, kDefaultHuman, config);
+    const auto* zone = hill::marker();
+    arena_probe_check(zone != nullptr, "zona de King of the Hill em Skyrail");
+    arena_probe_tick();
+
+    const auto ammo = [](int slot) {
+        const auto state = bots::runtime_state(slot);
+        int rounds = 0;
+        for (const auto count : state.magazine) rounds += count;
+        for (const auto count : state.reserve) rounds += count;
+        return rounds;
+    };
+    std::array<int, kMaxBots> starting_ammo{};
+    std::array<_VECTOR, kMaxBots> start{};
+    for (int slot = kFirstBot; slot < kAgentCount; ++slot) {
+        auto* bot = live_agent(slot);
+        arena_probe_check(bot != nullptr, "quatro bots vivos em Skyrail");
+        const int index = bot_index(slot);
+        if (defend) {
+            // Quatro defensores separados dentro do morro e um adversário visível fora do alcance de perseguição.
+            constexpr float spread = 1.1f;
+            bot->pos = bot->old_pos = _VECTOR{zone->pos.x + (index & 1 ? spread : -spread), zone->pos.y + 1.05f,
+                                              zone->pos.z + (index & 2 ? spread : -spread), 1.0f};
+            bot->rot.y = 0.0f;
+            control_unlink_object(bot);
+            control_link_object_to_cel(bot, zone->cel);
+            AINetwork_InvalidateRoute(&static_cast<Drone_tag*>(bot->data)->route);
+        }
+        start[index] = bot->pos;
+        starting_ammo[index] = ammo(slot);
+    }
+    if (defend) {
+        _VECTOR player_pos{zone->pos.x, zone->pos.y + 1.6f, zone->pos.z + 12.0f, 1.0f};
+        _VECTOR player_rot{0.0f, 3.14159f, 0.0f, 0.0f};
+        Player_StandAtNewPosition(live_agent(kDefaultHuman), &player_pos, &player_rot, 0);
+    }
+
+    std::array<bool, kMaxBots> fired{}, moved{}, scored{};
+    for (int tick = 0; tick < (defend ? 240 : 1800); ++tick) {
+        arena_probe_tick();
+        for (int slot = kFirstBot; slot < kAgentCount; ++slot) {
+            const auto* bot = live_agent(slot);
+            if (bot == nullptr) continue;
+            const int index = bot_index(slot);
+            fired[index] |= ammo(slot) < starting_ammo[index];
+            moved[index] |= Vec_SqDist2D(&start[index], &bot->pos) > 1.0f;
+            scored[index] |= round().hill_ticks[slot] > 0.0f;
+        }
+    }
+    if (defend) {
+        arena_probe_check(std::ranges::count(scored, true) == kMaxBots, "quatro defensores ocupam o morro");
+        arena_probe_check(std::ranges::none_of(moved, [](bool value) { return value; }),
+                          "defensores mantêm posições separadas sem correr para o centro");
+        arena_probe_check(std::ranges::count(fired, true) >= 2, "bots defendem o morro de um adversário à distância");
+
+        auto* defender = live_agent(kFirstBot);
+        auto* player = live_agent(kDefaultHuman);
+        arena_probe_check(defender != nullptr && player != nullptr && hill::contains(defender->sphere),
+                          "alvo e autor da granada vivos no teste do morro");
+        const auto* drone = static_cast<const Drone_tag*>(defender->data);
+        arena_probe_check(drone->sm.state == 0x58, "defensor no estado de combate da rota do morro");
+        auto* militek_timed = weapon_def(0x2b);
+        arena_probe_check(militek_timed->blast_radius > 0.0f && (militek_timed->hit_flags & 0x200) != 0,
+                          "granada Militek no modo de detonação por tempo");
+        _VECTOR grenade_at = defender->sphere;
+        grenade_at.x += 0.15f;
+        const _VECTOR direction{0.0f, -1.0f, 0.0f, 0.0f};
+        auto* grenade = Bullet_init(kDefaultHuman, player, player, militek_timed, &grenade_at, &direction, 0xffff);
+        arena_probe_check(grenade != nullptr && grenade->cel != nullptr, "projétil da granada criado dentro da zona");
+        // Encurta o pavio para detonar no ponto do teste, antes que o projétil se desloque.
+        bullet_of(grenade)->timer = 0.0f;
+        const auto propagated = g_explode_stats.propagated;
+        const int deaths = round().deaths[kFirstBot];
+        const int kills = round().score[kDefaultHuman];
+        arena_probe_tick(3);
+        arena_probe_check(g_explode_stats.propagated > propagated, "a explosão da granada se propagou");
+        arena_probe_check(live_agent(kFirstBot) == nullptr && round().deaths[kFirstBot] == deaths + 1 &&
+                              round().score[kDefaultHuman] > kills,
+                          "a granada Militek elimina defensor no morro e dá crédito ao jogador");
+        std::puts("Arena: granada Militek elimina defensor no morro e dá crédito ao jogador.");
+    } else {
+        arena_probe_check(std::ranges::all_of(moved, [](bool value) { return value; }), "os quatro bots saem do ponto inicial");
+        arena_probe_check(std::ranges::count(fired, true) >= 2, "bots trocam tiros em King of the Hill");
+        arena_probe_check(std::ranges::count(scored, true) >= 2, "bots disputam o morro em Skyrail");
+    }
+    std::printf("Arena: %d bots dispararam e %d ocuparam o morro em Skyrail (%s).\n",
+                int(std::ranges::count(fired, true)), int(std::ranges::count(scored, true)), defend ? "equipe" : "individual");
+}
+
 void arena_probe_vehicle(int local) {
     using namespace nf::solo_arena;
     auto config = arena_probe_rules();
@@ -939,6 +1040,8 @@ void arena_probe_uplink_hashes() {
 int check_arena_participants() {
     using namespace nf::solo_arena;
     Input_SetTickSource(arena_probe_actions);
+    arena_probe_skyrail_hill(true);
+    arena_probe_skyrail_hill(false);
     const auto first = arena_probe_duel(kDefaultHuman);
     const auto second = arena_probe_duel(2);
     arena_probe_check(first == second, "escolha local não muda o duelo e os renascimentos");

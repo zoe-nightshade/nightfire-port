@@ -13,6 +13,7 @@
 #include "engine/drone.h"
 #include "engine/solo_arena.h"
 #include "engine/arena_bots.h"
+#include "engine/arena_hill.h"
 #include "engine/arena_uplink.h"
 
 #include <cmath>
@@ -929,6 +930,15 @@ bool steer_arena_bot(DCVars_tag* dcv) {
     const bool resupply = pickup != nullptr;
     if (resupply) target = pickup;
     if (target == nullptr) return false;
+
+    // Ao ocupar a zona, defende de onde está, sem disputar o centro do morro com os demais bots.
+    if (target == hill::marker() && hill::contains(dcv->obj->sphere)) {
+        if (d->opponent != nullptr) NDrone2_SetAngleToObj(dcv, d->opponent, 0.0f, 0);
+        d->firing = d->opponent != nullptr && d->seen_ticks > 0 && d->lost_ticks < 15;
+        NDrone2_SeenAndAttacking(dcv);
+        DroneAnim_CallAnim(0.0f, d->firing ? 10 : 0x21, 0, 0, 0, 0, dcv);
+        return true;
+    }
 
     const float combat_arrival = d->route.arrive;
     d->route.arrive = 0.45f;

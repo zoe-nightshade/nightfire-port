@@ -70,6 +70,7 @@
 #include "engine/parsemap.h"
 #include "engine/player.h"
 #include "engine/resetmap.h"
+#include "engine/solo_arena.h"
 #include "engine/vecmath.h"
 #include "engine/view.h"
 #include "platform/psi.h"
@@ -1326,6 +1327,9 @@ uint32_t NDrone2_DSTATE_Alerted1stEncounter(DCVars_tag* dcv, Drone_tag*, obj_tag
 // [decomp] 0x001731b8 NDrone2_DSTATE_Combat
 // Combate: a cada tick, DroneFunc_CombatState escolhe o próximo estado.
 uint32_t NDrone2_DSTATE_Combat(DCVars_tag* dcv, Drone_tag* drone, obj_tag*, MsgObject* msg) {
+    // Os bots de arena podem permanecer neste estado enquanto disputam um objetivo.
+    uint32_t ret;
+    if (nf::solo_arena::is_bot(dcv->obj) && impact_messages(dcv, msg, dcv->sm->state, 1, &ret)) return ret;
     switch (msg->msg) {
         case 1:
             dcv->drone->flags |= 0x10000;
