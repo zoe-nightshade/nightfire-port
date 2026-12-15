@@ -647,6 +647,7 @@ TEST(guided_missile_turns_by_the_stick_and_the_mouse) {
     obj_tag* o = Bullet_init(0, rider, nullptr, &w.def, &at, &east, 0xffff);  // sem dono: sem a dispersão do jogador
     CHECK(o != nullptr);
     if (o == nullptr) return;
+    bloke_of(rider)->ride = o;
     BU_tag* b = bullet_of(o);
     Bullet_update(o);  // estado 0: primeiro passo, sem pilotar
     CHECK(o->state == 1);

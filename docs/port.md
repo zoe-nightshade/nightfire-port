@@ -3035,7 +3035,9 @@ confere). Regras só do PC, com o comportamento do jogo em volta:
   em 18,1 s):
   `nightfire.exe --level 07000008 --at 109.5,28.5,-134,-2.625 --weapon 2c --channel 5 --fixed-video-hz 60 --input
   "none:3 mlook=0,136:0.5 none:10.5 lmb:0.1 none:2.4 mlook=-276,-64:0.25 none:20" --wait 18 --screenshot m.png`
-  (`--wait 16.7`: o helicóptero no centro do anel).
+  (`--wait 16.7`: o helicóptero no centro do anel). Durante o voo, pressione **Modo de tiro / acessório**
+  (X ou botão do meio por padrão) para voltar à primeira pessoa e deixar o míssil seguir reto até atingir algo ou
+  esgotar o alcance. Para detonar o míssil durante o voo, pressione **Atirar**.
 - **.ini antigo**: um comando escrito em `[bindings]` vale como está; um comando ausente (no padrão) perde a entrada que
   um comando escrito do mesmo grupo usa (`fire_mode = r` deixa o `reload` sem R, `gadget_next = 1` deixa o `gadget_1`
   sem 1), a não ser que um obrigatório ficasse sem tecla (então fica o padrão, com o conflito). Gravar de novo escreve o

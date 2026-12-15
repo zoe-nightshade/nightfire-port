@@ -979,7 +979,8 @@ Regenerate the analysis inputs after Ghidra changes: `ExportAllCalls.java` → `
     missile never turns faster than on the PS2, the roll stays bounded), the excess waiting for the next ticks up to
     `kGuidedMouseBacklog` (15 ticks of turn, 0.368 rad; beyond that it is dropped); `Bullet_init`/`Bullet_Delete` reset
     it; in the 15 ticks after the explosion (`BLData::ride_time`) the mouse turns nothing. Mouse left = missile left, up
-    = nose up. Without a request the missile is the PS2's bit for bit (the pad path is unchanged). Report line `missil
+    = nose up. Fire Mode (X or middle mouse by default) returns to first person immediately and lets the missile fly
+    straight along its last heading. Fire still detonates the missile under control. Report line `missil
     subestado camera montado soltar pos dir dist veloc rolagem | mouse pedido feito ticks | helicoptero x y z dist estado
     dano ligar`. Tests: `guided_missile_turns_by_the_stick_and_the_mouse`, `player_mouse_steers_the_guided_missile_not_the_body`.
   - Old ini files: an explicit `[bindings]` entry wins; a command left at its defaults loses an input that an explicit

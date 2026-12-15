@@ -8,6 +8,7 @@
 //   gira (platform/psi_input.h); mirando, dividido pelo zoom do jogo vezes o da mira moderna. Pilotando o
 //   míssil (subestado 10) o mouse não gira o corpo (o analógico também não gira, no PS2): o giro vai para o
 //   míssil (Bullet_PortGuidedMouse, engine/bullet.h).
+// - Só no PC: o comando de modo de tiro solta a câmera do míssil guiado durante o voo.
 // - Só no PC: com a mira moderna numa arma sem luneta (engine/player_ads.h), Player_Aiming trata a arma como a de
 //   luneta (a mira fica no centro e o analógico gira a visão), e Player_Move deixa andar para a frente e para trás
 //   mirando (a 85%; o modo de mira do jogo só deixa andar de lado), em qualquer arma no estilo moderno.
@@ -948,10 +949,19 @@ void Player_Update(obj_tag* obj) {
                     case 9:
                         Player_ZeroG(b, obj);
                         break;
-                    case 10: {
+                    case kPlrRide: {
                         const int16_t t = b->ride_time;
                         bool leave = false;
                         if (t < 1) {
+                            if (b->ride != nullptr && Input_Action(b->player, kActFireMode, kActionPressed) != 0) {
+                                // Consome a borda para não trocar o modo da arma ao voltar à primeira pessoa.
+                                Input_SetAction(b->player, kActFireMode, kActionDown);
+                                if (Input_Action(b->player, kActFire, kActionPressed) == 0) {
+                                    View_SetDrawInAllViews(b->ride);
+                                    b->ride = nullptr;
+                                    Bullet_PortGuidedMouseReset(b->player);
+                                }
+                            }
                             leave = b->ride == nullptr;
                         } else {
                             b->ride_time = int16_t(t - 1);
