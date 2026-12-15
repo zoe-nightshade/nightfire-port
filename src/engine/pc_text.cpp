@@ -419,6 +419,7 @@ const Entry kTable[] = {
     {"O cronômetro para quando a partida está pausada.", "The clock stops while the match is paused."},
     {"Cada morte custa uma vida. O último agente de pé vence.", "Each death costs a life. The last agent standing wins."},
     {"%s morreu", "%s died"},
+    {"%s eliminou %s", "%s killed %s"},
     {"Você venceu", "You win"},
     {"%s venceu", "%s wins"},
     {"Multijogador", "Multiplayer"},

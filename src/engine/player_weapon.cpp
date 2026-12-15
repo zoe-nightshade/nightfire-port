@@ -1581,10 +1581,39 @@ void Player_SetWatch(obj_tag* obj) {
     turn(Seconds, 0.0010471976f);
 }
 
+namespace {
+// Só do port: na Arena, a próxima arma do jogador com munição na ordem do ciclo de Player_WeaponChange (grupo 0, para
+// a frente a partir da classe na mão, sem a 1), na variante lembrada (sem munição nela, a classe). A BestWeapon do
+// original só tem as 18 armas da campanha: com os conjuntos de explosivos (lança-granadas, Sentinel, Scorpion) nenhuma
+// delas existe e a arma vazia ficava na mão. Devolve se pediu a troca.
+bool arena_next_loaded_weapon(obj_tag* obj) {
+    BLData* b = bloke(obj);
+    ANIMOBJ_tag* anim = anim_of(obj);
+    const int32_t current = uint32_t(uint8_t(anim->weapon)) - 1u < 0x47u ? weapon_def(anim->weapon)->klass : 1;
+    for (int32_t step = 1; step < 0x47; ++step) {
+        const int32_t c = 2 + (current - 2 + step + 0x46) % 0x46;
+        if (c == current || weapon_def(c)->selectable != 1) continue;
+        PLRWEAPON_tag& slot = b->weapons[c];
+        if (slot.have == 0) continue;
+        int16_t pick = int16_t(c + slot.variant);
+        if (!Player_WeaponHasAmmo(b, pick)) {
+            if (slot.variant <= 0 || !Player_WeaponHasAmmo(b, int16_t(c))) continue;
+            slot.variant = 0;
+            pick = int16_t(c);
+        }
+        anim->next_weapon = int8_t(pick);
+        return true;
+    }
+    return false;
+}
+}  // namespace
+
 // [decomp] 0x001a9680 Player_GetBestWeapon
 // Pede a melhor arma (BestWeapon) que o jogador tem e pode atirar, na variante escolhida.
+// Só do port: na Arena, antes a próxima arma com munição do ciclo (arena_next_loaded_weapon); sem nenhuma, o original.
 void Player_GetBestWeapon(obj_tag* obj) {
     BLData* b = bloke(obj);
+    if (ResetMap_IsSoloArena() && arena_next_loaded_weapon(obj)) return;
     for (int i = 0; i < 18; ++i) {
         const int16_t k = weapon_def(kBestWeapon[i])->klass;
         const int16_t w = k == 0x1a ? int16_t(0x1a) : int16_t(k + b->weapons[k].variant);

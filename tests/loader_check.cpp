@@ -643,6 +643,49 @@ int arena_probe_bot_stall(uint32_t map, int seconds, uint32_t seed, int weapon_s
 
 // Diagnóstico: dois bots postos frente a frente a `gap` metros num ponto aberto de Skyrail (e o humano a 12 m),
 // com o estado de cada um a cada meio segundo.
+// Diagnóstico: --arena-empty-switch. O humano com um Sentinel de uma bala e um lança-granadas carregado atira até
+// esvaziar o Sentinel; na Arena a mão deve trocar sozinha para uma arma com munição.
+void arena_probe_empty_switch(int empty) {
+    using namespace nf::solo_arena;
+    Input_SetTickSource(arena_probe_actions);
+    load_arena_probe(0x07000024, kDefaultHuman, arena_probe_rules());
+    arena_probe_tick(30);
+    obj_tag* player = live_agent(kDefaultHuman);
+    BLData* b = bloke_of(player);
+    ANIMOBJ_tag* anim = anim_of(player);
+    for (int c = 2; c < 0x48; ++c) {
+        if (c != empty && c != 0x2a) b->weapons[c].have = 0;
+    }
+    Player_EquipWeapon(b, 0x2a, 6);
+    Player_EquipWeapon(b, empty, 1);
+    const int16_t empty_rounds = 0;
+    std::memcpy(reinterpret_cast<uint8_t*>(b) + 0x170 + weapon_def(empty)->ammo_type * 2, &empty_rounds, 2);
+    b->weapons[Player_AmmoIndex(empty)].rounds = 1;
+    anim->next_weapon = empty;
+    for (int tick = 0; tick < 240 && anim->weapon != empty; ++tick) arena_probe_tick(1);
+    std::printf("na mao %02x pente %d\n", unsigned(uint8_t(anim->weapon)), b->weapons[Player_AmmoIndex(empty)].rounds);
+    int last = anim->weapon;
+    for (int tick = 0; tick < 600; ++tick) {
+        arena_probe_input.firing = (tick / 20) % 2 == 0 ? kDefaultHuman : kNoAgent;
+        arena_probe_tick(1);
+        if (tick % 40 == 0) {
+            int16_t reserve = 0;
+            std::memcpy(&reserve, reinterpret_cast<uint8_t*>(b) + 0x170 + weapon_def(anim->weapon)->ammo_type * 2, 2);
+            std::printf("t=%d arma %02x prox %02x pente %d reserva %d estado %d tem2a %d\n", tick,
+                        unsigned(uint8_t(anim->weapon)), unsigned(uint8_t(anim->next_weapon)),
+                        b->weapons[Player_AmmoIndex(anim->weapon)].rounds, reserve, b->gun->state,
+                        int(b->weapons[0x2a].have));
+        }
+        if (anim->weapon != last) {
+            std::printf("t=%d troca %02x -> %02x\n", tick, unsigned(uint8_t(last)), unsigned(uint8_t(anim->weapon)));
+            last = anim->weapon;
+        }
+    }
+    arena_probe_input.firing = kNoAgent;
+    std::printf("Arena troca sem municao: %s (arma %02x)\n", anim->weapon != empty ? "ok" : "FALHOU",
+                unsigned(uint8_t(anim->weapon)));
+}
+
 void arena_probe_bot_close(float gap, int seconds, int weapon) {
     using namespace nf::solo_arena;
     Rules rules;
@@ -2687,6 +2730,8 @@ int main_body(int argc, char** argv) {
     uint32_t stall_seed = 0x52cb9df2u;
     int stall_weapon_set = 0;
     float close_gap = 0.0f;
+    bool empty_switch = false;
+    int empty_weapon = 0x2c;
     int close_weapon = 0;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
@@ -2714,6 +2759,10 @@ int main_body(int argc, char** argv) {
             if (i + 1 < argc && argv[i + 1][0] != '-') stall_seconds = std::stoi(argv[++i]);
             if (i + 1 < argc && argv[i + 1][0] != '-') stall_seed = uint32_t(std::stoul(argv[++i], nullptr, 16));
             if (i + 1 < argc && argv[i + 1][0] != '-') stall_weapon_set = std::stoi(argv[++i]);
+        } else if (a == "--arena-empty-switch") {
+            // Diagnóstico: --arena-empty-switch [arma hex].
+            empty_switch = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') empty_weapon = int(std::stoul(argv[++i], nullptr, 16));
         } else if (a == "--arena-bot-close") {
             // Diagnóstico: --arena-bot-close <metros> [arma hex].
             close_gap = i + 1 < argc ? std::stof(argv[++i]) : 1.5f;
@@ -2774,6 +2823,15 @@ int main_body(int argc, char** argv) {
     if (!hd_pack.empty()) std::printf("pacote HD: %zu arquivos\n", hd_pack.files());
     int levels = 0, failures = 0, hd_found = 0, hd_total = 0;
     g_psi_gfx_backend.create_entity = &decode_entity;
+    if (empty_switch) {
+        try {
+            arena_probe_empty_switch(empty_weapon);
+            return 0;
+        } catch (const std::runtime_error& error) {
+            std::fprintf(stderr, "Arena: %s\n", error.what());
+            return 1;
+        }
+    }
     if (close_gap > 0.0f) {
         try {
             arena_probe_bot_close(close_gap, 20, close_weapon);

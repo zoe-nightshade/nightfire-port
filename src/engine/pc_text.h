@@ -307,6 +307,7 @@ enum class PcText : uint16_t {
     ArenaDurationHelp,
     ArenaLivesHelp,
     ArenaAgentDied,
+    ArenaAgentKilled,
     ArenaYouWin,
     ArenaAgentWins,
     ArenaMultiplayer,
