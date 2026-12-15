@@ -138,7 +138,10 @@ void bot_state(Hash& hash, obj_tag* object, int slot, const ObjectIds& ids) {
     hash.range(runtime.reserve);
     hash.add(runtime.armour, runtime.last_killer, runtime.weapon, runtime.ready_at, runtime.stunned_until,
              object_id(ids, runtime.pickup), object_id(ids, runtime.rejected_pickup),
-             runtime.reconsider_at, runtime.pickup_deadline);
+             runtime.reconsider_at, runtime.pickup_deadline, runtime.anchor_x, runtime.anchor_z, runtime.anchor_frame,
+             runtime.good_x, runtime.good_y, runtime.good_z, runtime.good_frame, runtime.recover_until,
+             runtime.away_x, runtime.away_z, runtime.retreat_until);
+    hash.range(runtime.ignore_until);
     if (round().uplink_game()) {
         const auto goal = uplink::bot_goal_state(slot);
         hash.add(goal.dish);

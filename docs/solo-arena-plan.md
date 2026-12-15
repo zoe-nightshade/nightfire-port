@@ -34,6 +34,8 @@ Team Player bots pursue the flag or hill when a nearby fight allows it. Guardian
 
 Bots choose weapons based on distance, damage, rate of fire, and remaining ammunition. They carry spare ammo, take time to reload, and look for a pickup if they run out. Aggression affects firing bursts and how close a fight must be to interrupt an objective. Accuracy affects shot placement, reaction time controls the delay before a bot can fire on a target, and recovery rate controls the duration of stuns.
 
+A bot that neither moves nor sees its target for three seconds gives up on that target for eight seconds and picks another opponent. This happens when the nearest opponent is on another floor or behind a wall and no route reaches it. Without it, the original AI waits in states that only end when the campaign player moves, and nearby bots could stand facing each other indefinitely. A bot that ends up just off the navigation graph walks back to where it last had a route, and a bot with no ammunition searches the whole map for pickups. Bots fire explosive weapons from the blast radius plus one meter, which is 9 m for the grenade launcher. Closer than that, a bot with only explosive weapons backs away from its target until it can fire. Before, the limit was 12 m and the original AI closes to 6 m, so two bots armed only with grenade launchers would stand face to face aiming without firing. The pause between bursts counts from the later of the last shot and the current tick, so bursts that could not fire do not keep postponing the next shot.
+
 ## Team Arena
 
 In **AI bots**, enable at least one opponent, then choose each bot's **Team** in its settings. A 2v2 starts with Bot 1 and Bot 3 on the opposing side and Bot 2 on your side when all three are enabled. To change sides for a bot, select its **Team** row. **Friendly fire** is off by default and can be changed in **Player modifiers**.
@@ -95,6 +97,8 @@ A competitive match can start with two humans and no bots. Bot navigation still 
 Run `nf_loader_check <disc> --arena-participants` to exercise real player objects through scripted gameplay input. The probe checks movement, reciprocal kills and respawns from both local viewpoints, a four-human and four-bot roster, friendly fire, a human flag capture, a Protection round reset, and a bot-free match on Ravine.
 
 The menu still needs controller assignment for additional human slots. The scripted probe sets the local slot before loading each match. The port keeps a single viewport, and it still shares engine state such as aim options and some camera and audio effects across players.
+
+Run `nf_loader_check <disc> --arena-bot-stall <map hash> [seconds] [seed]` to watch one standing human and four bots in Arena. The probe reports each bot that spends five seconds without moving a meter or spending ammunition while an opponent is within 20 m, with its AI state, target, sight, route, weapon timing, and last navigation point. `nf_loader_check <disc> --arena-bot-close <meters> [weapon hex]` places two bots that distance apart in the open on Skyrail, optionally armed with only one weapon, and prints their state every half second. `--arena-bot-close 1.5 2c` reproduces the grenade-launcher standoff. Set `NF_STALL_TRACE=1` to print 90 ticks of firing state after a report where the bot sees its target. Before the stall fixes, seven bot maps with two seeds over ten minutes reported 84 stalls, some lasting 20–47 seconds. Afterward, they reported 27, most of them slow fire cadence or step animations.
 
 ### Tick input and simulation checks
 

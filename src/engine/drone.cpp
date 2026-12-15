@@ -925,6 +925,42 @@ bool steer_arena_bot(DCVars_tag* dcv) {
         DroneAnim_CallAnim(0.0f, 0x21, 0, 0, 0, 0, dcv);
         return true;
     }
+    // Só do port: a volta para a rede de navegação pedida pelo watchdog (bots::recovery_goal) vem antes de tudo.
+    if (CelPos_tag* back = const_cast<CelPos_tag*>(bots::recovery_goal(d, slot))) {
+        const float dx = back->pos.x - dcv->obj->pos.x;
+        const float dz = back->pos.z - dcv->obj->pos.z;
+        if (dx * dx + dz * dz > 0.25f) {
+            const uint32_t step = NDrone2_MoveToGoalPosition(dcv, back, 0.5f, 0);
+            if (step == 10) return true;
+            // Sem rota nem linha reta pelo teste de movimento, anda direto para o ponto: ele fica a poucos metros e
+            // o bot passou por ali.
+            if (step > kRouteArrived) d->move_angles.y = ATAN2_APPROX(dx, dz);
+            if (step != kRouteArrived) {
+                NDrone2_SeenAndAttacking(dcv);
+                d->firing = 0;
+                DroneAnim_CallAnim(0.0f, 0x1e, 0, 0, 0, 0, dcv);
+                return true;
+            }
+        }
+        bots::end_recovery(slot);
+        AINetwork_InvalidateRoute(&d->route);
+    }
+    // Só do port: com só armas explosivas e o oponente perto demais, recua até a distância segura (bots::retreat_goal).
+    if (CelPos_tag* away = const_cast<CelPos_tag*>(bots::retreat_goal(d, slot))) {
+        const uint32_t step = NDrone2_MoveToGoalPosition(dcv, away, 0.5f, 0);
+        if (step == 10) return true;
+        if (step > kRouteArrived) {
+            d->move_angles.y = ATAN2_APPROX(away->pos.x - dcv->obj->pos.x, away->pos.z - dcv->obj->pos.z);
+        }
+        if (step != kRouteArrived) {
+            NDrone2_SeenAndAttacking(dcv);
+            d->firing = 0;
+            DroneAnim_CallAnim(0.0f, 0x1e, 0, 0, 0, 0, dcv);
+            return true;
+        }
+        bots::end_retreat(slot);
+        AINetwork_InvalidateRoute(&d->route);
+    }
     obj_tag* target = bots::objective(d, slot);
     obj_tag* pickup = bots::pickup_goal(d, slot, target != nullptr);
     const bool resupply = pickup != nullptr;
@@ -973,7 +1009,17 @@ uint32_t NDrone2_ControlSTANDARD(DCVars_tag* dcv) {
     if (1.0f < d->alert) d->alert = 1.0f;
     if (d->alert_base < d->alert && d->alert < 1.0f) d->alert = d->alert - 1.0f / (FRAME_RATE * 50.0f);
     if (d->alert < d->alert_base) d->alert = d->alert_base;
-    if (!steer_arena_bot(dcv)) Drone_SM_SendMsgSelf(3, 0, 0, 0, dcv);
+    if (!steer_arena_bot(dcv)) {
+        // Só do port: o watchdog dos bots de Arena tira da espera quem ficou parado sem ver o oponente
+        // (nf::solo_arena::bots::watchdog); o tick da máquina de estados segue no novo estado.
+        const int slot = nf::solo_arena::agent_slot(dcv->obj);
+        if (nf::solo_arena::bot_slot(slot) && nf::solo_arena::live_agent(slot) != nullptr) {
+            nf::solo_arena::bots::watchdog(dcv->drone, slot, false);
+        }
+        Drone_SM_SendMsgSelf(3, 0, 0, 0, dcv);
+    } else if (const int slot = nf::solo_arena::agent_slot(dcv->obj); nf::solo_arena::bot_slot(slot)) {
+        nf::solo_arena::bots::watchdog(dcv->drone, slot, true);
+    }
     if (dcv->drone->sound != 0 && Sound_IsFinnished(dcv->drone->sound) != 0) dcv->drone->sound = 0;
     Drone_tag* dd = dcv->drone;
     if (dd->face_playing != 0) {

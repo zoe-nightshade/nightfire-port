@@ -533,6 +533,189 @@ void arena_probe_skirmish(int local) {
     std::printf("Arena: quatro bots lutaram até o placar final, %d baixas.\n", bot_kills);
 }
 
+// Diagnóstico: um humano parado e quatro bots em mata-mata; relata cada bot que passa 5 s sem andar 1 m nem
+// gastar munição com um oponente vivo a menos de 20 m (o estado, o oponente, a visão e a munição dele).
+int arena_probe_bot_stall(uint32_t map, int seconds, uint32_t seed, int weapon_set) {
+    using namespace nf::solo_arena;
+    Rules rules;
+    rules.seed = seed;
+    rules.weapon_set = weapon_set;
+    rules.score_limit = 999;
+    for (int slot = kFirstBot; slot < kAgentCount; ++slot) {
+        rules.roster[slot].enabled = true;
+        rules.roster[slot].team = Team::None;
+    }
+    rules.roster[kDefaultHuman].team = Team::None;
+    rules.roster[kDefaultHuman].health = 100000;
+    load_arena_probe(map, kDefaultHuman, rules);
+    if (std::getenv("NF_STALL_SETS") != nullptr) {
+        for (int set = 0; set < 16; ++set) {
+            std::printf("conjunto %d:", set);
+            for (int index = 0; index < kPickupSlotsPerSet; ++index) std::printf(" %02x", unsigned(Pickup_WeaponForSet(set, index)) & 0xff);
+            std::putchar('\n');
+        }
+    }
+    const auto ammo = [](int slot) {
+        const auto state = bots::runtime_state(slot);
+        int rounds = 0;
+        for (const auto count : state.magazine) rounds += count;
+        for (const auto count : state.reserve) rounds += count;
+        return rounds;
+    };
+    constexpr int kWindow = 300;
+    struct Watch { _VECTOR anchor{}; int ammo = 0; int still = 0; bool reported = false; };
+    std::array<Watch, kMaxBots> watch{};
+    int stalls = 0;
+    std::map<uint32_t, int> stall_states;
+    const int ticks = seconds * 60;
+    int trace_slot = -1, trace_left = 0;
+    for (int tick = 0; tick < ticks; ++tick) {
+        arena_probe_tick();
+        if (trace_left > 0) {
+            --trace_left;
+            if (obj_tag* obj = live_agent(trace_slot)) {
+                const auto* d = static_cast<const Drone_tag*>(obj->data);
+                const auto rt = bots::runtime_state(trace_slot);
+                std::printf("    rastro f=%u estado=0x%x atirando=%d rajada=%d acabou=%d prox=%d ultimo=%d pente=%d visto=%u anim=%d/%d\n",
+                            GameState.frame, d->sm.state, int(d->firing), int(d->burst), int(d->burst_over),
+                            int(int64_t(d->next_shot) - int64_t(GameState.frame)),
+                            int(int64_t(d->last_shot) - int64_t(GameState.frame)),
+                            rt.weapon > 1 ? int(rt.magazine[rt.weapon]) : -1, d->seen_ticks, int(d->anim_kind), int(d->anim_state));
+            }
+        }
+        for (int slot = kFirstBot; slot < kAgentCount; ++slot) {
+            Watch& w = watch[bot_index(slot)];
+            obj_tag* obj = live_agent(slot);
+            if (obj == nullptr) { w = {}; continue; }
+            auto* d = static_cast<Drone_tag*>(obj->data);
+            const int rounds = ammo(slot);
+            float nearest = 1e9f;
+            for (int other = 0; other < kAgentCount; ++other) {
+                if (other == slot || !round().opponents(slot, other)) continue;
+                if (obj_tag* agent = live_agent(other)) nearest = std::min(nearest, Vec_Dist3D(&agent->pos, &obj->pos));
+            }
+            if (w.still == 0 || Vec_SqDist2D(&w.anchor, &obj->pos) > 1.0f || rounds < w.ammo || nearest > 20.0f) {
+                w.anchor = obj->pos;
+                w.ammo = rounds;
+                w.still = 1;
+                w.reported = false;
+                continue;
+            }
+            if (++w.still < kWindow || w.reported) continue;
+            w.reported = true;
+            ++stalls;
+            ++stall_states[d->sm.state];
+            const auto rt = bots::runtime_state(slot);
+            const int weapon = rt.weapon;
+            int mag = weapon > 0 && weapon < int(rt.magazine.size()) ? rt.magazine[weapon] : -1;
+            std::printf("parado t=%.1f bot=%d estado=0x%x anterior=0x%x oponente=%d dist=%.1f perto=%.1f visto=%u perdido=%u"
+                        " flags_visao=%x visib=%.2f arma=%d pente=%d municao=%d rota=%d arr=%.2f pos=%.2f,%.2f,%.2f yaw=%.2f\n",
+                        tick / 60.0f, slot, d->sm.state, d->sm.prev_state, agent_slot(d->opponent), d->opp_dist, nearest,
+                        d->seen_ticks, d->lost_ticks, d->sight_flags, d->visibility, weapon, mag, rounds,
+                        int(d->route.status), d->route.arrive, obj->pos.x, obj->pos.y, obj->pos.z, obj->rot.y);
+            std::printf("  rede: boa=%.2f,%.2f,%.2f ha=%d volta=%d rota_flags=%x\n", rt.good_x, rt.good_y, rt.good_z,
+                        rt.good_frame ? int(GameState.frame - rt.good_frame) : -1,
+                        int(int64_t(rt.recover_until) - int64_t(GameState.frame)), unsigned(d->route.flags));
+            DCVars_tag dcv{};
+            Drone_DCVfromOBJ(obj, &dcv);
+            if (trace_left == 0 && std::getenv("NF_STALL_TRACE") != nullptr && (d->sight_flags & 4) != 0) {
+                trace_slot = slot;
+                trace_left = 90;
+            }
+            const auto* def = weapon > 1 ? weapon_def(weapon) : nullptr;
+            std::printf("  tiro: pode=%d pronto=%d atirando=%d rajada=%d acabou=%d uma=%d prox=%d livre=%d anim=%d/%d animtiro=%d"
+                        " parede=%d reacao=%u alcance=%.1f raio=%.2f atraso=%d balas=%d dano=%.1f\n",
+                        int(bots::can_fire(d, slot)), int(DroneWeap_Ready2Fire(&dcv)), int(d->firing), int(d->burst),
+                        int(d->burst_over), int(d->one_burst), int(int64_t(d->next_shot) - int64_t(GameState.frame)),
+                        int(int64_t(rt.ready_at) - int64_t(GameState.frame)), int(d->anim_kind), int(d->anim_state),
+                        int(d->anim_fire), int(d->gun_in_wall), bots::reaction_ticks(slot), def ? def->range : 0.0f,
+                        def ? def->blast_radius : 0.0f, def ? int(uint16_t(def->fire_delay)) : 0, def ? int(def->bullets) : 0,
+                        def ? def->damage : 0.0f);
+        }
+    }
+    int kills = 0;
+    for (int slot = kFirstBot; slot < kAgentCount; ++slot) kills += round().score[slot];
+    std::printf("Arena %08x conjunto %d semente %08x: %d s, %d baixas dos bots, %d paradas;", map, weapon_set, seed, seconds, kills, stalls);
+    for (const auto& [state, count] : stall_states) std::printf(" 0x%x=%d", state, count);
+    std::putchar('\n');
+    return stalls;
+}
+
+// Diagnóstico: dois bots postos frente a frente a `gap` metros num ponto aberto de Skyrail (e o humano a 12 m),
+// com o estado de cada um a cada meio segundo.
+void arena_probe_bot_close(float gap, int seconds, int weapon) {
+    using namespace nf::solo_arena;
+    Rules rules;
+    rules.seed = 0x52cb9df2u;
+    rules.score_limit = 999;
+    rules.roster[kDefaultHuman].team = Team::None;
+    rules.roster[kDefaultHuman].health = 100000;
+    for (int slot : {kFirstBot, kFirstBot + 1}) {
+        rules.roster[slot].enabled = true;
+        rules.roster[slot].team = Team::None;
+    }
+    load_arena_probe(0x07000024, kDefaultHuman, rules);
+    arena_probe_tick();
+    for (int w = 2; w < kWeaponSlots; ++w) {
+        if (!bots::can_use_weapon(w)) continue;
+        const auto& def = *weapon_def(w);
+        if (def.blast_radius > 0.0f) {
+            std::printf("explosiva %02x: raio=%.1f dano=%.0f alcance=%.0f municao=%d pente=%d\n", w, def.blast_radius,
+                        def.damage, def.range, int(def.ammo_type), int(def.clip));
+        }
+    }
+    const _VECTOR centre{-33.379f, 21.6f, -66.711f, 1.0f};
+    _VECTOR player_pos{-43.642f, 21.515f, -60.148f, 1.0f};
+    _VECTOR player_rot{};
+    Player_StandAtNewPosition(live_agent(kDefaultHuman), &player_pos, &player_rot, 0);
+    for (int i = 0; i < 2; ++i) {
+        obj_tag* bot = live_agent(kFirstBot + i);
+        arena_probe_check(bot != nullptr, "dois bots vivos");
+        const float side = i == 0 ? -0.5f : 0.5f;
+        bot->pos = bot->old_pos = _VECTOR{centre.x + side * gap, centre.y, centre.z, 1.0f};
+        bot->rot.y = i == 0 ? 1.5708f : -1.5708f;
+        control_unlink_object(bot);
+        control_link_object_to_cel(bot, build_FindCel(&bot->pos, glb_world));
+        auto* d = static_cast<Drone_tag*>(bot->data);
+        AINetwork_InvalidateRoute(&d->route);
+        if (weapon > 1) {
+            PICKUPINFO gift{};
+            gift.kind = kPickupWeapon;
+            gift.item = uint16_t(weapon);
+            gift.count = 999;
+            bots::take_pickup(bot, gift);
+            for (int other = 2; other < kWeaponSlots; ++other) {
+                if (other != weapon) bots::debug_remove_weapon(kFirstBot + i, other);
+            }
+        }
+    }
+    for (int tick = 0; tick < seconds * 60; ++tick) {
+        arena_probe_tick();
+        if (tick % 30 != 0) continue;
+        for (int slot : {kFirstBot, kFirstBot + 1}) {
+            obj_tag* obj = live_agent(slot);
+            if (obj == nullptr) {
+                std::printf("t=%.1f bot=%d morto\n", tick / 60.0f, slot);
+                continue;
+            }
+            auto* d = static_cast<Drone_tag*>(obj->data);
+            const auto rt = bots::runtime_state(slot);
+            int rounds = 0;
+            for (const auto count : rt.magazine) rounds += count;
+            for (const auto count : rt.reserve) rounds += count;
+            DCVars_tag dcv{};
+            Drone_DCVfromOBJ(obj, &dcv);
+            std::printf("t=%.1f bot=%d estado=0x%x op=%d dist=%.2f visto=%u perdido=%u fv=%x arma=%d municao=%d pode=%d"
+                        " pronto=%d atira=%d rajada=%d acabou=%d prox=%d anim=%d/%d pos=%.2f,%.2f,%.2f yaw=%.2f vida=%.0f\n",
+                        tick / 60.0f, slot, d->sm.state, agent_slot(d->opponent), d->opp_dist, d->seen_ticks,
+                        d->lost_ticks, d->sight_flags, rt.weapon, rounds, int(bots::can_fire(d, slot)),
+                        int(DroneWeap_Ready2Fire(&dcv)), int(d->firing), int(d->burst), int(d->burst_over),
+                        int(int64_t(d->next_shot) - int64_t(GameState.frame)), int(d->anim_kind), int(d->anim_state),
+                        obj->pos.x, obj->pos.y, obj->pos.z, obj->rot.y, d->health);
+        }
+    }
+}
+
 void arena_probe_skyrail_hill(bool defend) {
     using namespace nf::solo_arena;
     Rules config;
@@ -2499,6 +2682,12 @@ int main_body(int argc, char** argv) {
     std::string only;
     bool campaign_detail = false;
     bool arena_participants = false;
+    uint32_t stall_map = 0;
+    int stall_seconds = 300;
+    uint32_t stall_seed = 0x52cb9df2u;
+    int stall_weapon_set = 0;
+    float close_gap = 0.0f;
+    int close_weapon = 0;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--campanha") {
@@ -2519,6 +2708,16 @@ int main_body(int argc, char** argv) {
             if (scenario == "skirmish") arena_trace = ArenaTrace::Skirmish;
             if (scenario == "protection") arena_trace = ArenaTrace::Protection;
             if (scenario == "vehicle") arena_trace = ArenaTrace::Vehicle;
+        } else if (a == "--arena-bot-stall") {
+            // Diagnóstico: --arena-bot-stall <fase hex> [segundos] [semente hex].
+            stall_map = i + 1 < argc ? uint32_t(std::stoul(argv[++i], nullptr, 16)) : 0x07000026u;
+            if (i + 1 < argc && argv[i + 1][0] != '-') stall_seconds = std::stoi(argv[++i]);
+            if (i + 1 < argc && argv[i + 1][0] != '-') stall_seed = uint32_t(std::stoul(argv[++i], nullptr, 16));
+            if (i + 1 < argc && argv[i + 1][0] != '-') stall_weapon_set = std::stoi(argv[++i]);
+        } else if (a == "--arena-bot-close") {
+            // Diagnóstico: --arena-bot-close <metros> [arma hex].
+            close_gap = i + 1 < argc ? std::stof(argv[++i]) : 1.5f;
+            if (i + 1 < argc && argv[i + 1][0] != '-') close_weapon = int(std::stoul(argv[++i], nullptr, 16));
         } else if (a == "--arena-perturb-input") {
             arena_perturb_input = true;
         } else if (a == "--arena-perturb-seed") {
@@ -2575,6 +2774,24 @@ int main_body(int argc, char** argv) {
     if (!hd_pack.empty()) std::printf("pacote HD: %zu arquivos\n", hd_pack.files());
     int levels = 0, failures = 0, hd_found = 0, hd_total = 0;
     g_psi_gfx_backend.create_entity = &decode_entity;
+    if (close_gap > 0.0f) {
+        try {
+            arena_probe_bot_close(close_gap, 20, close_weapon);
+            return 0;
+        } catch (const std::runtime_error& error) {
+            std::fprintf(stderr, "Arena: %s\n", error.what());
+            return 1;
+        }
+    }
+    if (stall_map != 0) {
+        try {
+            arena_probe_bot_stall(stall_map, stall_seconds, stall_seed, stall_weapon_set);
+            return 0;
+        } catch (const std::runtime_error& error) {
+            std::fprintf(stderr, "Arena: %s\n", error.what());
+            return 1;
+        }
+    }
     if (arena_participants || arena_trace_local >= 0) {
         try {
             if (arena_trace_local >= 0) {

@@ -258,6 +258,12 @@ uint32_t DroneWeap_NextBulletTime(DCVars_tag* dcv, int8_t new_burst, int8_t star
                 d->burst = int16_t(int32_t(shots));
             }
         }
+        // Só do port: nos bots de Arena a pausa conta do último tiro ou de agora, o que for mais tarde. Eles começam
+        // rajadas que não podem disparar (tempo de reação, troca de arma, can_fire), e somar a pausa a um last_shot
+        // que não andou empurrava o próximo tiro dezenas de segundos para a frente: o bot via o alvo e não atirava.
+        if (nf::solo_arena::bot_slot(nf::solo_arena::agent_slot(dcv->obj)) && int32_t(d->last_shot - now) > 0) {
+            d->last_shot = now;
+        }
         d->last_shot = d->last_shot + pause;
         base = d->last_shot;
     }
