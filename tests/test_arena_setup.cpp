@@ -97,7 +97,7 @@ TEST(arena_setup_opens_playable_flow_and_launches_selected_rules) {
     ui.press(nf::key::Down);
     ui.press(nf::key::Left);
     ui.press(nf::key::Escape);
-    ui.press(nf::key::Escape);
+    CHECK(ui.setup.page() == Page::Bots);
     ui.press(nf::key::Escape);
     CHECK(ui.setup.page() == Page::Options);
     ui.press(nf::key::Down);
@@ -186,6 +186,7 @@ TEST(arena_setup_ravine_and_back_keep_the_expected_flow) {
 }
 
 TEST(arena_setup_enables_an_independent_bot_slot_and_character) {
+    using Page = ArenaSetup::Page;
     SetupInput ui;
     for (int page = 0; page < 4; ++page) ui.press(nf::key::Return);
     ui.press(nf::key::Down);
@@ -196,8 +197,14 @@ TEST(arena_setup_enables_an_independent_bot_slot_and_character) {
     ui.press(nf::key::Return);
     ui.press(nf::key::Down);
     ui.press(nf::key::Return);
-    ui.press(nf::key::Right);
-    for (int page = 0; page < 3; ++page) ui.press(nf::key::Escape);
+    CHECK(ui.setup.page() == Page::BotSettings);
+    ui.press(nf::key::Escape);
+    CHECK(ui.setup.page() == Page::Bots && ui.setup.describe().find("focus 3 ") != std::string::npos);
+    ui.press(nf::key::Up);
+    ui.press(nf::key::Return);
+    CHECK(ui.setup.page() == Page::BotCharacter);
+    ui.press(nf::key::Escape);
+    ui.press(nf::key::Escape);
     ui.press(nf::key::Up);
     const auto launch = ui.press(nf::key::Return);
     CHECK(launch.level == 0x07000024 && launch.rules.bot_count() == 2);
@@ -229,7 +236,7 @@ TEST(arena_setup_launches_team_arena_with_both_sides) {
     CHECK(ui.setup.page() == Page::BotSettings);
     ui.press(Down);
     ui.press(Right);  // The only enabled bot is now on the player's side.
-    for (int page = 0; page < 3; ++page) ui.press(Escape);
+    for (int page = 0; page < 2; ++page) ui.press(Escape);
     ui.press(Up);
     CHECK(ui.press(Return).level == 0 && ui.setup.page() == Page::Options);
     ui.press(Down);
@@ -237,10 +244,9 @@ TEST(arena_setup_launches_team_arena_with_both_sides) {
     ui.press(Down);
     ui.press(Return);
     ui.press(Return);
-    ui.press(Right);  // Enable a second bot.
     ui.press(Down);
     ui.press(Right);  // Put it on the opposing side.
-    for (int page = 0; page < 3; ++page) ui.press(Escape);
+    for (int page = 0; page < 2; ++page) ui.press(Escape);
     ui.press(Down);
     ui.press(Down);
     ui.press(Return);
@@ -253,6 +259,54 @@ TEST(arena_setup_launches_team_arena_with_both_sides) {
     CHECK(launch.rules.team_of(kFirstBot + 1) == Team::MI6);
     CHECK(launch.rules.bot_count() == 2 && launch.rules.has_opponents() && launch.rules.friendly_fire);
     CHECK(launch.rules.team_id);
+}
+
+TEST(arena_setup_randomizes_four_valid_bots_and_balances_teams) {
+    using namespace nf::key;
+    using namespace nf::solo_arena;
+    using Page = ArenaSetup::Page;
+    constexpr uint32_t skyrail = 0x07000024;
+    const std::vector<ArenaSetup::Entry> characters{
+        {0, L"Bond", {}, 0, kBondSkin, 10}, {1, L"Unavailable", {}, 0, 0, 11},
+        {2, L"Drake", {}, 0, 0x050000a5, 12}, {3, L"Alura", {}, 0, 0x050000a6, 13},
+        {4, L"Kiko", {}, 0, 0x050000a7, 14}, {5, L"Mayhew", {}, 0, 0x050000a8, 15}};
+    for (const uint32_t mode : {kArenaScenario, kTeamArenaScenario}) {
+        SetupInput ui;
+        Launch draft{skyrail, {}};
+        draft.rules.scenario = mode;
+        draft.rules.bots[0].reaction = 125;
+        draft.rules.roster[kFirstBot].health = 75;
+        for (int slot = kFirstBot; slot < kAgentCount; ++slot) draft.rules.roster[slot].team = Team::Phoenix;
+        ui.setup.open({{skyrail, L"Skyrail", {}}}, {{mode, L"Arena", {}}}, characters, {}, {}, draft);
+        ui.press(Down);
+        ui.press(Return);
+        CHECK(ui.setup.page() == Page::Bots);
+        for (int i = 0; i < kMaxBots; ++i) ui.press(Down);
+        ui.press(Return);
+        CHECK(ui.setup.page() == Page::Bots);
+        ui.press(Escape);
+        ui.press(Up);
+        const auto launch = ui.press(Return);
+        CHECK(launch.level == skyrail && launch.rules.bot_count() == kMaxBots);
+        CHECK(launch.rules.bots[0].reaction == 125 && launch.rules.roster[kFirstBot].health == 75);
+        CHECK(launch.rules.roster[kDefaultHuman] == draft.rules.roster[kDefaultHuman]);
+        unsigned selected = 0;
+        int mi6 = 0;
+        int phoenix = 0;
+        for (int slot = kFirstBot; slot < kAgentCount; ++slot) {
+            const auto& bot = launch.rules.roster[slot];
+            CHECK(bot.skin != 0 && bot.name_label >= 10 && bot.name_label <= 15);
+            if (bot.name_label >= 10 && bot.name_label <= 15) {
+                const unsigned bit = 1u << (bot.name_label - 10);
+                CHECK((selected & bit) == 0 && characters[bot.name_label - 10].skin == bot.skin);
+                selected |= bit;
+            }
+            mi6 += launch.rules.team_of(slot) == Team::MI6;
+            phoenix += launch.rules.team_of(slot) == Team::Phoenix;
+        }
+        CHECK(mi6 == (mode == kTeamArenaScenario ? 2 : 0));
+        CHECK(phoenix == (mode == kTeamArenaScenario ? 2 : 0));
+    }
 }
 
 TEST(arena_setup_launches_capture_the_flag_with_team_options) {
@@ -310,7 +364,7 @@ TEST(arena_setup_applies_bot_traits_to_the_selected_slot) {
         ui.press(Down);
         if (i != 0) ui.press(i == 4 ? Left : Right);
     }
-    for (int i = 0; i < 3; ++i) ui.press(Escape);
+    for (int i = 0; i < 2; ++i) ui.press(Escape);
     ui.press(Up);
     const auto launch = ui.press(Return);
     CHECK(launch.level == 0x07000024);

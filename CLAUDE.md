@@ -2454,7 +2454,8 @@ Done:
   and match options. The map, scenario, and character entries come from the PS2 disc. The playable solo Arena
   path supports up to four bots from the disc’s roster, spawn rules, health settings, a score limit, damage
   modifiers, weapon sets, grapple, and the console radar and kill/death counters. Seven arenas support bots and Ravine
-  opens for exploration. Restart and Quit work after the round ends. See the
+  opens for exploration. Confirming a bot's character enables the slot, and leaving its settings returns to the bot list.
+  Randomize bots fills all four slots and divides them evenly in team modes. Restart and Quit work after the round ends. See the
   [Arena setup guide](docs/solo-arena-plan.md#multiplayer-setup) for player instructions and open issues.
 - Arena participant model: four stable human slots and four bot slots, explicit teams, shared player lifecycle,
   and a separate local presentation slot. The regular setup menu configures one human. The disc-backed participant

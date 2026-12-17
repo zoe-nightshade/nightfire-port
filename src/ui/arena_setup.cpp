@@ -257,6 +257,7 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
                 list.push_back({L"Bot " + std::to_wstring(i + 1), BotSlot, bot.enabled ? character.title : toggle(false),
                                 team, character.image, i});
             }
+            list.push_back({text(PcText::ArenaRandomizeBots), RandomizeBots});
             return list;
         }
         case Page::BotSettings: {
@@ -333,8 +334,7 @@ void ArenaSetup::align_scroll() {
     first_ = std::clamp(first_, std::max(0, focus_ - kVisibleRows + 1), focus_);
 }
 
-void ArenaSetup::go(Page page, int focus) {
-    history_.push_back({page_, focus_});
+void ArenaSetup::show(Page page, int focus) {
     page_ = page;
     focus_ = focus;
     first_ = 0;
@@ -342,17 +342,46 @@ void ArenaSetup::go(Page page, int focus) {
     nav_.reset();
 }
 
+void ArenaSetup::go(Page page, int focus) {
+    history_.push_back({page_, focus_});
+    show(page, focus);
+}
+
 void ArenaSetup::back() {
     if (history_.empty()) {
         close();
         return;
     }
-    page_ = history_.back().page;
-    focus_ = history_.back().focus;
-    first_ = 0;
-    align_scroll();
+    const Location previous = history_.back();
     history_.pop_back();
-    nav_.reset();
+    show(previous.page, previous.focus);
+}
+
+void ArenaSetup::randomize_bots() {
+    using namespace solo_arena;
+    std::vector<const Entry*> choices;
+    for (const Entry& character : characters_) {
+        if (character.skin != 0) choices.push_back(&character);
+    }
+    if (choices.empty()) return;
+
+    Rules& rules = setup_.rules;
+    const bool teams = rules.team_game();
+    const Team player_team = rules.roster[kDefaultHuman].team;
+    size_t remaining = choices.size();
+    for (int i = 0; i < kMaxBots; ++i) {
+        if (remaining == 0) remaining = choices.size();
+        const size_t pick = Rand_Rand(uint32_t(remaining));
+        const Entry& character = *choices[pick];
+        --remaining;
+        std::swap(choices[pick], choices[remaining]);
+
+        auto& bot = rules.roster[bot_participant(i)];
+        bot.enabled = true;
+        bot.skin = character.skin;
+        bot.name_label = character.name_label;
+        if (teams) bot.team = i % 2 == 0 ? opposing_team(player_team) : player_team;
+    }
 }
 
 solo_arena::Launch ArenaSetup::quick_game() {
@@ -439,6 +468,7 @@ solo_arena::Launch ArenaSetup::choose(const Row& row) {
             break;
         }
         case Bots: go(Page::Bots); break;
+        case RandomizeBots: randomize_bots(); break;
         case BotSlot:
             bot_slot_ = int(row.id);
             go(Page::BotCharacter, int(&bot_character(setup_.rules.roster[solo_arena::bot_participant(bot_slot_)]) - characters_.data()));
@@ -457,7 +487,12 @@ solo_arena::Launch ArenaSetup::choose(const Row& row) {
                 auto& player = setup_.rules.roster[bot ? solo_arena::bot_participant(bot_slot_) : solo_arena::kDefaultHuman];
                 player.skin = character->skin;
                 player.name_label = character->name_label;
-                go(bot ? Page::BotSettings : Page::Handicap);
+                if (bot) {
+                    player.enabled = true;
+                    show(Page::BotSettings, 0);
+                } else {
+                    go(Page::Handicap);
+                }
             }
             break;
         }

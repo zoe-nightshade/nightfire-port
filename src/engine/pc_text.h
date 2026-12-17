@@ -322,6 +322,7 @@ enum class PcText : uint16_t {
     ArenaStart,
     ArenaExplore,
     ArenaBots,
+    ArenaRandomizeBots,
     ArenaRules,
     ArenaPlayerMods,
     ArenaEnvironment,

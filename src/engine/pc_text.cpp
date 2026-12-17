@@ -434,6 +434,7 @@ const Entry kTable[] = {
     {"Iniciar partida", "Start match"},
     {"Explorar arena", "Explore arena"},
     {"Bots", "AI bots"},
+    {"Sortear bots", "Randomize bots"},
     {"Regras da partida", "Game rules"},
     {"Ajustes do jogador", "Player modifiers"},
     {"Ambiente", "Environment"},

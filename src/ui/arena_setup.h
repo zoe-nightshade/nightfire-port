@@ -59,7 +59,8 @@ public:
     std::optional<CustomWeaponSet> take_custom_set();
 
 private:
-    enum class Action { Locked, Next, Map, Scenario, PlayerTeam, Character, Bots, BotSlot, BotCharacter, Rules, PlayerMods,
+    enum class Action { Locked, Next, Map, Scenario, PlayerTeam, Character, Bots, BotSlot, BotCharacter, RandomizeBots,
+                        Rules, PlayerMods,
                         Environment, Start, BrowseWeaponSets, PlayerHealth, BotEnabled, BotHealth, BotTeam, BotMoveSpeed, BotPersonality, BotAggression, BotAccuracy,
                         BotReaction, BotRecovery, ScoreLimit, Duration, Lives, FriendlyFire, Professional,
                         LocationDamage, TeamId, WeaponSet, Respawn, FixedGuns, ExplosiveScenery, Grapple, MiniVehicles };
@@ -88,10 +89,12 @@ private:
     const Weapon& preview_weapon(int slot) const;
     bool custom_preview() const;
     void align_scroll();
+    void show(Page page, int focus);
     void go(Page page, int focus = 0);
     void back();
     solo_arena::Launch choose(const Row& row);
     solo_arena::Launch quick_game();
+    void randomize_bots();
     static bool adjustable(Action action);
     void adjust(Action action, int direction);
     const Entry* selected_map() const;
