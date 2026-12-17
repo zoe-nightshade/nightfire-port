@@ -19,6 +19,13 @@ void on_death(int slot);
 const obj_tag* key_object(int half);
 int carrier(int half);
 bool team_holds(Team team, int half);
+struct StrikeState {
+    int target;
+    Team team;
+    float ticks;
+    const obj_tag* effect;
+};
+StrikeState strike_state();
 obj_tag* bot_goal(int slot, bool fighting);
 
 }  // namespace goldeneye

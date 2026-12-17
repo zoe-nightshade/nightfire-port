@@ -63,8 +63,8 @@ Known gaps / next steps (agreed order: 1 next, then the rest):
    pad Start/A: action 0x19 -> `Script_FFwd`), are done; a dedicated "skip" binding is not (the game reads the Start
    action, so the pause key skips).
 6. (`hashtable_*` is done: all 14 functions of the ELF carry `[decomp]`.)
-   Solo Arena exercises the radar and the individual kill and death counters. Team and objective scenario HUD
-   behavior still needs testing when those scenarios are playable.
+   Arena supports radar, individual kill and death counters, and team or objective scoring. See
+   [Arena playtest issues](solo-arena-plan.md#open-playtest-issues) for the remaining multiplayer checks.
    The port's Arena setup bypasses the original multiplayer handlers (`P_MP*`, `C_SBMP*`, `C_RBMP*`, `C_SBBOTS`,
    `C_MPDBG`). Other menu leftovers include `P_FMVTEST` and the driving missions (see docs/driving.md).
    The language page's display branch is

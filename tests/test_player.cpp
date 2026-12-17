@@ -413,6 +413,54 @@ TEST(player_mouse_steers_the_guided_missile_not_the_body) {
     g_psi_keyboard_mouse.look_dx = 0.0f;
 }
 
+TEST(player_fire_mode_releases_the_guided_missile_in_flight) {
+    World w;
+    bullet_debug_power_on();
+    w.tick();
+    CHECK(w.player != nullptr && w.b != nullptr);
+    if (w.b == nullptr) return;
+
+    weapon_definition_tag def{};
+    def.id = def.klass = 0x2c;
+    def.flags2 = 4;
+    def.speed = 0.25f;
+    def.range = 200.0f;
+    _VECTOR pos = w.player->pos;
+    pos.x += 5.0f;
+    const _VECTOR dir{0.8f, 0.6f, 0.0f, 0.0f};
+    auto* missile = Bullet_init(0, w.player, w.player, &def, &pos, &dir, 0xffff);
+    CHECK(missile != nullptr && w.b->ride == missile);
+    if (missile == nullptr) return;
+    Bullet_update(missile);
+    const _VECTOR heading = bullet_of(missile)->dir;
+    const _VECTOR before = missile->pos;
+    Bullet_PortGuidedMouse(0, 0.2f, -0.1f);
+
+    press('X', true);
+    w.tick();
+    CHECK(w.player->unknown_f6 == kPlrWalk && w.b->cam_mode == 0 && w.b->ride == nullptr && w.b->ride_time == 0);
+    CHECK(g_guided_mouse.yaw[0] == 0.0f && g_guided_mouse.pitch[0] == 0.0f);
+    w.tick();
+    CHECK(Input_Action(0, kActFireMode, kActionPressed) == 0);
+    press('X', false);
+    Bullet_update(missile);
+    CHECK((missile->life & 1) == 0 && bullet_of(missile)->from == w.player);
+    CHECK_NEAR(missile->pos.x - before.x, def.speed * heading.x, 1e-5f);
+    CHECK_NEAR(missile->pos.y - before.y, def.speed * heading.y, 1e-5f);
+    CHECK_NEAR(missile->pos.z - before.z, def.speed * heading.z, 1e-5f);
+
+    auto* next = Bullet_init(0, w.player, w.player, &def, &pos, &dir, 0xffff);
+    CHECK(next != nullptr && w.b->ride == next);
+    if (next == nullptr) return;
+    Bullet_PortGuidedMouse(0, 0.2f, 0.0f);
+    Bullet_update(missile);
+    CHECK_NEAR(bullet_of(missile)->dir.x, heading.x, 1e-6f);
+    CHECK_NEAR(bullet_of(missile)->dir.y, heading.y, 1e-6f);
+    CHECK_NEAR(bullet_of(missile)->dir.z, heading.z, 1e-6f);
+    Bullet_Delete(missile);
+    CHECK(w.b->ride == next && w.b->ride_time == 0 && g_guided_mouse.yaw[0] == 0.2f);
+}
+
 TEST(player_pain_difficulty_armour_and_flash) {
     World w;
     CHECK(w.b->health == 100.0f);

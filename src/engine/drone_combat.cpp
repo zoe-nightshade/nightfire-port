@@ -70,6 +70,7 @@
 #include "engine/parsemap.h"
 #include "engine/player.h"
 #include "engine/resetmap.h"
+#include "engine/solo_arena.h"
 #include "engine/vecmath.h"
 #include "engine/view.h"
 #include "platform/psi.h"
@@ -353,7 +354,7 @@ uint32_t DroneFunc_ChooseSFX(uint32_t first, uint32_t last) { return first + Ran
 // Grito de ataque pela classe (e pela fase), às vezes; marca a posição vista do oponente.
 uint32_t NDrone2_AttackTalk(DCVars_tag* dcv) {
     Drone_tag* d = dcv->drone;
-    if (bots_on()) return 0;
+    if (bots_on() || ResetMap_IsSoloArena()) return 0;
     if (Drone_IsTalking(d) != 0) return 0;
     if (d->health <= 0.0f) return 0;
     uint32_t chance = 0;
@@ -409,6 +410,8 @@ uint32_t NDrone2_AttackTalk(DCVars_tag* dcv) {
 // Uma vez em três, a fala de "achei o jogador" da fase (por classe e pelo id da máquina).
 // Peculiaridade mantida: a fala especial da classe 0x10 nunca toca (a classe sai antes).
 uint32_t NDrone2_SeenPlayerTalk(DCVars_tag* dcv) {
+    // These voice lines are for campaign levels. Local sound playback must not gate Arena AI rolls.
+    if (ResetMap_IsSoloArena()) return 0;
     Drone_tag* d = dcv->drone;
     if (Drone_IsTalking(d) != 0) return 0;
     if (d->health <= 0.0f) return 0;
@@ -1324,6 +1327,9 @@ uint32_t NDrone2_DSTATE_Alerted1stEncounter(DCVars_tag* dcv, Drone_tag*, obj_tag
 // [decomp] 0x001731b8 NDrone2_DSTATE_Combat
 // Combate: a cada tick, DroneFunc_CombatState escolhe o próximo estado.
 uint32_t NDrone2_DSTATE_Combat(DCVars_tag* dcv, Drone_tag* drone, obj_tag*, MsgObject* msg) {
+    // Os bots de arena podem permanecer neste estado enquanto disputam um objetivo.
+    uint32_t ret;
+    if (nf::solo_arena::is_bot(dcv->obj) && impact_messages(dcv, msg, dcv->sm->state, 1, &ret)) return ret;
     switch (msg->msg) {
         case 1:
             dcv->drone->flags |= 0x10000;

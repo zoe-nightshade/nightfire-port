@@ -15,7 +15,9 @@
 //   pela inclinação do jogador, mas sobrescreve antes de ler.
 // - Só do port: o mouse pilota o míssil (bullet.h, GuidedMouse). Bullet_update soma ao giro do
 //   analógico o pedido do mouse (Bullet_PortGuidedMouse), limitado ao giro do analógico no fim; Bullet_init
-//   e Bullet_Delete zeram o pedido no começo e no fim do voo. Sem mouse o míssil é o do PS2, bit a bit.
+//   e Bullet_Delete zeram o pedido no começo e no fim do voo.
+// - Só do port: o míssil continua em voo ao soltar a câmera. Só o míssil pilotado aceita comandos
+//   e restaura a câmera ao ser apagado.
 
 #include "engine/bullet.h"
 
@@ -35,6 +37,7 @@
 #include "engine/player.h"
 #include "engine/player_weapon.h"
 #include "engine/resetmap.h"
+#include "engine/solo_arena.h"
 #include "engine/vecmath.h"
 #include "engine/view.h"
 #include "engine/weapons.h"
@@ -485,14 +488,19 @@ void Bullet_DoTrails(obj_tag* obj, BU_tag* b, _VECTOR* old_pos, float) {
             *trail_point = obj->pos;
         }
     }
-    if ((b->weapon->flags2 & 0x40000) != 0 && mp_word(0x180) == 0 && b->from != glb_players[0]) {
+    const int listener = ResetMap_IsSoloArena() ? nf::solo_arena::local_human() : 0;
+    if ((b->weapon->flags2 & 0x40000) != 0 && mp_word(0x180) == 0 && b->from != glb_players[listener]) {
         // Zunido: a bala passou a menos de 3 m da câmera neste tick (1 chance em 5).
-        if (glb_viewer[0] == nullptr) {
+        if (glb_viewer[listener] == nullptr) {
             ++g_bullet_guards.no_viewer;
         } else {
             _VECTOR closest;
-            vecutil_calculate_closest_point_on_line(&closest, &obj->pos, &obj->old_pos, &glb_viewer[0]->pos);
-            if (Vec_SqDist3D(&closest, &glb_viewer[0]->pos) < 9.0f && Rand_Rand(5) == 0) play3d(0x1dc, &closest);
+            vecutil_calculate_closest_point_on_line(&closest, &obj->pos, &obj->old_pos, &glb_viewer[listener]->pos);
+            if (Vec_SqDist3D(&closest, &glb_viewer[listener]->pos) < 9.0f) {
+                // A listener-dependent sound must leave the shared Arena RNG untouched.
+                ViewRandomScope local_random;
+                if (Rand_Rand(5) == 0) play3d(0x1dc, &closest);
+            }
         }
     }
     if ((b->weapon->hit_flags & 0x200) != 0) {
@@ -613,7 +621,7 @@ void Bullet_DoTrails(obj_tag* obj, BU_tag* b, _VECTOR* old_pos, float) {
 }
 
 // [decomp] 0x0012e660 Bullet_Delete
-// Ao apagar: para o som, devolve o controle de um míssil guiado ao jogador, solta o gancho (e,
+// Ao apagar: para o som, devolve o controle ao piloto do míssil apagado, solta o gancho (e,
 // parado num ponto de gancho, tipo 0x51, prende o jogador nele) e apaga o feixe do laser.
 // Só do port: zera o giro do mouse pedido ao míssil (GuidedMouse).
 void Bullet_Delete(obj_tag* obj) {
@@ -624,7 +632,7 @@ void Bullet_Delete(obj_tag* obj) {
         b->sound = 0;
     }
     if (b->from != nullptr && b->from->type == 3) bl = bloke_of(b->from);
-    if ((b->weapon->flags2 & 4) != 0 && bl != nullptr) {
+    if ((b->weapon->flags2 & 4) != 0 && bl != nullptr && bl->ride == obj) {
         bl->ride = nullptr;
         bl->ride_time = 0xf;
         Bullet_PortGuidedMouseReset(bl->player);  // só do port: o giro do mouse que sobrou se perde
@@ -700,7 +708,7 @@ void guided_mouse_step(int16_t player, float* yaw, float* pitch) {
 // andar ou, se o passo for menor que meio raio da bala (mínimo 0,25), uma esfera.
 // Peculiaridade mantida: com gravidade, o passo do tick usa a velocidade de antes da gravidade e a
 // direção de depois.
-// Só do port: o míssil pilotado soma ao analógico o giro pedido pelo mouse (guided_mouse_step, bullet.h).
+// Só do port: só o míssil pilotado recebe o giro do analógico e do mouse. Mesmo solto, detona ao encostar.
 void Bullet_update(obj_tag* obj) {
     _VECTOR old_pos = obj->pos;
     BU_tag* b = bullet_of(obj);
@@ -758,11 +766,10 @@ void Bullet_update(obj_tag* obj) {
                 Mat_Copy(&obj->matrix, &copy);
                 MulMatrix0(&copy, &r, &obj->matrix);
             }
-            if ((b->weapon->flags2 & 4) != 0 && b->from != nullptr && b->from->type == 3 &&
-                b->from->unknown_f6 == 10) {
-                // Míssil guiado: o stick vira e inclina (sem passar da vertical), com rolagem que
-                // acompanha a curva e decai; encostar em algo detona.
-                BLData* bl = bloke_of(b->from);
+            const bool player_guided = (b->weapon->flags2 & 4) != 0 && b->from != nullptr && b->from->type == 3;
+            if (player_guided && b->from->unknown_f6 == kPlrRide && bloke_of(b->from)->ride == obj) {
+                // O stick vira e inclina (sem passar da vertical), com rolagem que acompanha a curva.
+                const BLData* bl = bloke_of(b->from);
                 MATRIX* m = &obj->matrix;
                 float yaw = Input_Actionf(bl->player, 0, 1) * 0.0245436933f * FRAME_RATE_MUL;
                 float pitch = -Input_Actionf(bl->player, 5, 1) * 0.0245436933f * FRAME_RATE_MUL;
@@ -791,6 +798,8 @@ void Bullet_update(obj_tag* obj) {
                 Mat_SetTrans(&trans, m);
                 obj->rot.z = angles.z * 0.965f;
                 Mat_GetDir(&b->dir, m);
+            }
+            if (player_guided) {
                 P32<HITDATA_tag> hits = nullptr;
                 obj_tag* ignore = 1.0f < b->dist ? nullptr : b->from;
                 Collide_SphereIntersect(matrix_pos(obj), 0.1f, obj->cel, obj, ignore, &hits, 0, 0, 0xa0a, 4);

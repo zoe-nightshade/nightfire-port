@@ -548,9 +548,12 @@ void psiInput_MapInputs(PlayerInput_tag* players, uint16_t count) {
             psi_pad_set_act(s);
         }
     }
-    for (uint16_t i = 0; i < count; ++i) {
-        PlayerInput_tag& p = players[i];
-        p.index = uint8_t(i);
+    const bool arena = ResetMap_IsSoloArena();
+    const uint16_t physical_count = arena && count > 1 ? 1 : count;
+    for (uint16_t i = 0; i < physical_count; ++i) {
+        const int player = arena ? pc_player() : int(i);
+        PlayerInput_tag& p = players[player];
+        p.index = uint8_t(player);
         const int32_t slot = MapPlayerToSlot(i);
         if (slot == -1) {
             p.connected = 0;

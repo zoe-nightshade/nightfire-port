@@ -4,9 +4,12 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cwchar>
+#include <stdexcept>
+#include <thread>
 #include <utility>
 
 #include "data/files_bin.h"
@@ -20,10 +23,12 @@
 #include "engine/txt.h"
 #include "engine/weapon_wheel.h"
 #include "platform/keys.h"
+#include "platform/gamepad.h"
 #include "platform/os.h"
 #include "platform/psi_2d.h"
 #include "platform/psi_input.h"
 #include "platform/settings.h"
+#include "platform/window.h"
 #include "render/renderer.h"
 
 namespace nf {
@@ -51,6 +56,32 @@ constexpr std::array<const char*, kPickupSlotsPerSet> kCustomSetKeys{
     "custom_starting", "custom_common", "custom_standard", "custom_specialist", "custom_signature"};
 
 uint32_t pickup_thumbnail_key(int klass) { return 0x80000000u | uint32_t(klass); }
+
+std::wstring arena_label(uint32_t label) {
+    const char* value = label != 0 ? Txt_BindLabel(label, 0) : nullptr;
+    return value != nullptr ? ui::widen(value) : std::wstring{};
+}
+
+ui::ArenaSetup::Entry arena_entry(uint32_t id, uint32_t name, uint32_t description, uint32_t image) {
+    std::wstring title = arena_label(name);
+    if (title.empty()) {
+        wchar_t hash[9];
+        std::swprintf(hash, std::size(hash), L"%08x", id);
+        title = hash;
+    }
+    return {id, std::move(title), arena_label(description), image};
+}
+
+std::vector<ui::ArenaSetup::Entry> character_entries() {
+    std::vector<ui::ArenaSetup::Entry> entries;
+    for (const auto& row : arena_characters()) {
+        auto entry = arena_entry(row.value, row.name_label, row.description_label, row.image);
+        entry.skin = row.skin;
+        entry.name_label = row.name_label;
+        entries.push_back(std::move(entry));
+    }
+    return entries;
+}
 
 }  // namespace
 
@@ -84,6 +115,73 @@ void ModernUiApp::init(Renderer& renderer, const std::wstring& dir, const std::s
     available_ = renderer.set_modern_ui(dir);
     // Os pedidos das telas entram no tick do gerente de menus do jogo.
     MenuModern_Install();
+}
+
+std::optional<uint32_t> ModernUiApp::pick_arena_character(Window& window, const FilesBin& files) {
+    if (!available_) throw std::runtime_error("The Arena character picker needs the Modern UI. Use --arena-character to select an ID.");
+    auto characters = character_entries();
+    std::erase_if(characters, [](const auto& character) { return character.skin == 0; });
+    if (characters.empty()) throw std::runtime_error("No Arena characters were found on this disc.");
+    std::vector<uint32_t> portraits;
+    for (const auto& character : characters) {
+        if (character.image != 0) portraits.push_back(character.image);
+    }
+    if (!portraits.empty() && files.has("07000048.bin")) {
+        for (const auto& [hash, texture] : decode_pack_images(files.load("07000048.bin"), portraits)) {
+            renderer_->set_ui_image(hash, texture.rgba.data(), texture.width, texture.height);
+        }
+    }
+    for (auto& character : characters) {
+        if (renderer_->ui_image(character.image) == nullptr) character.image = 0;
+    }
+    arena_.open_character_picker(std::move(characters));
+    window.set_menu_mode(true);
+    window.set_cursor_visible(true);
+    const auto& c = tokens_.color.ground;
+    const float ground[] = {c.r, c.g, c.b, 1.0f};
+    const ui::Measure measure = [&](const std::wstring& t, const ui::TextStyle& s) { return renderer_->modern_measure(t, s); };
+    auto previous = std::chrono::steady_clock::now();
+    while (arena_.active() && window.pump()) {
+        if (window.resized()) renderer_->resize(window.width(), window.height());
+        const auto now = std::chrono::steady_clock::now();
+        const float dt = std::min(0.1f, std::chrono::duration<float>(now - previous).count());
+        previous = now;
+        bool keys[256]{};
+        if (window.focused()) {
+            for (int i = 0; i < 256; ++i) keys[i] = window.key_down(i);
+        }
+        ui::UiInput input;
+        input.keys = keys;
+        input.mouse_inside = window.cursor_position(&input.mouse_x, &input.mouse_y);
+        input.lmb = keys[key::LButton];
+        input.back_button = keys[key::RButton];
+        input.wheel = window.take_wheel();
+        PadState pads[kMaxPads]{};
+        pad_source().poll(pads);
+        for (const auto& pad : pads) {
+            if (window.focused() && pad.connected) {
+                input.pad = &pad;
+                if (pad.buttons || std::abs(pad.ly) > 12000) input.device = 1;
+                break;
+            }
+        }
+        const ui::Canvas canvas = ui::make_canvas(renderer_->width(), renderer_->height());
+        arena_.frame(dt, input, canvas, tokens_);
+        if (!arena_.active()) break;
+        const ui::Frame frame{tokens_, canvas, measure};
+        renderer_->clear_target(ground);
+        ui::ImageList art;
+        arena_.images(art, frame);
+        for (auto& image : art) image.port = true;
+        draw_images(art, canvas, FrameParams{});
+        ui::DrawList draw;
+        arena_.draw(draw, frame);
+        renderer_->draw_modern(draw, canvas);
+        renderer_->present();
+        std::this_thread::sleep_for(std::chrono::milliseconds(4));
+    }
+    window.set_menu_mode(false);
+    return arena_.character_choice();
 }
 
 bool ModernUiApp::open(ui::Cat cat) {
@@ -172,23 +270,76 @@ void ModernUiApp::set_arena_entries(std::vector<ArenaMenuEntry> entries, const F
 
 solo_arena::Launch ModernUiApp::take_arena() { return std::exchange(chosen_arena_, {}); }
 
+ArenaOnlineRequest ModernUiApp::take_online_request() { return std::exchange(online_request_, {}); }
+
+void ModernUiApp::update_arena_online(std::string status, std::string invitation, std::string same_computer_invitation,
+                                      int connected, int expected, bool ready, const solo_arena::Launch& preview) {
+    if (arena_online_.page() != ui::ArenaOnline::Page::Hosting && arena_online_.page() != ui::ArenaOnline::Page::Joining) return;
+    std::wstring details;
+    if (expected) details = std::to_wstring(connected) + L" / " + std::to_wstring(expected) + L" players";
+    const auto map = std::ranges::find(arena_entries_, preview.level, &ArenaMenuEntry::level);
+    if (map != arena_entries_.end()) details += L"  ·  " + arena_label(map->name_label);
+    const auto& scenarios = arena_scenarios();
+    const auto mode = std::ranges::find(scenarios, preview.rules.scenario, &ArenaMenuChoice::value);
+    if (preview.level != 0 && mode != scenarios.end()) details += L"  ·  " + arena_label(mode->name_label);
+    if (preview.level != 0) {
+        for (const int slot : solo_arena::kNetworkHumanSlots) {
+            const auto& player = preview.rules.roster[slot];
+            if (player.enabled && player.name_label) details += L"  ·  " + arena_label(player.name_label);
+        }
+    }
+    arena_online_.update(std::move(status), std::move(invitation), std::move(same_computer_invitation),
+                         std::move(details), ready);
+}
+
+bool ModernUiApp::choose_arena_online_character() {
+    auto characters = character_entries();
+    std::erase_if(characters, [](const auto& character) { return character.skin == 0; });
+    if (characters.empty()) return false;
+    online_character_ = true;
+    arena_.open_character_picker(std::move(characters));
+    arena_online_.show(ui::ArenaOnline::Page::Closed);
+    return true;
+}
+
+void ModernUiApp::finish_arena_online(std::string error) {
+    if (online_character_) {
+        online_character_ = false;
+        arena_.close();
+    }
+    if (!error.empty()) {
+        arena_online_.show(ui::ArenaOnline::Page::Error);
+        arena_online_.update(std::move(error), {}, {}, {}, false);
+        return;
+    }
+    arena_online_.show(ui::ArenaOnline::Page::Closed);
+    Menu_PortCloseArenaPicker();
+    front_.release_input();
+}
+
 ui::ArenaResults::Action ModernUiApp::take_arena_result_action() {
     return std::exchange(arena_result_action_, ui::ArenaResults::Action::None);
 }
 
+void ModernUiApp::open_arena_leave() { arena_leave_requested_ = true; }
+
+bool ModernUiApp::take_arena_leave() { return std::exchange(arena_leave_confirmed_, false); }
+
 bool ModernUiApp::active() const {
-    return arena_.active() || arena_results_active() || pause_.active() || fail_.active() || results_.active() || front_.active() || warning_.active();
+    return arena_.active() || arena_online_.active() || arena_results_active() || arena_leave_active() || pause_.active() || fail_.active() ||
+           results_.active() || front_.active() || warning_.active();
 }
 
 uint32_t ModernUiApp::hidden_2d() const {
     // O fim de missão pela morte deixa o HUD (só a cortina de sangue está nele); as outras telas cobrem todo o 2D do
     // jogo (num fracasso por objetivo o HUD ainda mostra a vida e a munição).
-    if (arena_.active() || arena_results_active() || pause_.active() || results_.active() || front_.active() || warning_.active()) return ~0u;
+    if (arena_.active() || arena_online_.active() || arena_results_active() || pause_.active() || results_.active() || front_.active() || warning_.active()) return ~0u;
     if (fail_.active()) return fail_.died() ? 1u << kMenuCamera : ~0u;
     return 0;
 }
 
-void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool arena_results_enabled) {
+void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool arena_results_enabled,
+                       ui::ArenaResults::Mode arena_results_mode) {
     const MmSnapshot s = MenuModern_Snapshot();
     // As telas seguem o menu aberto do jogo.
     const auto follow = [&](auto& screen, MmScreen which, auto open) {
@@ -208,6 +359,10 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
     front_.set_art(psi_2d_texture_slot(0x3000074) >= 0);
     front_.set_movie(movie_ && movie_loop_ && renderer_->movie_image() != nullptr);
     follow(front_, MmScreen::Front, [&] { front_.open(s); });
+    if (arena_end_notice_ && s.page == kMmFeMain && front_.active() && !front_.closing()) {
+        front_.notify(ui::widen(PcText_Utf8(*arena_end_notice_)));
+        arena_end_notice_.reset();
+    }
     // O aviso de controle desconectado: só desenho, o jogo cuida da volta (a fila não muda).
     if (s.screen == MmScreen::Warning) {
         if (!(warning_.active() && !warning_.closing()) && enabled && available_) warning_.open(s);
@@ -215,36 +370,23 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
         warning_.close();
     }
     arena_results_.follow(available_ && arena_results_enabled && s.screen == MmScreen::None && solo_arena::finished()
-                              ? &solo_arena::round() : nullptr);
+                              ? &solo_arena::round() : nullptr, arena_results_mode);
+    const bool open_arena_leave = std::exchange(arena_leave_requested_, false);
+    if (arena_results_mode == ui::ArenaResults::Mode::Solo || solo_arena::finished()) arena_leave_ = {};
     const bool resume_arena = arena_setup_resume_.level != 0 && s.page == kMmFeMain;
-    if (Menu_PortTakeArenaPickerRequest() || resume_arena) {
-        const auto from_label = [](uint32_t label) {
-            const char* value = label != 0 ? Txt_BindLabel(label, 0) : nullptr;
-            return value != nullptr ? ui::widen(value) : std::wstring{};
-        };
-        const auto entry = [&](uint32_t id, uint32_t name, uint32_t description, uint32_t image) {
-            std::wstring title = from_label(name);
-            if (title.empty()) {
-                wchar_t hash[9];
-                std::swprintf(hash, std::size(hash), L"%08x", id);
-                title = hash;
-            }
-            return ui::ArenaSetup::Entry{id, std::move(title), from_label(description), image};
-        };
-        std::vector<ui::ArenaSetup::Entry> maps, scenarios, characters;
+    if (Menu_PortTakeArenaPickerRequest()) arena_online_.show(ui::ArenaOnline::Page::Entry);
+    if (std::exchange(open_arena_setup_, false) || resume_arena) {
+        if (resume_arena) online_setup_ = false;
+        std::vector<ui::ArenaSetup::Entry> maps, scenarios;
         for (const auto& row : arena_entries_) {
-            auto arena = entry(row.level, row.name_label, row.description_label, row.image);
+            auto arena = arena_entry(row.level, row.name_label, row.description_label, row.image);
             if (const auto counts = arena_pickup_counts_.find(row.level); counts != arena_pickup_counts_.end()) {
                 arena.pickup_counts = counts->second;
             }
             maps.push_back(std::move(arena));
         }
-        for (const auto& row : arena_scenarios()) scenarios.push_back(entry(row.value, row.name_label, row.description_label, row.image));
-        for (const auto& row : arena_characters()) {
-            auto character = entry(row.value, row.name_label, row.description_label, row.image);
-            character.skin = row.skin;
-            character.name_label = row.name_label;
-            characters.push_back(std::move(character));
+        for (const auto& row : arena_scenarios()) {
+            scenarios.push_back(arena_entry(row.value, row.name_label, row.description_label, row.image));
         }
         // P_MPPLAYERMODS_Handler: rótulos em ordem de linhas da PickupMatrix.
         constexpr std::array<uint32_t, kPickupSets> names{0x1a0, 0x1a2, 0x1a4, 0x1a6, 0x1a8, 0x24f,
@@ -252,7 +394,7 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
         constexpr std::array<uint32_t, kPickupSets> descriptions{0x1a1, 0x1a3, 0x1a5, 0x1a7, 0x1a9, 0x250,
                                                                 0, 0, 0, 0, 0x1000327};
         std::vector<ui::ArenaSetup::Entry> weapon_sets;
-        for (uint32_t i = 0; i < names.size(); ++i) weapon_sets.push_back(entry(i, names[i], descriptions[i], 0));
+        for (uint32_t i = 0; i < names.size(); ++i) weapon_sets.push_back(arena_entry(i, names[i], descriptions[i], 0));
         ui::ArenaSetup::WeaponPreview preview{};
         if (weapon_set_preview_) {
             preview.sets.resize(kPickupSets + 1);
@@ -261,7 +403,7 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
                 uint32_t image = weapon_wheel_icon(klass);
                 if (renderer_->ui_image(image) == nullptr) image = pickup_thumbnail_key(klass);
                 if (renderer_->ui_image(image) == nullptr) image = 0;
-                return {from_label(weapon_def(klass)->name_label), image, int16_t(klass), Pickup_CanCustomizeWeapon(klass, 0)};
+                return {arena_label(weapon_def(klass)->name_label), image, int16_t(klass), Pickup_CanCustomizeWeapon(klass, 0)};
             };
             for (int set = 0; set < kRandomPickupSet; ++set) {
                 for (int slot = 0; slot < kPickupSlotsPerSet; ++slot) {
@@ -275,7 +417,7 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
                 if (!Pickup_CanCustomizeWeapon(klass, 1)) continue;
                 auto weapon = weapon_entry(klass);
                 // The two SG5 models share a HUD name. Label the Cloak and Dagger variant using its preset.
-                if (klass == 0x16) weapon.name += L" (" + from_label(names[9]) + L")";
+                if (klass == 0x16) weapon.name += L" (" + arena_label(names[9]) + L")";
                 if (!weapon.name.empty()) preview.catalog.push_back(std::move(weapon));
             }
             std::sort(preview.catalog.begin(), preview.catalog.end(), [](const auto& left, const auto& right) {
@@ -285,13 +427,14 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
         }
         // P_MPENVIROMODS_Handler: Near, Far, Random.
         ui::ArenaSetup::RespawnChoices respawn_choices{
-            entry(0, 0x1b0, 0x100002f, 0), entry(1, 0x1b1, 0x1000030, 0), entry(2, 0x1b2, 0x1000031, 0),
+            arena_entry(0, 0x1b0, 0x100002f, 0), arena_entry(1, 0x1b1, 0x1000030, 0),
+            arena_entry(2, 0x1b2, 0x1000031, 0),
         };
-        arena_.open(std::move(maps), std::move(scenarios), std::move(characters), std::move(weapon_sets),
-                    std::move(respawn_choices), std::exchange(arena_setup_resume_, {}), std::move(preview));
+        arena_.open(std::move(maps), std::move(scenarios), character_entries(), std::move(weapon_sets),
+                    std::move(respawn_choices), std::exchange(arena_setup_resume_, {}), std::move(preview), online_setup_);
         if (!arena_.active()) Menu_PortCloseArenaPicker();
     }
-    if (!active()) {
+    if (!active() && !open_arena_leave) {
         if (was_active_) {
             psiInput_SetModal(false);
             was_active_ = false;
@@ -310,8 +453,84 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
     ui_in.pad = psiInput_PlayerPad();
     ui_in.device = psiInput_ActiveDevice();
     const ui::Canvas cv = ui::make_canvas(renderer_->width(), renderer_->height());
+    if (open_arena_leave || arena_leave_active()) {
+        const ui::Frame frame{tokens_, cv, [this](const std::wstring& text, const ui::TextStyle& style) {
+                                  return renderer_->modern_measure(text, style);
+                              }};
+        if (open_arena_leave) {
+            const auto text = [](PcText label) { return ui::widen(PcText_Utf8(label)); };
+            arena_leave_.show(text(PcText::ArenaLeaveTitle), text(PcText::ArenaLeaveBody),
+                              {text(PcText::ArenaMainMenu), text(PcText::MdCancel)}, 1, frame);
+            arena_leave_nav_.reset();
+        }
+        auto& nav = arena_leave_nav_;
+        nav.read(ui_in, cv, dt, tokens_, true);
+        int focus = arena_leave_.focus;
+        if (nav.fire(ui::Nav::Left)) focus = 0;
+        if (nav.fire(ui::Nav::Right)) focus = 1;
+        const int hit = nav.inside ? arena_leave_.hit(nav.mx, nav.my) : -1;
+        if (hit >= 0 && (nav.moved || nav.pressed)) focus = hit;
+        if (focus != arena_leave_.focus) {
+            arena_leave_.focus = focus;
+            const auto& button = arena_leave_.button_rects[size_t(focus)];
+            arena_leave_.mark.move_to(button.x0, button.x1, button.y1, frame, true);
+        }
+        const bool cancel = nav.fire(ui::Nav::Back) || nav.back || nav.fire(ui::Nav::Start);
+        if (cancel || nav.fire(ui::Nav::Select) || (hit >= 0 && nav.pressed)) {
+            arena_leave_confirmed_ = !cancel && focus == 0;
+            arena_leave_ = {};
+        } else {
+            arena_leave_.update(dt);
+        }
+        psiInput_SetModal(true);
+        was_active_ = true;
+        return;
+    }
     if (arena_results_active()) {
         arena_result_action_ = arena_results_.frame(dt, ui_in, cv, tokens_);
+        psiInput_SetModal(true);
+        was_active_ = true;
+        return;
+    }
+    if (arena_online_.active()) {
+        using Action = ui::ArenaOnline::Action;
+        using Page = ui::ArenaOnline::Page;
+        switch (const auto action = arena_online_.frame(dt, ui_in, cv, tokens_)) {
+            case Action::Local:
+            case Action::Host:
+                online_setup_ = action == Action::Host;
+                open_arena_setup_ = true;
+                arena_online_.show(Page::Closed);
+                break;
+            case Action::Join:
+                arena_online_.show(Page::Join);
+                break;
+            case Action::Connect:
+                online_request_ = {.action = Action::Join, .code = arena_online_.code()};
+                arena_online_.show(Page::Joining);
+                break;
+            case Action::Back:
+                if (arena_online_.page() == Page::Entry) finish_arena_online();
+                else arena_online_.show(Page::Entry);
+                break;
+            case Action::Cancel:
+                online_request_ = {.action = action};
+                arena_online_.show(Page::Entry);
+                break;
+            case Action::Copy:
+                online_request_ = {.action = Action::Copy, .code = arena_online_.invitation()};
+                break;
+            case Action::CopySameComputer:
+                online_request_ = {.action = Action::Copy, .code = arena_online_.same_computer_invitation()};
+                break;
+            case Action::Paste:
+            case Action::Start:
+                online_request_ = {.action = action};
+                break;
+            case Action::Character:
+            case Action::None:
+                break;
+        }
         psiInput_SetModal(true);
         was_active_ = true;
         return;
@@ -329,8 +548,25 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
             }
         }
         if (!arena_.active()) {
-            Menu_PortCloseArenaPicker();
-            front_.release_input();
+            using Page = ui::ArenaOnline::Page;
+            using Action = ui::ArenaOnline::Action;
+            if (std::exchange(online_character_, false)) {
+                if (const auto character = arena_.character_choice()) {
+                    online_request_ = {.action = Action::Character, .character = *character};
+                    arena_online_.show(Page::Joining);
+                } else {
+                    online_request_ = {.action = Action::Cancel};
+                    arena_online_.show(Page::Entry);
+                }
+            } else if (chosen_arena_.level != 0 && online_setup_) {
+                online_request_ = {.action = Action::Host, .launch = std::exchange(chosen_arena_, {})};
+                arena_online_.show(Page::Hosting);
+            } else if (chosen_arena_.level != 0 || s.page != kMmFeMain) {
+                Menu_PortCloseArenaPicker();
+                front_.release_input();
+            } else {
+                arena_online_.show(Page::Entry);
+            }
         }
         psiInput_SetModal(true);
         was_active_ = true;
@@ -404,6 +640,18 @@ void ModernUiApp::draw(const std::vector<DrawItem>& overlay, const FrameParams& 
     const ui::Canvas cv = ui::make_canvas(renderer_->width(), renderer_->height());
     Renderer* r = renderer_;
     const ui::Measure measure = [r](const std::wstring& t, const ui::TextStyle& st) { return r->modern_measure(t, st); };
+    if (arena_online_.active()) {
+        ui::DrawList list;
+        arena_online_.draw(list, ui::Frame{tokens_, cv, measure});
+        renderer_->draw_modern(list, cv);
+        return;
+    }
+    if (arena_leave_active()) {
+        ui::DrawList list;
+        arena_leave_.draw(list, ui::Frame{tokens_, cv, measure});
+        renderer_->draw_modern(list, cv);
+        return;
+    }
     if (arena_results_active()) {
         ui::DrawList list;
         arena_results_.draw(list, ui::Frame{tokens_, cv, measure});
@@ -511,7 +759,7 @@ void ModernUiApp::draw_wheel(ui::WheelView view, const FrameParams& frame) {
 }
 
 bool ModernUiApp::mouse_active() const {
-    if (arena_.active() || arena_results_active()) return true;
+    if (arena_.active() || arena_online_.active() || arena_results_active() || arena_leave_active()) return true;
     if (pause_.active()) return pause_.mouse_active();
     if (fail_.active()) return fail_.mouse_active();
     if (results_.active()) return results_.mouse_active();
@@ -524,6 +772,7 @@ std::string ModernUiApp::describe() const {
     s += " | desenho " + (renderer_ != nullptr ? renderer_->modern_describe() : std::string("-"));
     s += " tokens " + tokens_status_;
     if (arena_.active()) s += "\n" + arena_.describe();
+    if (arena_online_.active()) s += "\narena_online page " + std::to_string(int(arena_online_.page()));
     if (arena_results_active()) s += "\narena_results focus " + std::to_string(arena_results_.focus());
     char bridge[256];
     MenuModern_Describe(bridge, sizeof(bridge));

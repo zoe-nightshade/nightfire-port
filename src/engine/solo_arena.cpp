@@ -411,18 +411,33 @@ obj_tag* agent_object(int slot) {
 }
 
 void record_death(int victim) {
-    const bool eliminated = match.eliminate(victim, killers[victim]);
-    if (eliminated) bots::record_death(victim, killers[victim]);
+    const int killer = killers[victim];
+    const bool eliminated = match.eliminate(victim, killer);
+    if (eliminated) bots::record_death(victim, killer);
     killers[victim] = kNoAgent;
     if (!eliminated) return;
     obj_tag* agent = agent_object(victim);
     if (match.goldeneye_game()) goldeneye::on_death(victim);
     else if (match.espionage_game()) espionage::drop_disc(victim, agent);
     else if (match.capture_the_flag()) ctf::drop_carried_flag(victim, agent);
+    // As mensagens de baixa do jogo (o texto do disco): quem matou vê "Killed %s" (0x0200004d) e o suicídio é
+    // "%s eliminated self" (0x0200004e). O jogo só mostra a cada um as próprias baixas; as dos outros participantes
+    // são texto do PC ("%s killed %s"), e uma morte sem autor (queda, cenário) continua "%s died".
     if (victim == local_human()) return;
     char* message = Txt_GetStringFromHeap(0);
     if (message == nullptr) return;
-    std::snprintf(message, kStringHeapSize, PcText_Get(PcText::ArenaAgentDied), agent_name(victim));
+    const char* format = nullptr;
+    if (killer == victim) {
+        format = Txt_BindLabel(0x0200004eu, 0);
+        if (format != nullptr) std::snprintf(message, kStringHeapSize, format, agent_name(victim));
+    } else if (killer == local_human()) {
+        format = Txt_BindLabel(0x0200004du, 0);
+        if (format != nullptr) std::snprintf(message, kStringHeapSize, format, agent_name(victim));
+    } else if (valid_slot(killer) && match.participates(killer)) {
+        format = PcText_Get(PcText::ArenaAgentKilled);
+        std::snprintf(message, kStringHeapSize, format, agent_name(killer), agent_name(victim));
+    }
+    if (format == nullptr) std::snprintf(message, kStringHeapSize, PcText_Get(PcText::ArenaAgentDied), agent_name(victim));
     Text_AddMsg(int8_t(local_human()), 0, 1, message, 0, 180);
 }
 
@@ -479,6 +494,18 @@ void configure(const Rules& settings) {
 }
 const Rules& rules() { return match_rules; }
 
+void prepare_seeded_load() {
+    if (!ResetMap_IsSoloArena() || !match_rules.seed) return;
+    // O gerador tem duas cadeias. Cada metade da seed começa como um estado não nulo.
+    const uint32_t seed = *match_rules.seed;
+    SEED_X = (seed & 0xffffu) + 1;
+    SEED_Y = (seed >> 16) + 1;
+    GameState.frame = 0;
+    GameState.ticks = 0;
+    GameState.video_frames = 0;
+    GS_SetRefreshRate(60, 60);
+}
+
 void register_spawn(const _VECTOR& pos, const _VECTOR& rot, uint16_t group) {
     // Arena usa os dois grupos de equipe e os pontos neutros. O grupo 2 é ignorado pelo original.
     if (group == 2 || spawn_count >= kMaxSpawnPoints) return;
@@ -492,6 +519,12 @@ int local_human() { return presented_human; }
 
 void set_local_human(int slot) {
     if (human_slot(slot)) presented_human = slot;
+}
+
+const HumanControlOptions* human_control_options(int slot) {
+    if (!ResetMap_IsSoloArena() || !human_slot(slot)) return nullptr;
+    const auto& options = match_rules.human_controls[slot];
+    return options ? &*options : nullptr;
 }
 
 bool session_started() { return started && ResetMap_IsSoloArena(); }

@@ -162,6 +162,7 @@ void on_death(int slot) {
 
 const obj_tag* key_object(int half) { return strike_target == kNoAgent ? keys[half].object : nullptr; }
 int carrier(int half) { return keys[half].holder; }
+StrikeState strike_state() { return {strike_target, strike_team, strike_ticks, strike_effect}; }
 bool team_holds(Team team, int half) {
     return keys[half].holder != kNoAgent && round().teams[keys[half].holder] == team;
 }

@@ -15,6 +15,7 @@
 #include "engine/game.h"
 #include "engine/gameflow.h"
 #include "engine/gamestate.h"
+#include "engine/input.h"
 #include "engine/menu.h"
 #include "engine/menu_dossier.h"
 #include "engine/player.h"
@@ -196,15 +197,21 @@ bool weapon_wheel_can_select(obj_tag* player) {
     return (anim->flags & 1) == 0;
 }
 
-bool weapon_wheel_select(obj_tag* player, int8_t weapon) {
+namespace {
+
+bool can_select_weapon(obj_tag* player, int8_t weapon) {
     if (!weapon_wheel_can_select(player)) return false;
     BLData* b = bloke(player);
+    return uint8_t(weapon) < kWeaponSlots && b->weapons[weapon_def(weapon)->klass].have != 0 &&
+           Player_WeaponHasAmmo(b, weapon);
+}
+
+}  // namespace
+
+bool weapon_wheel_select(obj_tag* player, int8_t weapon) {
+    if (!can_select_weapon(player, weapon)) return false;
+    BLData* b = bloke(player);
     ANIMOBJ_tag* anim = anim_of(player);
-    // Só uma arma que o jogador tem e pode usar (uma escolha esperando pode atravessar uma troca de fase).
-    if (uint8_t(weapon) >= kWeaponSlots || b->weapons[weapon_def(weapon)->klass].have == 0 ||
-        !Player_WeaponHasAmmo(b, weapon)) {
-        return false;
-    }
     const int8_t w = anim->weapon;
     if (weapon == w) {
         anim->next_weapon = w;  // a da mão: desfaz uma troca pedida e ainda não começada
@@ -314,7 +321,9 @@ void WeaponWheel::frame(float dt, bool held, float mouse_dx, float mouse_dy, flo
     }
     was_held_ = held;
     if (g_pending >= 0) {
-        if (player != nullptr && weapon_wheel_select(player, g_pending)) {
+        const bool arena = ResetMap_IsSoloArena();
+        if (arena ? can_select_weapon(player, g_pending) : weapon_wheel_select(player, g_pending)) {
+            if (arena) Input_QueueWeapon(bloke(player)->player, g_pending);
             last_choice_ = g_pending;
             ++choices_;
             g_pending = -1;

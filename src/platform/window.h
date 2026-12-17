@@ -10,6 +10,7 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace nf {
 
@@ -67,6 +68,8 @@ public:
     bool key_down(int key) const;
     // Teclas pressionadas desde a última chamada (borda de subida).
     bool key_pressed(int key);
+    std::string clipboard_text() const;
+    bool set_clipboard_text(std::string_view text) const;
 
     // O backend (window_win32.cpp): o estado só do sistema e a função de janela.
     struct Native;

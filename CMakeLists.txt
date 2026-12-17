@@ -123,6 +123,7 @@ endif()
 # confere que nada do sistema aparece fora deles).
 add_library(nf_platform STATIC
     src/platform/pending.cpp
+    src/platform/tcp_endpoint.cpp
     src/platform/psi.cpp
     src/platform/psi_file.cpp
     src/platform/psi_woman.cpp
@@ -275,6 +276,7 @@ add_library(nf_engine STATIC
     src/engine/view.cpp
     src/engine/player.cpp
     src/engine/solo_arena.cpp
+    src/engine/arena_hash.cpp
     src/engine/arena_bots.cpp
     src/engine/arena_objective.cpp
     src/engine/arena_assault.cpp
@@ -409,6 +411,7 @@ add_library(nf_ui_modern STATIC
     src/ui/modern_end.cpp
     src/ui/modern_front.cpp
     src/ui/arena_setup.cpp
+    src/ui/arena_online.cpp
     src/ui/arena_results.cpp
     src/ui/modern_dossier.cpp
     src/ui/modern_wheel.cpp
@@ -471,20 +474,92 @@ endif()
 # (logo abaixo).
 set(NF_APP_SOURCES
     src/app/app_main.cpp
+    src/app/tcp_arena.cpp
+    src/app/localhost_duel.cpp
     src/render/runtime_gfx.cpp
     src/render/ui_hd_app.cpp
     src/render/ui_hd_game.cpp
     src/render/ui_modern_app.cpp
     src/render/setup_app.cpp
 )
+add_library(nf_arena_net STATIC src/net/arena_assets.cpp src/net/arena_protocol.cpp src/net/arena_session.cpp
+    src/net/arena_invite.cpp src/net/arena_stun.cpp)
+target_include_directories(nf_arena_net PUBLIC src)
+target_link_libraries(nf_arena_net PRIVATE nf_platform)
+target_compile_options(nf_arena_net PRIVATE ${NF_OPTIONS})
+
+# Fingerprint shared simulation source, including local edits. Normalize
+# checkout line endings so the same source has the same ID on every platform.
+file(GLOB_RECURSE NF_ARENA_SIM_FILES CONFIGURE_DEPENDS LIST_DIRECTORIES FALSE RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+    src/engine/* src/game/* src/data/* src/core/* src/net/* src/platform/* src/app/*)
+list(FILTER NF_ARENA_SIM_FILES INCLUDE REGEX "[.](c|cpp|h|inc|mm|asm)$")
+list(APPEND NF_ARENA_SIM_FILES CMakeLists.txt)
+list(SORT NF_ARENA_SIM_FILES)
+set(NF_ARENA_SIM_MANIFEST "")
+foreach(NF_ARENA_SIM_FILE IN LISTS NF_ARENA_SIM_FILES)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NF_ARENA_SIM_FILE}")
+    file(READ "${NF_ARENA_SIM_FILE}" NF_ARENA_SIM_SOURCE)
+    string(REPLACE "\r\n" "\n" NF_ARENA_SIM_SOURCE "${NF_ARENA_SIM_SOURCE}")
+    string(SHA256 NF_ARENA_SIM_DIGEST "${NF_ARENA_SIM_SOURCE}")
+    string(APPEND NF_ARENA_SIM_MANIFEST "${NF_ARENA_SIM_FILE}=${NF_ARENA_SIM_DIGEST}\n")
+endforeach()
+string(SHA256 NF_ARENA_SIM_ID "${NF_ARENA_SIM_MANIFEST}")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/arena_build_id.h"
+    CONTENT "#pragma once\n#define NF_ARENA_SIM_ID \"${NF_ARENA_SIM_ID}\"\n")
 if(NOT NF_HEADLESS)
+enable_language(C)
+include(FetchContent)
+FetchContent_Declare(enet
+    URL https://codeload.github.com/lsalzman/enet/tar.gz/refs/tags/v1.3.18
+    URL_HASH SHA256=28603c895f9ed24a846478180ee72c7376b39b4bb1287b73877e5eae7d96b0dd
+)
+FetchContent_MakeAvailable(enet)
+target_include_directories(enet INTERFACE "${enet_SOURCE_DIR}/include")
+if(WIN32)
+    target_link_libraries(enet PUBLIC winmm ws2_32)
+endif()
+set(UPNPC_BUILD_SHARED OFF)
+set(UPNPC_BUILD_TESTS OFF)
+set(UPNPC_BUILD_SAMPLE OFF)
+set(UPNPC_NO_INSTALL ON)
+FetchContent_Declare(miniupnpc
+    URL https://miniupnp.tuxfamily.org/files/miniupnpc-2.3.5.tar.gz
+    URL_HASH SHA256=b9a1e57233216c5f62572de6d628e73e910f50cdb71e9c0eb89b169ce154d256
+)
+FetchContent_Declare(natpmp
+    URL https://miniupnp.tuxfamily.org/files/libnatpmp-20230423.tar.gz
+    URL_HASH SHA256=0684ed2c8406437e7519a1bd20ea83780db871b3a3a5d752311ba3e889dbfc70
+    SOURCE_SUBDIR unused
+)
+FetchContent_MakeAvailable(miniupnpc natpmp)
+add_library(nf_natpmp STATIC "${natpmp_SOURCE_DIR}/natpmp.c" "${natpmp_SOURCE_DIR}/getgateway.c")
+target_include_directories(nf_natpmp PUBLIC "${natpmp_SOURCE_DIR}")
+if(WIN32)
+    target_sources(nf_natpmp PRIVATE "${natpmp_SOURCE_DIR}/wingettimeofday.c")
+    target_compile_definitions(nf_natpmp PUBLIC NATPMP_STATICLIB)
+    target_link_libraries(nf_natpmp PRIVATE ws2_32 iphlpapi)
+endif()
+target_sources(nf_platform PRIVATE src/platform/tcp_socket.cpp src/platform/arena_tcp_wire.cpp)
+target_sources(nf_arena_net PRIVATE src/platform/arena_enet_wire.cpp src/platform/arena_port_mapping.cpp)
+target_link_libraries(nf_arena_net PRIVATE enet libminiupnpc-static nf_natpmp)
+if(WIN32)
+    target_link_libraries(nf_arena_net PRIVATE bcrypt)
+endif()
+add_executable(nf_arena_probe tools/nf_arena_probe.cpp)
+target_link_libraries(nf_arena_probe PRIVATE nf_arena_net)
+target_compile_options(nf_arena_probe PRIVATE ${NF_OPTIONS})
+
 add_executable(nightfire WIN32
     ${NF_APP_SOURCES}
     ${NF_RENDER_BACKEND}
     ${NF_APP_ENTRY}
     ${NF_EXE_SOURCES}
 )
-target_link_libraries(nightfire PRIVATE nf_data nf_ui_hd nf_ui_modern nf_frame_interp ${NF_RENDER_LIBS})
+target_link_libraries(nightfire PRIVATE nf_data nf_ui_hd nf_ui_modern nf_frame_interp nf_arena_net ${NF_RENDER_LIBS})
+target_include_directories(nightfire PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+if(WIN32)
+    target_link_libraries(nf_platform PUBLIC ws2_32)
+endif()
 target_compile_definitions(nightfire PRIVATE NF_PORT_BUILD="${NF_GIT_HASH}")
 # A versão de 64 bits grava nightfire64.pdb: no zip de lançamento (tools/make_release.py) as duas ficam na mesma pasta,
 # nightfire.exe com nightfire.pdb e nightfire64.exe com nightfire64.pdb (o relatório de falhas acha o PDB pelo nome).
@@ -553,6 +628,7 @@ endif()
 if(NF_HEADLESS AND NOT WIN32)
     add_library(nf_app_check OBJECT ${NF_APP_SOURCES} src/render/renderer_null.cpp)
     target_link_libraries(nf_app_check PRIVATE nf_data nf_ui_hd nf_ui_modern nf_frame_interp)
+    target_include_directories(nf_app_check PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     target_compile_definitions(nf_app_check PRIVATE NF_PORT_BUILD="${NF_GIT_HASH}")
     target_compile_options(nf_app_check PRIVATE ${NF_OPTIONS})
 endif()
@@ -650,6 +726,8 @@ add_executable(nf_tests
     tests/test_hud.cpp
     tests/test_menu.cpp
     tests/test_input.cpp
+    tests/test_arena_session.cpp
+    tests/test_arena_online.cpp
     tests/test_pc_options.cpp
     tests/test_ui_hd.cpp
     tests/test_modern_ui.cpp
@@ -683,7 +761,7 @@ endif()
 # Os testes das missões de carro (tests/test_driving_*.cpp) entram sozinhos.
 file(GLOB NF_DRV_TESTS CONFIGURE_DEPENDS tests/test_driving_*.cpp)
 target_sources(nf_tests PRIVATE ${NF_DRV_TESTS})
-target_link_libraries(nf_tests PRIVATE nf_data nf_ui_hd nf_ui_modern nf_frame_interp nf_drv nf_vector)
+target_link_libraries(nf_tests PRIVATE nf_data nf_ui_hd nf_ui_modern nf_frame_interp nf_drv nf_vector nf_arena_net)
 # Os testes da camada HD leem o hd_ui/map.json do repositório.
 target_compile_definitions(nf_tests PRIVATE NF_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(nf_tests PRIVATE ${NF_OPTIONS})

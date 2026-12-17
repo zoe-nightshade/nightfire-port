@@ -4,6 +4,7 @@
 #include <cmath>
 #include <numbers>
 
+#include "engine/anim.h"
 #include "engine/bullet.h"
 #include "engine/collide.h"
 #include "engine/explode.h"
@@ -93,6 +94,17 @@ void release(obj_tag* car, bool restoring_player) {
     Player_SetCamMode(b, 0);
     Player_ChangeSubState(player, b->prev_substate);
     Player_Enable(player, nullptr, 0);
+    if (b->health > 0.0f) {
+        ANIMOBJ_tag* anim = anim_of(player);
+        // Player_WeaponNone guardou a arma anterior ao assumir o veículo.
+        const int8_t previous = anim->prev_weapon;
+        if (unsigned(previous) < kWeaponSlots && previous != kWeaponNone &&
+            b->weapons[weapon_def(previous)->klass].have != 0) {
+            anim->next_weapon = previous;
+        } else {
+            Player_GetBestWeapon(player);
+        }
+    }
     glb_viewer[b->player]->cel = nullptr;
     Camera_CalcViewAngles(b->player, 1.0471976f);
 }
@@ -131,10 +143,13 @@ void move(obj_tag* car, float forward, float strafe, float rise) {
     constexpr float radius = 0.25f;
     const float s = std::sin(v.heading);
     const float c = std::cos(v.heading);
+    // O avanço do helicóptero segue o mesmo eixo de mira da câmera.
+    const float pitch = v.helicopter ? v.pitch : 0.0f;
+    const float horizontal = std::cos(pitch) * forward;
     _VECTOR next = car->pos;
-    next.x += s * forward + c * strafe;
-    next.z += c * forward - s * strafe;
-    next.y += rise;
+    next.x += s * horizontal + c * strafe;
+    next.z += c * horizontal - s * strafe;
+    next.y += rise - std::sin(pitch) * forward;
     if (!v.helicopter) {
         _VECTOR floor = next;
         floor.y += 0.3f;
@@ -270,10 +285,12 @@ void Car_Update(obj_tag* car) {
     const float steer = Input_Actionf(player, kActStrafe, kActionDown);
     const float turn = Input_Actionf(player, kActTurn, kActionDown);
     const float look = Input_Actionf(player, kActLookY, kActionDown);
+    float mouse_yaw, mouse_pitch;
+    Input_TakeLook(player, &mouse_yaw, &mouse_pitch, false, 1.0f);
     constexpr float turn_period = 2.0f * std::numbers::pi_v<float>;
-    v.heading = std::remainder(v.heading - (v.helicopter ? turn : steer) * (0.045f * dt), turn_period);
-    v.aim_yaw = std::remainder(v.aim_yaw - turn * (0.032f * dt), turn_period);
-    v.pitch = std::clamp(v.pitch - look * (0.024f * dt), -0.65f, 0.45f);
+    v.heading = std::remainder(v.heading - (v.helicopter ? turn : steer) * (0.045f * dt) + (v.helicopter ? mouse_yaw : 0.0f), turn_period);
+    v.aim_yaw = std::remainder(v.aim_yaw - turn * (0.032f * dt) + mouse_yaw, turn_period);
+    v.pitch = std::clamp(v.pitch - look * (0.024f * dt) - mouse_pitch, -0.65f, 0.45f);
     v.rotor = std::remainder(v.rotor + dt * 0.75f, turn_period);
     const float forward = Input_Actionf(player, kActForward, kActionDown) * (v.helicopter ? 0.10f : 0.075f) * dt;
     const float strafe = v.helicopter ? steer * 0.08f * dt : 0.0f;
@@ -338,4 +355,11 @@ void Car_PositionCamera(obj_tag* car, viewer_tag* view) {
 CarAmmo Car_GetAmmo(const obj_tag* car) {
     const auto& v = *static_cast<const Vehicle*>(car->data);
     return {v.rockets, int(v.heat)};
+}
+
+CarMatchState Car_GetMatchState(const obj_tag* car) {
+    const auto& v = *static_cast<const Vehicle*>(car->data);
+    return {v.helicopter, nf::solo_arena::agent_slot(v.operator_obj), v.attacker_slot,
+            v.heading, v.aim_yaw, v.pitch, v.health, v.cooldown, v.rocket_cooldown,
+            v.heat, v.rockets, v.overheated, v.respawn};
 }

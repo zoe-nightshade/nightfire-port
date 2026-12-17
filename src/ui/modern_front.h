@@ -104,6 +104,7 @@ public:
     int dialog_focus() const { return dialog_.focus; }
     bool options_open() const { return opts_ != OptsFrom::None; }
     const std::wstring& toast() const { return toast_.text; }
+    void notify(const std::wstring& message) { toast_.show(message); }
     Rect row_rect(int i) const;     // a linha i da vista (BigMenu no menu principal)
     Rect key_rect(int i) const;     // a tecla i da grade (na ordem da grade)
     int key_count() const { return int(key_rects_.size()); }

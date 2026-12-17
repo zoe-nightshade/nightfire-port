@@ -91,6 +91,7 @@ const obj_tag* dish_object(int index) {
 }
 
 Team owner(int index) { return dish_object(index) != nullptr ? dishes[index].team : Team::None; }
+int captured_by(int index) { return dish_object(index) != nullptr ? dishes[index].captured_by : kNoAgent; }
 
 uint32_t colour(Team team) {
     switch (team) {
@@ -116,6 +117,11 @@ void update(Round& match, float ticks) {
 
 bool can_touch_dish(obj_tag* agent, const obj_tag* dish) {
     return objective::touches(agent, dish, kTouchRadius, 1.75f);
+}
+
+BotGoalState bot_goal_state(int slot) {
+    const auto& goal = goals[bot_index(slot)];
+    return {goal.dish, goal.retry_after};
 }
 
 obj_tag* bot_goal(int slot, bool defend) {

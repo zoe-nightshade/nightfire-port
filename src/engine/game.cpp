@@ -60,6 +60,7 @@ void Game_Run() {
         Camera_UpdateAll();
     }
     psiPostGame_Run();
+    Input_FinishTick();
 }
 
 // [decomp] 0x001c7e78 bootup_bootup

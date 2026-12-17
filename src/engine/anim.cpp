@@ -29,6 +29,7 @@
 #include "engine/modules.h"
 #include "engine/player.h"
 #include "engine/resetmap.h"
+#include "engine/solo_arena.h"
 #include "engine/view.h"
 #include "engine/vecmath.h"
 #include "platform/pending.h"
@@ -47,6 +48,11 @@ ANIMSCRIPT_tag* Glb_pCurrentScript = nullptr;
 uint8_t ReverseFlag = 0;
 
 namespace {
+bool simulation_pose_is_close(obj_tag* obj, uint32_t limit) {
+    // A pose dos participantes define a origem dos tiros e os pontos de colisão.
+    return nf::solo_arena::agent_slot(obj) != nf::solo_arena::kNoAgent || AnimObjectIsClose(obj, limit);
+}
+
 uint32_t AnimTagTimeStamp = 0;
 uint32_t AnimScriptTimeStamp = 0;
 uint8_t Glb_AnimPostLoadDone = 0;
@@ -635,13 +641,7 @@ void AnimFrameBlend(obj_tag* obj, void* out, void* a, void* b, uint32_t bones, f
     auto* pb = static_cast<uint8_t*>(b);
     const uint32_t q = bones * 0x10;
     const int32_t exact = t == 0.0f ? -1 : (t == 1.0f ? 1 : 0);
-    bool precise = true;
-    if (ScriptCam == 0) {
-        const uint8_t* c = anim_of(obj)->closeness;
-        uint8_t m = c[0];
-        for (int i = 1; i < 4; ++i) m = c[i] < m ? c[i] : m;
-        precise = m < 0xf1;
-    }
+    const bool precise = simulation_pose_is_close(obj, 0xf0);
     const auto lerp = [&](float va, float vb) {
         const float d = vb - va;
         const float v = va + d * t;
@@ -762,13 +762,7 @@ void AnimSeqTick(obj_tag* obj, void* state, ANIMSCRIPT_tag* s, ANIMSEQ_tag* seq)
     }
     if (seq->callback == nullptr) {
         if ((seq->flags & 8) != 0) {
-            bool near = true;
-            if (ScriptCam == 0) {
-                uint8_t m = anim->closeness[0];
-                for (int i = 1; i < 4; ++i) m = anim->closeness[i] < m ? anim->closeness[i] : m;
-                near = m < 0xd;
-            }
-            if (near) AnimFrameCopy(seq->frame, seq, nullptr, seq->frame_pos);
+            if (simulation_pose_is_close(obj, 0xc)) AnimFrameCopy(seq->frame, seq, nullptr, seq->frame_pos);
             return;
         }
         const float t = (s->flags & 0x10000u) == 0 ? seq->frame_pos - float(int32_t(seq->frame_pos)) : 0.0f;
@@ -1746,7 +1740,7 @@ void AnimFrameResolve(obj_tag* obj, void* state) {
             }
         }
     }
-    if (skin->n_morphs != 0 && AnimObjectIsClose(obj, 0xc)) AnimFacialBlend(obj, state, skin);
+    if (skin->n_morphs != 0 && simulation_pose_is_close(obj, 0xc)) AnimFacialBlend(obj, state, skin);
     if (anim->pose_fn != nullptr) {
         const uint32_t bones = pSkeletons[skin->skeleton]->bone_count;
         anim->pose_fn(obj, state, bones, anim->frame, anim->frame + bones * 0x10);
@@ -1934,7 +1928,9 @@ uint32_t AnimObjectUpdate(obj_tag* obj) {
         Glb_InvSkinScale[1] = 1.0f / Glb_SkinScale[1];
     }
     ScriptFootstepType = 0;
-    if (skin->n_morphs != 0 && (anim->anim_flags & 2) != 0 && AnimObjectIsClose(obj, 0xc)) AnimFacialUpdate(obj, state);
+    if (skin->n_morphs != 0 && (anim->anim_flags & 2) != 0 && simulation_pose_is_close(obj, 0xc)) {
+        AnimFacialUpdate(obj, state);
+    }
     for (ANIMSCRIPT_tag* s = anim->scripts; s != nullptr;) {
         if (s->data != nullptr && (s->flags & 0x10000000u) == 0) {
             Glb_bScriptDeleted = 0;
@@ -2016,7 +2012,9 @@ uint32_t AnimObjectUpdate(obj_tag* obj) {
         anim->anim_flags &= 0xfffffffbu;
         psiBuildMatrixPalette(obj, state, 0);
     }
-    if (obj->type == 3) psiBuildMatrixPalette(obj, state, 0);
+    if (obj->type == 3 || nf::solo_arena::agent_slot(obj) != nf::solo_arena::kNoAgent) {
+        psiBuildMatrixPalette(obj, state, 0);
+    }
     if (skin->n_discrete != 0) {
         psiBuildMatrixPalette(obj, state, 0);
         for (uint32_t i = 0; i < skin->n_discrete; ++i) {
@@ -2066,13 +2064,7 @@ float AnimObjectInitialPose(obj_tag* obj) {
 // Divergência: com o alvo nulo (o original leria o endereço 0), não acompanha (conta em g_anim_face_guards).
 void AnimObjectHeadTrack(obj_tag* obj, void* state, quaternion_tag* world, MATRIX* bones, uint32_t bone) {
     ANIMOBJ_tag* anim = anim_from_state(state);
-    (void)obj;
-    if (ScriptCam == 0) {
-        const uint8_t* c = anim->closeness;
-        uint8_t m = c[0];
-        for (int i = 1; i < 4; ++i) m = c[i] < m ? c[i] : m;
-        if (0x20 < m) return;
-    }
+    if (!simulation_pose_is_close(obj, 0x20)) return;
     if ((anim->anim_flags & 0x180u) != 0) anim->anim_flags &= ~0x10u;
     MATRIX* head = &bones[bone];
     _VECTOR* pos = &row3(*head);
@@ -2217,12 +2209,7 @@ void AnimObjectAimAt(obj_tag* obj, void* state, quaternion_tag* world, MATRIX* b
     if (g_anim_aim_off) return;
     ANIMOBJ_tag* anim = anim_from_state(state);
     anim->anim_flags &= 0xffff8fffu;
-    if (ScriptCam == 0) {
-        const uint8_t* c = anim_of(obj)->closeness;
-        uint8_t m = c[0];
-        for (int i = 1; i < 4; ++i) m = c[i] < m ? c[i] : m;
-        if (0xfe < m) return;
-    }
+    if (!simulation_pose_is_close(obj, 0xfe)) return;
     const uint32_t flags = anim->anim_flags;
     uint32_t mode = (flags & 0x80u) != 0 ? 1u : 0u;
     anim->anim_flags = flags | 0x100u;

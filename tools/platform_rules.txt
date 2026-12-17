@@ -30,6 +30,9 @@ src/*_posix.h
 src/*_macos.cpp
 src/*_macos.h
 src/*_macos.mm
+# Backend TCP compartilhado pelo POSIX e pelo Winsock.
+src/platform/tcp_socket.cpp
+src/platform/arena_enet_wire.cpp
 # O renderizador do macOS (etapa 3d; docs/port.md, "macOS: o renderizador Metal").
 src/*_metal.mm
 src/*_metal.h
@@ -43,6 +46,8 @@ tests/*_d2d.cpp
 # Os cabeçalhos do sistema e das APIs do Windows.
 include windows.h
 include windowsx.h
+include winsock2.h
+include ws2tcpip.h
 include winioctl.h
 include d3d*
 include dxgi*

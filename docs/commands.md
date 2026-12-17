@@ -6,6 +6,8 @@ _Moved verbatim out of `AGENTS.md` so that file stays short. English on purpose 
 Portuguese docs rule, as for AGENTS.md itself). Section names below are cited from code comments and other docs;
 `docs/README.md` maps every name to its file._
 
+The [Arena guide](solo-arena-plan.md#developer-notes) lists commands for local and network matches, deterministic tick checks, and the standalone connectivity probe.
+
 ```bash
 # Release build into build/Release (CMake + Ninja). From Git Bash, go through PowerShell:
 powershell.exe -NoProfile -Command "& cmd.exe /c '\"C:\Projects\Nightifire Port\build.bat\" Release'"

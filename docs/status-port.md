@@ -12,11 +12,36 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   and match options. The map, scenario, and character entries come from the PS2 disc. The playable solo Arena
   path supports up to four bots from the disc’s roster, spawn rules, health settings, a score limit, damage
   modifiers, weapon sets, grapple, and the console radar and kill/death counters. Seven arenas support bots and Ravine
-  opens for exploration. Restart and Quit work after the round ends. See the
+  opens for exploration. Confirming a bot's character enables the slot, and leaving its settings returns to the bot list.
+  Randomize bots fills all four slots and divides them evenly in team modes. Restart and Quit work after the round ends. See the
   [Arena setup guide](docs/solo-arena-plan.md#multiplayer-setup) for player instructions and open issues.
 - Arena participant model: four stable human slots and four bot slots, explicit teams, shared player lifecycle,
   and a separate local presentation slot. The regular setup menu configures one human. The disc-backed participant
   probe (`nf_loader_check <disc> --arena-participants`) exercises multiple human bodies with scripted input.
+  On Skyrail it also checks that bots defend from within the hill and can take damage there from Militek grenades.
+  The mini-helicopter check verifies forward and reverse travel along the camera's pitch.
+- Arena tick input: a full roster can receive gameplay input for each tick. The participant probe records
+  device input and replays movement and weapon changes with a different local camera. Seeded match loading
+  and `tools/check_arena_ticks.py` support cross-process checks of a duel, Capture the Flag, a full eight-participant
+  Arena match, Protection through a round reset, and a mini-tank through firing and respawn. The game loop can
+  wait for a complete tick from `ArenaTickBuffer` before advancing arena simulation. Seeded matches use a fixed
+  60 Hz step and shared aiming projection, with optional per-human gameplay controls in the match rules.
+- Network Arena: `--arena-host <port|IPv4:port>` and `--arena-join <port|IPv4:port>` start a match over TCP.
+  Add `--arena-transport enet` on each peer to use reliable UDP with the same setup and session.
+  The Modern Multiplayer menu offers direct online hosting and joining by invitation. It uses leased
+  UDP mappings, same-socket STUN, and the existing match setup and character picker.
+  Invitations fit in 16 Base32 characters and use a rate-limited 24-bit lobby token.
+  The host lobby offers a separate same-computer invitation using the local UDP port.
+  The standalone `nf_arena_probe` target tests a two-code UDP exchange and ENet handshake without game data.
+  See the [probe instructions](docs/solo-arena-plan.md#two-code-udp-connectivity-probe) for the two-network test.
+  A bare port uses loopback. The host can set `--arena-players` to two, three, or four and relays messages between guests.
+  Each app checks the shared setup and verifies initial, periodic, and final state hashes.
+  The bot component includes inventory, decision timers, pickup targets, and revenge state between lives.
+  The objective and world components cover Uplink credit, strike script timing, destructible health, and mounted weapons.
+  Rematches require a verified result and every player's agreement. Protocol deadlines cover startup,
+  required input and sends, simulation progress, and checkpoints while the rematch vote stays open.
+  Round diagnostics measure local capture-to-simulation latency, input lead, schedule lag and recovery, and tick time.
+  `tools/check_localhost_arena.py --players 4` compares desktop traces across two rounds and checks the return to the main menu.
 - Formats: `FILES.BIN`, level packs, map items, textures, static and skinned geometry, placement,
   object types, skeletons, skins, animation sequences, loadable sections (NIS cutscenes), level catalog.
 - Exporters: levels, characters (with skeleton), animation libraries to glTF; web viewer.

@@ -20,3 +20,21 @@ struct CarAmmo {
 };
 
 CarAmmo Car_GetAmmo(const obj_tag* car);
+
+struct CarMatchState {
+    bool helicopter;
+    int driver;
+    int attacker;
+    float heading;
+    float aim_yaw;
+    float pitch;
+    float health;
+    float cooldown;
+    float rocket_cooldown;
+    float heat;
+    int rockets;
+    bool overheated;
+    float respawn;
+};
+
+CarMatchState Car_GetMatchState(const obj_tag* car);

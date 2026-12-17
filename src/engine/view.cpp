@@ -372,9 +372,11 @@ void Camera_CalcViewAngles(uint16_t index, float fov) {
     for (int i = 0; i < 4; ++i) {
         if (glb_viewer[i] != nullptr) ++cameras;
     }
-    const uint32_t bits = DrawInfo[1] == 0 ? 0x3faaaaabu : 0x3fe38e39u;
+    const bool arena = ResetMap_IsSoloArena();
+    const bool widescreen = DrawInfo[1] != 0 || (arena && nf::solo_arena::rules().seed.has_value());
+    const uint32_t bits = widescreen ? 0x3fe38e39u : 0x3faaaaabu;
     std::memcpy(&v->aspect, &bits, 4);
-    if (!ResetMap_IsSoloArena() && cameras == 2) v->aspect = DrawInfo[0] == 1 ? v->aspect * 0.5f : v->aspect + v->aspect;
+    if (!arena && cameras == 2) v->aspect = DrawInfo[0] == 1 ? v->aspect * 0.5f : v->aspect + v->aspect;
     const float t = nf::fm::tan(fov * 0.5f);
     const float a = 0.2f - MAX_VIEW_CONE;
     const float b = MAX_VIEW_CONE + 0.2f;
@@ -531,6 +533,7 @@ void Camera_Update(uint16_t index) {
     if (v->updater != nullptr && v->follow != nullptr) v->updater(v->follow, v->follow->data);
     if (v->cel != nullptr && v->pos.y < v->cel->water_y) Camera_Shear(v);
     if (0.0f < v->shake) {
+        const ViewRandomScope random;
         Rand_FRand_MVar2_Vec(reinterpret_cast<_VECTOR*>(&v->camera.m[3][0]), v->shake * REC_FRAME_RATE,
                              v->shake * REC_FRAME_RATE);
         const float decay = Rand_FRand(v->shake * 0.25f);
@@ -1357,6 +1360,15 @@ void View_DrawSky(viewer_tag* v, uint8_t layer) {
 
 uint32_t View_PortSkySpin() { return rotatosky_168; }
 uint32_t View_PortLightnings() { return port_lightnings; }
+
+void Game_DrawWithWindowProjection(viewer_tag& view, float fov, float aspect) {
+    // O tamanho da janela só vale ao desenhar. A mira e o coice usam a projeção da partida.
+    const float saved_fov = std::exchange(view.fov, fov);
+    const float saved_aspect = std::exchange(view.aspect, aspect);
+    Game_Draw();
+    view.fov = saved_fov;
+    view.aspect = saved_aspect;
+}
 
 // [decomp] 0x001e6f50 Game_Draw
 // O quadro: captura a cena de todas as câmeras e desenha as câmeras 0-3 em camadas (céu de trás,

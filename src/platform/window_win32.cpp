@@ -147,6 +147,39 @@ float Window::take_wheel() {
     return w;
 }
 
+std::string Window::clipboard_text() const {
+    if (!OpenClipboard(static_cast<HWND>(handle_))) return {};
+    std::string result;
+    if (const HANDLE data = GetClipboardData(CF_UNICODETEXT)) {
+        if (const auto* text = static_cast<const wchar_t*>(GlobalLock(data))) {
+            const size_t bound = std::min<size_t>(257, GlobalSize(data) / sizeof(wchar_t));
+            size_t i = 0;
+            for (; i < bound && text[i] != L'\0' && text[i] <= 0x7f; ++i) result += char(text[i]);
+            if (i == bound || text[i] != L'\0') result.clear();
+            GlobalUnlock(data);
+        }
+    }
+    CloseClipboard();
+    return result;
+}
+
+bool Window::set_clipboard_text(std::string_view text) const {
+    if (text.size() > 256 || !OpenClipboard(static_cast<HWND>(handle_))) return false;
+    const HANDLE data = GlobalAlloc(GMEM_MOVEABLE, sizeof(wchar_t) * (text.size() + 1));
+    bool written = false;
+    if (data) {
+        if (auto* out = static_cast<wchar_t*>(GlobalLock(data))) {
+            for (const unsigned char c : text) *out++ = wchar_t(c);
+            *out = L'\0';
+            GlobalUnlock(data);
+            written = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, data);
+        }
+        if (!written) GlobalFree(data);
+    }
+    CloseClipboard();
+    return written;
+}
+
 bool Window::key_down(int key) const { return focused_ && (GetAsyncKeyState(key) & 0x8000) != 0; }
 
 bool Window::key_pressed(int key) {

@@ -43,6 +43,21 @@
 //   --out <arquivo.exe>   com --pack-disc: onde gravar (padrão: <executável>-personal.exe ao lado dele)
 //   --pack-no-movies      com --pack-disc: sem os filmes (uns 850 MB a menos)
 //   --solo-arena <hash>   abre uma arena solo do disco com um bot nas fases compatíveis
+//   --arena-host <porta|IP:porta> / --arena-join <porta|IP:porta>: Arena por IP direto
+//   --arena-transport <tcp|enet>: TCP por padrão ou UDP confiável via ENet
+//   --arena-invite: hospeda por ENet e imprime os convites; com --arena-host 0 escolhe a porta
+//   --arena-join-code <convite>: conecta ao endereço e porta do convite
+//   --arena-players <2|3|4>: total de jogadores definido pelo host (padrão 2)
+//   --arena-mode <nome>: arena, team-arena, king-of-the-hill, team-king-of-the-hill, capture-the-flag,
+//                       demolition, protection, uplink, industrial-espionage, goldeneye-strike,
+//                       assassination, top-agent
+//   --arena-lives <1-120>: vidas por participante no Top Agent
+//   --arena-round-minutes <1-60>: duração de cada round de Demolition ou Protection
+//   --arena-mini-vehicles <off|tanks|helicopters|random>: veículos definidos pelo host
+//   --arena-friendly-fire: permite dano entre membros da mesma equipe
+//   --arena-bots <0|1|2|3|4>: bots na partida, definidos pelo host (padrão 0)
+//   --arena-input-delay-ticks <0-15>: atraso de entrada em ticks definido pelo host (padrão 0)
+//   --arena-character <id>: escolhe um personagem da Arena sem abrir a tela
 //   --level <hash>        começa direto nessa fase (sem o menu principal); sem ele, o menu principal do jogo
 //                         (07000048: idioma, cartão, "Press START", o menu, os codinomes e o mapa das missões)
 //   --save-dir <pasta>    a pasta do cartão de memória (os perfis; padrão: saves\ ao lado do executável). Com
@@ -180,17 +195,29 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstring>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "data/files_bin.h"
+#include "app/arena_diagnostics.h"
+#include "app/arena_online_job.h"
+#include "app/arena_look_preview.h"
+#include "app/arena_pacing.h"
+#include "app/tcp_arena.h"
+#include "app/localhost_duel.h"
+#include "arena_build_id.h"
+#include "net/arena_assets.h"
+#include "net/arena_session.h"
 #include "platform/arena.h"
 #include "data/texture_pack.h"
 #include "engine/break.h"
@@ -300,6 +327,10 @@ ModernUiApp* g_modern_app = nullptr;
 // A roda de armas (só do port; engine/weapon_wheel.h): a lógica a cada quadro de vídeo, o desenho Modern por cima do jogo e
 // a câmera lenta do agendador dos ticks.
 WeaponWheel g_wheel;
+nf::arena_net::ArenaSession* g_arena_session = nullptr;
+nf::arena_net::ArenaRoundDiagnostics* g_arena_diagnostics = nullptr;
+
+enum class ArenaStartupTest { None, SlowLoad, DifferentBuild, DifferentAssets, DifferentState };
 
 struct Options {
     std::wstring disc;      // --disc / --data (vazio: a procura de platform/disc_source.h)
@@ -316,6 +347,30 @@ struct Options {
     bool pack_movies = true;      // --pack-no-movies
     std::string level;      // --level (vazio: o menu principal)
     uint32_t solo_arena = 0;
+    std::optional<nf::TcpEndpoint> arena_endpoint;
+    nf::solo_arena::ArenaTransportKind arena_transport = nf::solo_arena::ArenaTransportKind::Tcp;
+    bool arena_host = false;
+    bool arena_bind_explicit = false;
+    nf::solo_arena::ArenaConnectOptions arena_online;
+    bool arena_stun_override = false;
+    std::optional<int> arena_players;
+    std::optional<int> arena_bots;
+    std::optional<uint32_t> arena_mode;
+    bool arena_friendly_fire = false;
+    std::optional<int> arena_round_minutes;
+    std::optional<int> arena_lives;
+    std::optional<nf::solo_arena::MiniVehicles> arena_mini_vehicles;
+    std::optional<uint32_t> arena_character;
+    std::optional<uint32_t> arena_input_delay_ticks;
+    bool arena_test_duel = false;
+    bool arena_test_desync = false;
+    bool arena_test_final_desync = false;
+    bool arena_test_render_stall = false;
+    bool arena_test_look = false;
+    ArenaStartupTest arena_startup_test = ArenaStartupTest::None;
+    unsigned arena_delay_ms = 0;
+    int arena_score_limit = nf::solo_arena::kScoreLimit;
+    std::optional<uint32_t> arena_seed;
     std::wstring save_dir;  // --save-dir
     int width = 1600, height = 900;
     nf::WindowMode window_mode = nf::WindowMode::Windowed;  // --fullscreen: Borderless
@@ -786,6 +841,152 @@ Options parse_args(int argc, wchar_t** argv) {
         else if (a == L"--pack-no-movies") o.pack_movies = false;
         else if (a == L"--config") next();  // já lido acima
         else if (a == L"--level") o.level = narrow(next());
+        else if (a == L"--arena-transport") {
+            const auto value = next();
+            using nf::solo_arena::ArenaTransportKind;
+            if (value == L"enet") o.arena_transport = ArenaTransportKind::Enet;
+            else if (value == L"tcp") o.arena_transport = ArenaTransportKind::Tcp;
+            else throw std::runtime_error("Use --arena-transport tcp or enet.");
+        }
+        else if (a == L"--arena-join-code") {
+            if (o.arena_endpoint) throw std::runtime_error("Choose one Arena connection option.");
+            const auto invite = nf::arena_net::decode_invitation(narrow(next()));
+            o.arena_transport = nf::solo_arena::ArenaTransportKind::Enet;
+            o.arena_endpoint = invite.endpoint;
+            o.arena_online.token = invite.token;
+        }
+        else if (a == L"--arena-invite") o.arena_online.create_invitation = true;
+        else if (a == L"--arena-test-natpmp-loopback") o.arena_online.test_natpmp_loopback = true;
+        else if (a == L"--arena-no-port-map") o.arena_online.port_mapping = false;
+        else if (a == L"--arena-no-stun") {
+            o.arena_stun_override = true;
+            o.arena_online.stun_services.clear();
+        }
+        else if (a == L"--arena-stun") {
+            if (!o.arena_stun_override) o.arena_online.stun_services.clear();
+            o.arena_stun_override = true;
+            if (o.arena_online.stun_services.size() >= 4) throw std::runtime_error("Supply up to four STUN servers.");
+            const auto value = narrow(next());
+            if (value.size() > 260 || value.find(':') == std::string::npos) {
+                throw std::runtime_error("Use --arena-stun hostname:port.");
+            }
+            o.arena_online.stun_services.push_back(value);
+        }
+        else if (a == L"--arena-invite-endpoint") {
+            o.arena_online.advertised = nf::parse_tcp_endpoint(narrow(next()));
+            if (!o.arena_online.advertised) throw std::runtime_error("Supply a valid Arena invitation endpoint.");
+        }
+        else if (a == L"--arena-host" || a == L"--arena-join") {
+            if (o.arena_endpoint) throw std::runtime_error("Choose one Arena connection option.");
+            const auto value = narrow(next());
+            o.arena_host = a == L"--arena-host";
+            o.arena_bind_explicit = value.find(':') != std::string::npos;
+            o.arena_endpoint = value == "0" && o.arena_host ? std::optional(nf::TcpEndpoint{0, 0}) :
+                                                            nf::parse_tcp_endpoint(value);
+            if (!o.arena_endpoint) {
+                throw std::runtime_error("Use a port (1-65535) or an IPv4 address and port, for example 192.168.1.20:24680.");
+            }
+        }
+        else if (a == L"--arena-players") {
+            const auto count = next();
+            if (count != L"2" && count != L"3" && count != L"4") {
+                throw std::runtime_error("Use --arena-players with 2, 3, or 4.");
+            }
+            o.arena_players = int(count.front() - L'0');
+        }
+        else if (a == L"--arena-mode") {
+            const auto name = narrow(next());
+            const auto match = std::ranges::find(nf::solo_arena::kTcpArenaModes, name, &nf::solo_arena::TcpArenaMode::name);
+            if (match == nf::solo_arena::kTcpArenaModes.end()) throw std::runtime_error("Unknown network Arena mode: " + name);
+            o.arena_mode = match->scenario;
+        }
+        else if (a == L"--arena-mini-vehicles") {
+            const auto name = narrow(next());
+            const auto match = std::ranges::find(nf::solo_arena::kTcpMiniVehicles, name);
+            if (match == nf::solo_arena::kTcpMiniVehicles.end()) {
+                throw std::runtime_error("Use off, tanks, helicopters, or random with --arena-mini-vehicles.");
+            }
+            o.arena_mini_vehicles = nf::solo_arena::MiniVehicles(match - nf::solo_arena::kTcpMiniVehicles.begin());
+        }
+        else if (a == L"--arena-friendly-fire") o.arena_friendly_fire = true;
+        else if (a == L"--arena-bots") {
+            const auto count = next();
+            if (count.size() != 1 || count.front() < L'0' || count.front() > L'0' + nf::solo_arena::kMaxBots) {
+                throw std::runtime_error("Use --arena-bots with a count from 0 to 4.");
+            }
+            o.arena_bots = int(count.front() - L'0');
+        }
+        else if (a == L"--arena-character") {
+            const std::wstring id = next();
+            if (id.empty() || id.size() > 2 || id.find_first_not_of(L"0123456789") != id.npos) {
+                throw std::runtime_error("Use a numeric character ID with --arena-character.");
+            }
+            o.arena_character = uint32_t(std::stoul(id));
+        }
+        else if (a == L"--arena-input-delay-ticks") {
+            const std::wstring value = next();
+            constexpr auto max = nf::arena_net::kMaxInputDelayTicks;
+            if (value.empty() || value.size() > 2 || value.find_first_not_of(L"0123456789") != value.npos ||
+                std::stoul(value) > max) {
+                throw std::runtime_error("Use an Arena input delay between 0 and " + std::to_string(max) + " ticks.");
+            }
+            o.arena_input_delay_ticks = uint32_t(std::stoul(value));
+        }
+        else if (a == L"--arena-seed") {
+            const std::wstring seed = next();
+            size_t consumed = 0;
+            const unsigned long value = std::stoul(seed, &consumed, 0);
+            if (seed.front() == L'-' || consumed != seed.size() || value > UINT32_MAX) {
+                throw std::runtime_error("Use an unsigned 32-bit Arena seed.");
+            }
+            o.arena_seed = uint32_t(value);
+        }
+        else if (a == L"--arena-lives") {
+            const std::wstring lives = next();
+            const int value = lives.size() <= 3 && !lives.empty() &&
+                              lives.find_first_not_of(L"0123456789") == lives.npos ? std::stoi(lives) : 0;
+            if (value < 1 || value > 120) throw std::runtime_error("Use between 1 and 120 lives for Top Agent.");
+            o.arena_lives = value;
+        }
+        else if (a == L"--arena-round-minutes") {
+            const std::wstring minutes = next();
+            const int value = minutes.size() <= 2 && !minutes.empty() &&
+                              minutes.find_first_not_of(L"0123456789") == minutes.npos ? std::stoi(minutes) : 0;
+            if (value < 1 || value > 60) {
+                throw std::runtime_error("Use an Arena round duration between 1 and 60 minutes.");
+            }
+            o.arena_round_minutes = value;
+        }
+        else if (a == L"--arena-score-limit") {
+            const std::wstring limit = next();
+            size_t consumed = 0;
+            o.arena_score_limit = std::stoi(limit, &consumed);
+            if (consumed != limit.size() || o.arena_score_limit < 1 || o.arena_score_limit > 100) {
+                throw std::runtime_error("Use an Arena score limit between 1 and 100.");
+            }
+        }
+        else if (a == L"--arena-delay-ms") {
+            const std::wstring delay = next();
+            size_t consumed = 0;
+            const int value = std::stoi(delay, &consumed);
+            if (consumed != delay.size() || value < 0 || value > 500) {
+                throw std::runtime_error("Use an Arena input delay between 0 and 500 ms.");
+            }
+            o.arena_delay_ms = unsigned(value);
+        }
+        else if (a == L"--arena-test-duel") o.arena_test_duel = true;
+        else if (a == L"--arena-test-desync") o.arena_test_desync = true;
+        else if (a == L"--arena-test-final-desync") o.arena_test_final_desync = true;
+        else if (a == L"--arena-test-render-stall") o.arena_test_render_stall = true;
+        else if (a == L"--arena-test-look") o.arena_test_look = true;
+        else if (a == L"--arena-test-startup") {
+            const auto test = next();
+            if (test == L"slow") o.arena_startup_test = ArenaStartupTest::SlowLoad;
+            else if (test == L"build") o.arena_startup_test = ArenaStartupTest::DifferentBuild;
+            else if (test == L"assets") o.arena_startup_test = ArenaStartupTest::DifferentAssets;
+            else if (test == L"state") o.arena_startup_test = ArenaStartupTest::DifferentState;
+            else throw std::runtime_error("Use --arena-test-startup with slow, build, assets, or state.");
+        }
         else if (a == L"--solo-arena") {
             const std::wstring hash = next();
             size_t consumed = 0;
@@ -916,6 +1117,62 @@ Options parse_args(int argc, wchar_t** argv) {
     }
     o.config_path = config;
     o.command_line = nf::ui::launcher_command_line(argc, argv);
+    using nf::solo_arena::ArenaTransportKind;
+    if (o.arena_online.test_natpmp_loopback && (!o.arena_online.create_invitation || !o.arena_test_duel ||
+        !o.arena_endpoint || o.arena_endpoint->address != nf::TcpEndpoint::kLoopback)) {
+        throw std::runtime_error("The NAT-PMP fixture requires a localhost invitation and --arena-test-duel.");
+    }
+    if (o.arena_online.create_invitation && (!o.arena_endpoint || !o.arena_host)) {
+        throw std::runtime_error("--arena-invite requires --arena-host.");
+    }
+    if (o.arena_endpoint && !o.arena_online.create_invitation &&
+        (o.arena_online.advertised || !o.arena_online.port_mapping || o.arena_stun_override)) {
+        throw std::runtime_error("Arena reachability options require --arena-invite.");
+    }
+    if (o.arena_endpoint) {
+        if (o.arena_online.create_invitation) {
+            o.arena_transport = ArenaTransportKind::Enet;
+            if (!o.arena_bind_explicit && !o.arena_online.advertised) o.arena_endpoint->address = 0;
+        } else if (!o.arena_endpoint->port) {
+            throw std::runtime_error("An automatically assigned UDP port requires --arena-invite.");
+        }
+        if (o.arena_online.token) o.arena_transport = ArenaTransportKind::Enet;
+        if ((o.arena_test_desync || o.arena_test_final_desync || o.arena_startup_test != ArenaStartupTest::None) && o.arena_host) {
+            throw std::runtime_error("Arena fault tests run on the guest.");
+        }
+        if (!o.level.empty() || o.intro_movie || o.no_env || o.force_lightning || o.debug_menu ||
+            o.open_menu_page != 0 || o.has_at || o.has_cam || o.win >= 0.0f || o.use ||
+            !o.channels.empty() || !o.give_weapons.empty()) {
+            throw std::runtime_error("Network Arena uses the shared match configuration. Remove game-state debug options.");
+        }
+        if (!o.arena_host && o.arena_input_delay_ticks) {
+            throw std::runtime_error("--arena-input-delay-ticks must be set by the Arena host.");
+        }
+        if (!o.arena_host && o.arena_bots) throw std::runtime_error("--arena-bots must be set by the Arena host.");
+        if (!o.arena_host && (o.arena_players || o.arena_mode || o.arena_friendly_fire ||
+                             o.arena_round_minutes || o.arena_lives || o.arena_mini_vehicles || o.solo_arena != 0 || o.arena_seed || o.arena_test_duel ||
+                             o.arena_score_limit != nf::solo_arena::kScoreLimit)) {
+            throw std::runtime_error("The Arena host chooses the map, seed, and match rules.");
+        }
+        if (o.arena_round_minutes &&
+            (o.arena_mode != nf::solo_arena::kDemolitionScenario && o.arena_mode != nf::solo_arena::kProtectionScenario)) {
+            throw std::runtime_error("--arena-round-minutes requires Demolition or Protection.");
+        }
+        if (o.arena_lives && o.arena_mode != nf::solo_arena::kTopAgentScenario) {
+            throw std::runtime_error("--arena-lives requires Top Agent.");
+        }
+        o.command_line = true;
+        o.can_save_settings = false;
+        nf::g_controls_persist = false;
+    } else if (o.arena_transport != nf::solo_arena::ArenaTransportKind::Tcp || o.arena_players || o.arena_bots || o.arena_mode || o.arena_friendly_fire ||
+               o.arena_round_minutes || o.arena_lives || o.arena_mini_vehicles || o.arena_character || o.arena_input_delay_ticks || o.arena_seed ||
+               o.arena_test_duel || o.arena_test_desync || o.arena_test_final_desync ||
+               o.arena_test_render_stall || o.arena_test_look ||
+               o.arena_startup_test != ArenaStartupTest::None ||
+               o.arena_delay_ms != 0 ||
+               o.arena_score_limit != nf::solo_arena::kScoreLimit) {
+        throw std::runtime_error("Arena network options need --arena-host or --arena-join.");
+    }
     // O benchmark: sem limite de quadros nem VSync, e um segundo de aquecimento depois da carga se --wait não veio.
     if (o.bench > 0.0f) {
         if (!o.bench_vsync) {
@@ -1957,16 +2214,171 @@ int nf_app_main(int argc, wchar_t** argv) {
         launcher_start.shift = !opt.setup && found.ok() && !opt.command_line && !opt.show_launcher && os::key_held(nf::key::Shift);
         const nf::ui::LauncherReason launcher_reason = nf::ui::launcher_reason(launcher_start);
         const bool need_setup = launcher_reason != nf::ui::LauncherReason::None;
+        std::optional<FilesBin> game_files;
+        const auto install_disc = [&](const std::shared_ptr<const nf::DiscSource>& disc) {
+            game_files.emplace(disc);
+            if (!install_files(*game_files)) throw std::runtime_error("não consegui abrir o FILES.BIN");
+            std::string tables_error;
+            if (!install_game_tables(*disc, &tables_error)) {
+                throw std::runtime_error("construtores estáticos do ACTION.ELF: " + tables_error);
+            }
+        };
+        std::unique_ptr<Window> game_window;
+        std::unique_ptr<nf::solo_arena::NetworkArena> network_arena;
+        if (opt.arena_endpoint) {
+            if (need_setup) throw std::runtime_error("Select the disc before starting a network Arena match.");
+            using namespace nf::solo_arena;
+            const int bot_count = opt.arena_bots.value_or(0);
+            const bool test_bots = opt.arena_test_duel && bot_count != 0;
+            nf::arena_net::Setup setup;
+            setup.level = opt.solo_arena == 0 ? (test_bots ? kTcpArenaBotTestMap : kTcpArenaSkyrail) : opt.solo_arena;
+            setup.test_duel = opt.arena_test_duel;
+            setup.input_delay_ticks = opt.arena_input_delay_ticks.value_or(opt.arena_online.create_invitation ? 3 : 0);
+            auto& rules = setup.rules;
+            rules.scenario = opt.arena_mode.value_or(kArenaScenario);
+            rules.mini_vehicles = opt.arena_mini_vehicles.value_or(MiniVehicles::Off);
+            rules.friendly_fire = opt.arena_friendly_fire;
+            rules.seed = opt.arena_seed.value_or(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()));
+            const int player_count = opt.arena_players.value_or(2);
+            const auto assign_team = [&](int slot, int order) {
+                if (rules.team_game()) rules.roster[slot].team = order % 2 == 0 ? Team::MI6 : Team::Phoenix;
+            };
+            for (int i = 0; i < kMaxBots; ++i) {
+                rules.roster[bot_participant(i)].enabled = i < bot_count;
+                assign_team(bot_participant(i), player_count + i);
+            }
+            rules.duration_minutes = opt.arena_round_minutes.value_or(0);
+            rules.lives = opt.arena_lives.value_or(kTopAgentLives);
+            if (rules.top_agent()) rules.end_top_agent_on_solo_elimination = false;
+            if (opt.arena_test_duel) {
+                rules.duration_minutes = tcp_arena_test_duration(rules);
+                if (rules.top_agent()) rules.lives = 2;
+                rules.team_id = false;
+            }
+            for (int i = 0; i < player_count; ++i) {
+                const int slot = kTcpArenaSlots[i];
+                rules.roster[slot].enabled = true;
+                assign_team(slot, i);
+                rules.human_controls[slot] = HumanControlOptions{};
+                if (opt.arena_test_duel && !test_bots) rules.roster[slot].health = 30;
+            }
+            rules.score_limit = opt.arena_test_duel ? tcp_arena_test_score(rules) : opt.arena_score_limit;
+            try {
+                install_disc(found.source);
+                uint32_t character = opt.arena_character.value_or(0);
+                if (!opt.arena_character && !opt.arena_test_duel && !opt.arena_test_desync &&
+                    !opt.arena_test_render_stall && !opt.arena_test_look &&
+                    opt.arena_startup_test == ArenaStartupTest::None && opt.screenshot.empty() && opt.bench == 0.0f) {
+                    game_window = std::make_unique<Window>(L"Nightfire PC — Choose Character", opt.width, opt.height,
+                                                          opt.window_mode != nf::WindowMode::Windowed);
+                    Renderer picker_renderer(game_window->native_handle(), game_window->width(), game_window->height(),
+                                             opt.vsync, false);
+                    std::wstring hd_dir = UiHdApp::find_dir(opt.hd_ui.dir, found.source->folder());
+                    if (hd_dir.empty() && found.source->kind() == nf::DiscKind::Packed) {
+                        hd_dir = nf::extract_packed_extras(*found.source, "PORT/HD_UI");
+                    }
+                    ModernUiApp picker;
+                    picker.init(picker_renderer, hd_dir, NF_PORT_BUILD);
+                    Mem_Init();
+                    Txt_SetLanguage(TXTLANG_USA);
+                    const auto picked = picker.pick_arena_character(*game_window, *game_files);
+                    Txt_ReleaseLanguage();
+                    if (!picked) return 0;
+                    character = *picked;
+                    game_window->set_title(opt.arena_host ? L"Nightfire PC — Waiting for Arena players"
+                                                          : L"Nightfire PC — Joining Arena");
+                }
+                console_write("Checking Arena game data.\n");
+                nf::arena_net::Compatibility identity{NF_ARENA_SIM_ID, nf::arena_net::fingerprint_assets(*found.source)};
+                if (opt.arena_startup_test == ArenaStartupTest::DifferentBuild) {
+                    identity.simulation.front() = identity.simulation.front() == '0' ? '1' : '0';
+                }
+                if (opt.arena_startup_test == ArenaStartupTest::DifferentAssets) identity.assets.front() ^= 1;
+                console_write(opt.arena_host
+                    ? "Waiting for " + std::to_string(player_count - 1) + " Arena guest(s) on " + opt.arena_endpoint->text() + ".\n"
+                    : "Joining the Arena host at " + opt.arena_endpoint->text() + ".\n");
+                std::printf("Arena transport: %s.\n", opt.arena_transport == ArenaTransportKind::Enet ? "enet" : "tcp");
+                if (opt.arena_online.create_invitation) {
+                    opt.arena_online.report = [printed = false, printed_same_computer = false](const ArenaLobbyUpdate& update) mutable {
+                        if (!update.invitation.empty() && !std::exchange(printed, true)) {
+                            std::printf("Arena invitation: %s\n", update.invitation.c_str());
+                        }
+                        if (!update.same_computer_invitation.empty() && !std::exchange(printed_same_computer, true)) {
+                            std::printf("Arena same-computer invitation: %s\n", update.same_computer_invitation.c_str());
+                        }
+                        std::fflush(stdout);
+                    };
+                }
+                network_arena = std::make_unique<NetworkArena>(opt.arena_transport, opt.arena_host, *opt.arena_endpoint,
+                                                               setup, identity, character, opt.arena_delay_ms, opt.arena_online);
+            } catch (const std::runtime_error& error) {
+                std::fprintf(stderr, "Arena startup: %s\n", error.what());
+                return 1;
+            }
+            opt.solo_arena = network_arena->setup().level;
+            char hash[9];
+            std::snprintf(hash, sizeof(hash), "%08x", opt.solo_arena);
+            opt.level = hash;
+            const int local = network_arena->session().local_slot();
+            set_local_human(local);
+            int number = 1;
+            for (const int slot : kTcpArenaSlots) {
+                if (slot == local) break;
+                if (network_arena->rules().occupied(slot)) ++number;
+            }
+            std::printf("Arena player %d of %d.\n", number,
+                        std::popcount(network_arena->rules().human_slots()));
+            std::printf("Arena bots: %d.\n", network_arena->rules().bot_count());
+            const auto mode = std::ranges::find(kTcpArenaModes, network_arena->rules().scenario, &TcpArenaMode::scenario);
+            std::printf("Arena mode: %s.\n", mode->name.data());
+            std::printf("Arena mini-vehicles: %s.\n", kTcpMiniVehicles[int(network_arena->rules().mini_vehicles)].data());
+            const uint32_t input_delay = network_arena->setup().input_delay_ticks;
+            std::printf("Arena input delay: %u ticks (%.1f ms).\n", input_delay, input_delay * (1000.0 / 60.0));
+            for (const int slot : kTcpArenaSlots) {
+                if (!network_arena->rules().occupied(slot)) continue;
+                const auto& player = network_arena->rules().roster[slot];
+                std::printf("Arena roster: slot=%d skin=%08x name=%08x\n", slot, player.skin, player.name_label);
+            }
+            for (int slot = kFirstBot; slot < kAgentCount; ++slot) {
+                if (!network_arena->rules().occupied(slot)) continue;
+                const auto& bot = network_arena->rules().roster[slot];
+                std::printf("Arena bot roster: slot=%d skin=%08x name=%08x\n", slot, bot.skin, bot.name_label);
+            }
+            if (network_arena->rules().team_game()) {
+                for (int slot = 0; slot < kAgentCount; ++slot) {
+                    if (!network_arena->rules().occupied(slot)) continue;
+                    std::printf("Arena team: slot=%d team=%s\n", slot, team_name(network_arena->rules().team_of(slot)));
+                }
+            }
+        }
         if (need_setup && opt.d3d9ff) {
             os::show_error(L"Nightfire PC", pc_text(PcText::SuErrTitle) + L"\n" + nf::ui::setup_problem_text(found.check));
             return 1;
         }
         // As capturas e o --bench: só o roteiro de --input, sem som, sem VSync, o cartão em memória.
-        const bool scripted = !opt.screenshot.empty() || opt.bench > 0.0f;
+        const bool test_localhost = network_arena && network_arena->setup().test_duel;
+        const int test_players = test_localhost ? std::popcount(network_arena->rules().human_slots()) : 0;
+        const int test_exit_slot = test_players > 2 ? nf::solo_arena::kTcpArenaSlots[test_players - 1] : 0;
+        if (test_localhost) {
+            std::printf("localhost_peer slot=%d slots=%02x\n", network_arena->session().local_slot(),
+                        network_arena->rules().human_slots());
+        }
+        if ((opt.arena_test_desync || opt.arena_test_final_desync || opt.arena_test_render_stall || opt.arena_test_look ||
+             opt.arena_startup_test != ArenaStartupTest::None) &&
+            !test_localhost) {
+            throw std::runtime_error("Arena fault tests require a host running --arena-test-duel.");
+        }
+        const bool scripted = !opt.screenshot.empty() || opt.bench > 0.0f || test_localhost;
 
-        Window window(L"Nightfire PC", opt.width, opt.height, opt.window_mode != nf::WindowMode::Windowed);
+        if (!game_window) {
+            game_window = std::make_unique<Window>(L"Nightfire PC", opt.width, opt.height,
+                                                   opt.window_mode != nf::WindowMode::Windowed);
+        } else {
+            game_window->set_title(L"Nightfire PC");
+        }
+        Window& window = *game_window;
         // Capturas fora da tela, no tamanho pedido (a janela não passa da área de trabalho); o --bench com --offscreen.
-        const bool offscreen = !opt.screenshot.empty() || (opt.bench > 0.0f && opt.offscreen);
+        const bool offscreen = !opt.screenshot.empty() || (opt.bench > 0.0f && opt.offscreen) || test_localhost;
         const int view_w = offscreen ? opt.width : window.width();
         const int view_h = offscreen ? opt.height : window.height();
         // --renderer d3d9ff (só do port; docs/remix.md): a janela do jogo fica com o Direct3D 9 de função fixa; o
@@ -2092,8 +2504,8 @@ int nf_app_main(int argc, wchar_t** argv) {
                                       " versao " + (found.check.boot_id.empty() ? std::string("-") : found.check.boot_id) +
                                       (found.check.unverified ? " (nao conferida)" : "");
 
-        FilesBin files(disc);
-        if (!install_files(files)) throw std::runtime_error("não consegui abrir o FILES.BIN");
+        if (!game_files) install_disc(disc);
+        const FilesBin& files = *game_files;
         // O som: o driver do IOP lê a pasta PS2\ do disco; a saída é o XAudio2, um WAV (--audio-dump) ou nada
         // (--no-audio, e as capturas).
         nf::sfx_iop_set_disc(disc);
@@ -2108,10 +2520,6 @@ int nf_app_main(int argc, wchar_t** argv) {
             nf::audio_out_open_dump(opt.audio_dump);
         } else if (!opt.no_audio && !scripted) {
             nf::audio_out_open_device();
-        }
-        std::string tables_error;
-        if (!install_game_tables(*disc, &tables_error)) {
-            throw std::runtime_error("construtores estáticos do ACTION.ELF: " + tables_error);
         }
         // Depuração: todas as missões cumpridas com platina nos perfis padrão.
         if (opt.unlock_all) Menu_PortUnlockAll();
@@ -2457,7 +2865,8 @@ int nf_app_main(int argc, wchar_t** argv) {
                 DrawInfo[2] = opt.subtitles ? 1 : 0;
                 nf::game_options_rebase();  // --no-subtitles não vai para o .ini
                 GameFlow_PopState();
-                request_level(level_index, 1, opt.solo_arena != 0);
+                request_level(level_index, 1, opt.solo_arena != 0,
+                              network_arena ? network_arena->rules() : nf::solo_arena::Rules{});
             }
             // O ResetMap_Load troca GF_LOAD_MAP por GF_LOCKS_INIT no fim da carga.
             // Um filme de abertura ou de fim (ResetMap_Load empilha GF_MOVIE no meio da carga) ainda não é a fase.
@@ -2549,6 +2958,111 @@ int nf_app_main(int argc, wchar_t** argv) {
         bool shot_taken = false;
         FILE* dump_tsv = nullptr;
         const obj_tag* dump_drone = nullptr;
+        bool network_arena_started = false;
+        std::optional<nf::solo_arena::ArenaPacing> arena_pacing;
+        nf::solo_arena::ArenaLookPreview arena_look;
+        std::optional<nf::arena_net::ArenaRoundDiagnostics> arena_diagnostics;
+        std::chrono::steady_clock::time_point arena_loaded_at{};
+        uint64_t arena_start_frame_count = 0;
+        uint32_t arena_extra_ticks = 0;
+        uint32_t arena_max_batch = 0;
+        uint32_t arena_peak_input_lead = 0;
+        uint32_t arena_wait_vblank = 0;
+        bool arena_render_stalled = false;
+        bool logged_arena_look = false;
+        std::optional<nf::solo_arena::LocalhostDuel> localhost_duel;
+        unsigned localhost_waits = 0;
+        unsigned localhost_round = 0;
+        std::optional<uint32_t> logged_checkpoint;
+        std::optional<PcText> desync_notice;
+        bool injected_desync = false;
+        bool network_arena_pause_down = false;
+        std::chrono::steady_clock::time_point localhost_result_at{};
+        const auto log_arena_diagnostics = [&](const char* status) {
+            if (!arena_diagnostics) return;
+            const auto end = std::chrono::steady_clock::now();
+            auto& stats = *arena_diagnostics;
+            stats.observe_wait(end, {});
+            if (!nf::solo_arena::finished()) stats.record_behind(arena_pacing->deadline(GameState.frame + 1), end);
+            const auto& session = network_arena->session();
+            const auto frames = frame_count - arena_start_frame_count;
+            const auto seconds = std::chrono::duration<double>(end - arena_pacing->start()).count();
+            const auto ms = [](auto elapsed) { return std::chrono::duration<double, std::milli>(elapsed).count(); };
+            std::string lead_counts;
+            for (uint32_t lead = 0; lead <= arena_peak_input_lead; ++lead) {
+                if (lead != 0) lead_counts += ',';
+                lead_counts += std::to_string(stats.input_lead_counts[lead]);
+            }
+            std::printf("arena_stats round=%u slot=%d status=%s seconds=%.3f ticks=%u frames=%llu tps=%.2f fps=%.2f "
+                        "input_delay_ticks=%u input_lead_avg=%.2f input_lead_peak=%u stalls=%u stall_ms=%.2f "
+                        "longest_stall_ms=%.2f missing_local_ms=%.2f longest_render_ms=%.2f "
+                        "input_samples=%u input_latency_mean_ms=%.2f input_latency_p50_ms=%u input_latency_p95_ms=%u "
+                        "input_latency_max_ms=%.2f input_lead_counts=%s "
+                        "schedule_lag_mean_ms=%.2f schedule_lag_max_ms=%.2f behind_schedule_ms=%.2f "
+                        "longest_catchup_ms=%.2f tick_processing_mean_ms=%.2f tick_processing_max_ms=%.2f\n",
+                        localhost_round, session.local_slot(), status, seconds, stats.ticks,
+                        static_cast<unsigned long long>(frames), seconds > 0.0 ? stats.ticks / seconds : 0.0,
+                        seconds > 0.0 ? frames / seconds : 0.0, network_arena->setup().input_delay_ticks,
+                        stats.ticks ? double(stats.input_lead_total) / stats.ticks : 0.0, arena_peak_input_lead,
+                        stats.stalls, ms(stats.total_stall), ms(stats.longest_stall), ms(stats.missing_local),
+                        stats.longest_render_seconds * 1000.0,
+                        stats.input_samples, stats.input_samples ? ms(stats.input_latency_total) / stats.input_samples : 0.0,
+                        stats.latency_percentile_ms(50), stats.latency_percentile_ms(95), ms(stats.input_latency_max),
+                        lead_counts.c_str(), stats.ticks ? ms(stats.schedule_lag_total) / stats.ticks : 0.0,
+                        ms(stats.schedule_lag_max), ms(stats.behind_schedule), ms(stats.longest_catchup),
+                        stats.ticks ? ms(stats.tick_processing_total) / stats.ticks : 0.0, ms(stats.tick_processing_max));
+            for (const int slot : nf::solo_arena::kTcpArenaSlots) {
+                if (!network_arena->rules().occupied(slot) || slot == session.local_slot()) continue;
+                const auto& peer = session.peer_timing(slot);
+                std::printf("arena_peer_stats round=%u peer=%d rtt_samples=%u rtt_ms=%.2f jitter_ms=%.2f "
+                            "missing_input_ms=%.2f pending_send_ms=%.2f send_queue_peak=%zu\n",
+                            localhost_round, slot, peer.rtt_samples, peer.mean_rtt_ms, peer.jitter_ms,
+                            ms(stats.missing_input[slot]), ms(stats.pending_send[slot]), peer.peak_send_queue);
+            }
+            std::fflush(stdout);
+            g_arena_diagnostics = nullptr;
+            arena_diagnostics.reset();
+        };
+        const auto stop_network_arena_round = [&] {
+            log_arena_diagnostics("interrupted");
+            Input_SetTickSource(nullptr);
+            g_arena_session = nullptr;
+            network_arena_started = false;
+            arena_pacing.reset();
+            arena_look = {};
+            logged_arena_look = false;
+            cap_deadline = 0.0;
+            localhost_duel.reset();
+            localhost_waits = 0;
+            logged_checkpoint.reset();
+            g_psi_keyboard_mouse.look_dx = g_psi_keyboard_mouse.look_dy = g_psi_keyboard_mouse.wheel = 0.0f;
+        };
+        std::unique_ptr<nf::solo_arena::ArenaOnlineJob> online_job;
+        bool online_character_prompted = false;
+        std::vector<std::future<void>> retiring_arenas;
+        const auto release_network_arena = [&] {
+            retiring_arenas.push_back(std::async(std::launch::async, [arena = std::move(network_arena)]() mutable {
+                arena.reset();
+            }));
+        };
+        const auto leave_network_arena = [&](std::optional<PcText> notice) {
+            stop_network_arena_round();
+            release_network_arena();
+            nf::solo_arena::set_local_human(nf::solo_arena::kDefaultHuman);
+            window.release_mouse();
+            if (notice) modern.arena_end_notice(*notice);
+            const auto front = std::find(levels.begin(), levels.end(), "07000048");
+            if (front == levels.end()) throw std::runtime_error("The disc does not contain the main menu.");
+            GameState.menu_page = kMmFeMain;
+            request_level(size_t(front - levels.begin()), 1);
+            start_pending_level();
+        };
+        const auto recover_arena_connection = [&](const std::runtime_error& error) {
+            std::fprintf(stderr, "%s\n", error.what());
+            const bool unverified_result = network_arena && nf::solo_arena::finished() &&
+                                           !network_arena->session().final_verified();
+            leave_network_arena(unverified_result ? PcText::ArenaUnverifiedResult : PcText::ArenaConnectionLost);
+        };
 
         while (window.pump()) {
             const auto now = std::chrono::steady_clock::now();
@@ -2566,6 +3080,180 @@ int nf_app_main(int argc, wchar_t** argv) {
                 psi_update_clock();
             }
             ++video_frames;
+            std::erase_if(retiring_arenas, [](const auto& retiring) {
+                return retiring.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+            });
+            if (online_job && !online_job->cancelled()) {
+                const auto update = online_job->snapshot();
+                if (update.choose_character && !std::exchange(online_character_prompted, true) &&
+                    !modern.choose_arena_online_character()) {
+                    online_job->cancel();
+                    modern.finish_arena_online("No multiplayer characters were found on this disc.");
+                }
+                nf::solo_arena::Launch preview;
+                if (update.preview) preview = {update.preview->level, update.preview->rules};
+                modern.update_arena_online(update.status, update.invitation, update.same_computer_invitation,
+                                           update.connected, update.expected, update.can_start, preview);
+            }
+            if (online_job && online_job->complete()) {
+                const bool cancelled = online_job->cancelled();
+                try {
+                    auto connected = online_job->take();
+                    if (cancelled) {
+                        retiring_arenas.push_back(std::async(std::launch::async, [arena = std::move(connected)]() mutable {
+                            arena.reset();
+                        }));
+                    } else {
+                        char hash[9];
+                        std::snprintf(hash, sizeof(hash), "%08x", connected->setup().level);
+                        const auto level = std::find(levels.begin(), levels.end(), hash);
+                        if (level == levels.end()) throw std::runtime_error("The host's map is unavailable on this disc.");
+                        network_arena = std::move(connected);
+                        nf::solo_arena::set_local_human(network_arena->session().local_slot());
+                        localhost_round = 0;
+                        network_arena_pause_down = false;
+                        modern.finish_arena_online();
+                        request_level(size_t(level - levels.begin()), 1, true, network_arena->rules());
+                        start_pending_level();
+                    }
+                } catch (const std::exception& error) {
+                    if (!cancelled) modern.finish_arena_online(error.what());
+                }
+                online_job.reset();
+            }
+            auto* arena_session = network_arena ? &network_arena->session() : nullptr;
+            if (network_arena && !network_arena_started) {
+                try {
+                    network_arena->pump_loading();
+                } catch (const std::runtime_error& error) {
+                    recover_arena_connection(error);
+                    continue;
+                }
+            }
+            if (test_localhost && !network_arena && loaded && GameState.level_file == 0x07000048 &&
+                modern.front().active() && GameState.ticks - loaded_frame >= 30) {
+                if (desync_notice) {
+                    if (modern.front().toast() != pc_text(*desync_notice)) {
+                        throw std::runtime_error("Missing Arena desync notice in the main menu.");
+                    }
+                    std::printf("localhost_desync_notice\n");
+                }
+                std::printf("localhost_main_menu rounds=%u\n", localhost_round);
+                break;
+            }
+            if (arena_session && !network_arena_started && loaded && GameFlow_GetState() == GF_WAIT_START) {
+                if (!nf::solo_arena::active() ||
+                    nf::solo_arena::round().participants != network_arena->rules().occupied_slots()) {
+                    recover_arena_connection(std::runtime_error("The Arena map could not load the requested roster."));
+                    continue;
+                }
+                if (network_arena->rules().team_game()) {
+                    const bool missing_spawn = std::ranges::any_of(nf::solo_arena::kTcpArenaSlots, [&](int slot) {
+                        return network_arena->rules().occupied(slot) && nf::solo_arena::round().spawn_index[slot] < 0;
+                    });
+                    if (missing_spawn) {
+                        recover_arena_connection(std::runtime_error("The map has insufficient team spawn points."));
+                        continue;
+                    }
+                }
+                if (network_arena->rules().hill_game() && nf::solo_arena::hill::marker() == nullptr) {
+                    recover_arena_connection(std::runtime_error("The map has no King of the Hill zone."));
+                    continue;
+                }
+                if (network_arena->rules().capture_the_flag() && !nf::solo_arena::ctf::ready()) {
+                    recover_arena_connection(std::runtime_error("The map needs both Capture the Flag bases and flags."));
+                    continue;
+                }
+                if (network_arena->rules().assault_game() && nf::solo_arena::assault::target() == nullptr) {
+                    recover_arena_connection(std::runtime_error("The map has no target for the selected assault mode."));
+                    continue;
+                }
+                const auto& rules = network_arena->rules();
+                if (rules.uplink_game() && nf::solo_arena::uplink::dish_object(nf::solo_arena::kUplinkDishCount - 1) == nullptr) {
+                    recover_arena_connection(std::runtime_error("The map needs three Uplink dishes."));
+                    continue;
+                }
+                if (rules.espionage_game() && nf::solo_arena::espionage::disc_object() == nullptr) {
+                    recover_arena_connection(std::runtime_error("The map needs the Industrial Espionage disc and terminals."));
+                    continue;
+                }
+                if (rules.goldeneye_game() && (nf::solo_arena::goldeneye::key_object(0) == nullptr ||
+                                               nf::solo_arena::goldeneye::key_object(1) == nullptr)) {
+                    recover_arena_connection(std::runtime_error("The map needs both GoldenEye Strike key halves."));
+                    continue;
+                }
+                const uint32_t first_tick = GameState.frame + 1;
+                if (localhost_round == 0 && opt.arena_startup_test == ArenaStartupTest::SlowLoad) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(750));
+                }
+                if (localhost_round == 0 && opt.arena_startup_test == ArenaStartupTest::DifferentState) {
+                    auto* player = nf::solo_arena::live_agent(nf::solo_arena::kDefaultHuman);
+                    if (player == nullptr) throw std::runtime_error("Missing Arena player for the startup state test.");
+                    bloke_of(player)->health += 1.0f;
+                }
+                arena_loaded_at = std::chrono::steady_clock::now();
+                arena_session->start(first_tick, nf::solo_arena::simulation_hashes(), arena_loaded_at);
+                network_arena_started = true;
+                g_arena_session = arena_session;
+                Input_SetTickSource([](uint32_t tick, TickInputs& inputs) {
+                    g_arena_session->take(tick, inputs);
+                    if (g_arena_diagnostics) g_arena_diagnostics->record_consumption(tick, std::chrono::steady_clock::now());
+                }, [](uint32_t tick) { return g_arena_session->ready(tick); });
+                ++localhost_round;
+                if (test_localhost) {
+                    const auto& rules = nf::solo_arena::rules();
+                    localhost_duel.emplace(first_tick, test_players, rules.bot_count());
+                    std::printf("localhost_round %u\n", localhost_round);
+                    std::printf("localhost_rules round=%u duration=%d team_id=%d health=%d,%d bots=%d\n", localhost_round,
+                                rules.duration_minutes, rules.team_id, rules.roster[nf::solo_arena::kDefaultHuman].health,
+                                rules.roster[nf::solo_arena::kTcpArenaGuest].health, rules.bot_count());
+                    for (const int slot : nf::solo_arena::kTcpArenaSlots) {
+                        if (!rules.occupied(slot)) continue;
+                        const auto& player = rules.roster[slot];
+                        auto* agent = nf::solo_arena::live_agent(slot);
+                        const void* expected_skin = hashtable_getitem(player.skin);
+                        if (!expected_skin || !agent || nf::raw(anim_of(agent)->skin) != expected_skin) {
+                            throw std::runtime_error("Arena slot " + std::to_string(slot) + " did not load its selected character.");
+                        }
+                    }
+                }
+            }
+            const bool network_arena_playing = network_arena_started && !nf::solo_arena::finished();
+            if (network_arena_started) {
+                try {
+                    arena_session->poll(now);
+                } catch (const std::runtime_error& error) {
+                    recover_arena_connection(error);
+                    continue;
+                }
+                if (const auto& mismatch = arena_session->desync()) {
+                    network_arena->log_desync(*mismatch);
+                    desync_notice = mismatch->initial ? PcText::ArenaInitialMismatch : PcText::ArenaDesync;
+                    leave_network_arena(desync_notice);
+                    continue;
+                }
+                if (const auto verified = arena_session->verified_through();
+                    test_localhost && verified && verified != logged_checkpoint) {
+                    if (!logged_checkpoint) {
+                        using TickDuration = nf::solo_arena::ArenaPacing::TickDuration;
+                        const auto waited = std::chrono::duration_cast<TickDuration>(now - arena_loaded_at).count();
+                        std::printf("localhost_ready round=%u tick=%u waited=%lld\n", localhost_round, *verified,
+                                    static_cast<long long>(std::max<int64_t>(0, waited)));
+                    }
+                    logged_checkpoint = verified;
+                    std::printf("localhost_verified round=%u tick=%u\n", localhost_round, *verified);
+                    if (arena_session->final_verified()) {
+                        std::printf("localhost_final_verified round=%u tick=%u\n", localhost_round, *verified);
+                    }
+                }
+                if (arena_session->rematch_ready()) {
+                    const auto rules = network_arena->rules();
+                    stop_network_arena_round();
+                    request_level(level_index, 1, true, rules);
+                    start_pending_level();
+                    continue;
+                }
+            }
             // Com um filme tocando, o main do PS2 só roda a lógica nos VBlanks pares ((VBlankCount & ~1) - GameCount: 30
             // ticks por segundo) e decodifica o quadro antes de cada tick (psiDecodeBackgroundMovieFrame); entre os ticks
             // lê o arquivo adiante (psiSwapBGFMVFrame).
@@ -2574,9 +3262,12 @@ int nf_app_main(int argc, wchar_t** argv) {
                 movie_tick ? int32_t((VBlankCount & ~1u) - GameCount) : int32_t(VBlankCount - GameCount);
             // A câmera lenta da roda de armas (só do port): com ela aberta, só a fração [game] wheel_slowmo dos VBlanks
             // vira tick (plan_tick, render/frame_interp.h); a interpolação desenha entre eles e o som segue no tempo real.
-            const float slowmo = g_wheel.slowmo() && !movie_tick ? std::clamp(nf::pc_gameplay().wheel_slowmo, 0.0f, 1.0f)
-                                                                 : 1.0f;
-            const TickPlan plan = plan_tick(elapsed, !loaded && !movie_tick, slowmo, &slowmo_acc);
+            const bool seeded_arena = nf::solo_arena::session_started() && nf::solo_arena::rules().seed.has_value();
+            const float slowmo = g_wheel.slowmo() && !movie_tick && !seeded_arena
+                                 ? std::clamp(nf::pc_gameplay().wheel_slowmo, 0.0f, 1.0f)
+                                 : 1.0f;
+            const TickPlan plan = network_arena_started ? TickPlan{}
+                : plan_tick(elapsed, !loaded && !movie_tick, slowmo, &slowmo_acc);
             if (plan.due) {
                 if (plan.resync) GameCount = VBlankCount;
                 if (movie_tick) {
@@ -2675,7 +3366,8 @@ int nf_app_main(int argc, wchar_t** argv) {
             }
             // Só do PC: com um menu aberto, o mouse fica solto e o cursor do Windows aparece enquanto o mouse é
             // usado (engine/menu_mouse.h); fechado o menu, a captura volta.
-            const bool menu_open = MenuManager_GetStatus() != 0 || modern.arena_results_active();
+            const bool menu_open = MenuManager_GetStatus() != 0 || modern.arena_results_active() ||
+                                   modern.arena_leave_active();
             g_psi_keyboard_mouse.cursor_inside = false;
             g_psi_keyboard_mouse.view_width = renderer.width();
             g_psi_keyboard_mouse.view_height = renderer.height();
@@ -2686,8 +3378,8 @@ int nf_app_main(int argc, wchar_t** argv) {
                     g_psi_keyboard_mouse.cursor_inside =
                         window.cursor_position(&g_psi_keyboard_mouse.cursor_x, &g_psi_keyboard_mouse.cursor_y);
                 }
-                if (window.key_pressed(key::Next)) request_level((level_index + 1) % levels.size(), 1);
-                if (window.key_pressed(key::Prior)) request_level((level_index + levels.size() - 1) % levels.size(), -1);
+                if (!network_arena && window.key_pressed(key::Next)) request_level((level_index + 1) % levels.size(), 1);
+                if (!network_arena && window.key_pressed(key::Prior)) request_level((level_index + levels.size() - 1) % levels.size(), -1);
                 if (window.key_pressed('V')) frame.debug_shading = !frame.debug_shading;
                 if (window.key_pressed(key::F3)) frame.wireframe = !frame.wireframe;
                 if (window.key_pressed('H')) frame.show_volumes = !frame.show_volumes;
@@ -2702,7 +3394,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                     ui_hd.toggle();
                     sync_toggles();
                 }
-                if (window.key_pressed(key::F2)) {
+                if (!network_arena && window.key_pressed(key::F2)) {
                     prefer_free_cam = !prefer_free_cam;
                     // A câmera livre começa onde o jogador está olhando.
                     if (prefer_free_cam && !free_cam && view0 != nullptr) cam.from_matrix(view0->camera);
@@ -2807,6 +3499,30 @@ int nf_app_main(int argc, wchar_t** argv) {
                 }
                 if (opt.use && loaded && GameState.ticks - loaded_frame < 10) g_psi_keyboard_mouse.down['E'] = true;
             }
+            if (localhost_duel && nf::solo_arena::finished()) {
+                using namespace std::chrono_literals;
+                const auto elapsed = now - localhost_result_at;
+                const int local = arena_session->local_slot();
+                if (localhost_round == 1) {
+                    const auto delay = opt.arena_host ? 250ms : 850ms;
+                    g_psi_keyboard_mouse.down[key::Return] = arena_session->final_verified() && elapsed >= delay;
+                } else if (local == test_exit_slot) {
+                    g_psi_keyboard_mouse.down[key::Escape] = arena_session->final_verified() && elapsed >= 400ms;
+                }
+            }
+            if (network_arena_started) {
+                const auto* pad = psiInput_PlayerPad();
+                const bool escape = scripted ? g_psi_keyboard_mouse.down[key::Escape] : window.key_down(key::Escape);
+                const bool pause = escape || (pad != nullptr && (pad->buttons & nf::kPadStart) != 0);
+                const bool pause_pressed = !std::exchange(network_arena_pause_down, pause) && pause;
+                if (pause_pressed && !modern.arena_leave_active()) {
+                    if (!modern.available() || d3d9 != nullptr) {
+                        leave_network_arena(std::nullopt);
+                        continue;
+                    }
+                    if (!nf::solo_arena::finished()) modern.open_arena_leave();
+                }
+            }
             // Os filmes (platform/psi_movie.h): o quadro do relógio do som (decodificado agora o que faltar até ele) é o
             // fundo do quadro, como a cópia da imagem para o buffer de quadro do PS2 antes do resto do desenho, na tela
             // do PS2 (a área 4:3; a imagem centrada nos 512 x 448, como as tags de DecodeBGFMVFrame).
@@ -2845,11 +3561,27 @@ int nf_app_main(int argc, wchar_t** argv) {
                 }
                 // As telas Modern seguem os menus do jogo (a pausa, o fim de missão, o resultado) e só abrem com o
                 // estilo Modern em vigor.
-                modern.frame(ui_dt, mi, video.live().menu_style == nf::MenuStyle::Modern, d3d9 == nullptr);
+                using ArenaResultMode = nf::ui::ArenaResults::Mode;
+                auto result_mode = ArenaResultMode::Solo;
+                if (arena_session) {
+                    result_mode = !arena_session->final_verified() ? ArenaResultMode::Verifying :
+                                  arena_session->rematch_pending() ? ArenaResultMode::WaitingForPeer : ArenaResultMode::Connected;
+                }
+                modern.frame(ui_dt, mi, video.live().menu_style == nf::MenuStyle::Modern,
+                             d3d9 == nullptr && (!network_arena || network_arena_started), result_mode);
                 using ArenaResultAction = nf::ui::ArenaResults::Action;
                 const auto result_action = modern.take_arena_result_action();
+                if (network_arena && (modern.take_arena_leave() || result_action == ArenaResultAction::MainMenu)) {
+                    leave_network_arena(std::nullopt);
+                    continue;
+                }
                 if (result_action == ArenaResultAction::Replay) {
-                    request_level(level_index, 1, true, nf::solo_arena::rules());
+                    if (arena_session) {
+                        arena_session->request_rematch(now);
+                        if (test_localhost) std::printf("localhost_rematch_requested round=%u\n", localhost_round);
+                    } else {
+                        request_level(level_index, 1, true, nf::solo_arena::rules());
+                    }
                 } else if (result_action == ArenaResultAction::MatchOptions || result_action == ArenaResultAction::MainMenu) {
                     const auto front = std::find(levels.begin(), levels.end(), "07000048");
                     if (front != levels.end()) {
@@ -2858,6 +3590,59 @@ int nf_app_main(int argc, wchar_t** argv) {
                         }
                         GameState.menu_page = kMmFeMain;
                         request_level(size_t(front - levels.begin()), 1);
+                    }
+                }
+                using OnlineAction = nf::ui::ArenaOnline::Action;
+                auto online_request = modern.take_online_request();
+                if (online_request.action == OnlineAction::Paste) {
+                    modern.paste_arena_invitation(window.clipboard_text());
+                } else if (online_request.action == OnlineAction::Copy) {
+                    window.set_clipboard_text(online_request.code);
+                } else if (online_request.action == OnlineAction::Cancel) {
+                    if (online_job) online_job->cancel();
+                } else if (online_request.action == OnlineAction::Start) {
+                    if (online_job) online_job->start();
+                } else if (online_request.action == OnlineAction::Character) {
+                    if (online_job) online_job->select_character(online_request.character);
+                } else if (online_request.action == OnlineAction::Host || online_request.action == OnlineAction::Join) {
+                    try {
+                        using namespace nf::solo_arena;
+                        if (online_job) throw std::runtime_error("The previous Arena connection is closing.");
+                        const bool host = online_request.action == OnlineAction::Host;
+                        nf::TcpEndpoint endpoint{0, 0};
+                        auto options = opt.arena_online;
+                        nf::arena_net::Setup setup;
+                        uint32_t character = online_request.character;
+                        if (host) {
+                            setup.level = online_request.launch.level;
+                            setup.rules = online_request.launch.rules;
+                            setup.input_delay_ticks = opt.arena_input_delay_ticks.value_or(3);
+                            setup.rules.seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count());
+                            setup.rules.end_top_agent_on_solo_elimination = false;
+                            for (int slot = 0; slot < kMaxHumans; ++slot) {
+                                if (setup.rules.occupied(slot)) setup.rules.human_controls[slot] = HumanControlOptions{};
+                            }
+                            const auto& player = setup.rules.roster[kDefaultHuman];
+                            const auto& choices = arena_characters();
+                            const auto selected = std::ranges::find_if(choices, [&](const auto& choice) {
+                                return choice.skin == player.skin && choice.name_label == player.name_label;
+                            });
+                            if (selected != choices.end()) character = selected->value;
+                            options.create_invitation = true;
+                            options.preserve_bot_characters = true;
+                            if (options.advertised && options.advertised->address == nf::TcpEndpoint::kLoopback) {
+                                endpoint = *options.advertised;
+                            }
+                        } else {
+                            const auto invitation = nf::arena_net::decode_invitation(online_request.code);
+                            endpoint = invitation.endpoint;
+                            options.token = invitation.token;
+                        }
+                        online_character_prompted = false;
+                        online_job = std::make_unique<ArenaOnlineJob>(host, endpoint, std::move(setup), character,
+                                                                     std::move(options), found.source, NF_ARENA_SIM_ID);
+                    } catch (const std::exception& error) {
+                        modern.finish_arena_online(error.what());
                     }
                 }
                 const auto arena = modern.take_arena();
@@ -2894,8 +3679,122 @@ int nf_app_main(int argc, wchar_t** argv) {
                     psiInput_SetWheelOpen(g_wheel.open());
                 }
             }
+            if (network_arena_playing && !arena_pacing && arena_session->can_submit()) {
+                arena_pacing.emplace(std::chrono::steady_clock::now(), GameState.frame + 1,
+                                     network_arena->setup().input_delay_ticks);
+                arena_start_frame_count = frame_count;
+                g_arena_diagnostics = &arena_diagnostics.emplace();
+                arena_extra_ticks = arena_max_batch = arena_peak_input_lead = 0;
+                arena_wait_vblank = VBlankCount - 1;
+            }
+            if (network_arena_playing && arena_pacing) {
+                const auto scheduled_at = std::chrono::steady_clock::now();
+                const int local = arena_session->local_slot();
+                const auto update_look = [&] {
+                    bool yaw = false, pitch = false, aiming = false;
+                    float zoom = 1.0f;
+                    if (video.live().instant_mouse_look && !prefer_free_cam && g_psi_keyboard_mouse.active &&
+                        !modern.active() && !g_wheel.open() && !psiInput_Modal() && MenuManager_GetStatus() == 0 &&
+                        Script_ActiveCamera() == nullptr) {
+                        Player_PortMouseLookGate(nf::solo_arena::live_agent(local), &yaw, &pitch, &aiming, &zoom);
+                    }
+                    arena_look.update(arena_session->next_local_tick(), nf::solo_arena::round().deaths[local],
+                                      yaw, pitch, aiming, zoom);
+                };
+                update_look();
+                const uint32_t input_budget = arena_pacing->input_budget(scheduled_at, arena_session->next_local_tick());
+                try {
+                    for (uint32_t n = 0; n < input_budget && arena_session->can_submit(); ++n) {
+                        const uint32_t input_tick = arena_session->next_local_tick();
+                        if (localhost_duel) localhost_duel->set_local_keys(input_tick, local, opt.arena_test_look);
+                        auto* player = nf::solo_arena::live_agent(local);
+                        const BLData* info = player != nullptr ? bloke_of(player) : nullptr;
+                        const bool aiming = info != nullptr && info->cam_mode == 0 && (anim_of(player)->flags & 1) != 0;
+                        const auto input = Input_CollectLocalTick(local, aiming && info->zoom_max > 1.0f);
+                        const auto captured_at = std::chrono::steady_clock::now();
+                        arena_session->submit(input, scheduled_at);
+                        arena_diagnostics->record_capture(input_tick, captured_at);
+                    }
+                    if (input_budget != 0) arena_session->flush(scheduled_at);
+                } catch (const std::runtime_error& error) {
+                    recover_arena_connection(error);
+                    continue;
+                }
+                arena_peak_input_lead = std::max(arena_peak_input_lead, arena_session->local_input_lead());
+                const uint32_t budget = arena_pacing->budget(scheduled_at, GameState.frame + 1);
+                uint32_t ran = 0;
+                for (; ran < budget && !nf::solo_arena::finished(); ++ran) {
+                    const uint32_t tick = GameState.frame + 1;
+                    if (!arena_session->ready(tick)) {
+                        arena_diagnostics->observe_wait(scheduled_at, arena_session->input_wait());
+                        if (std::exchange(arena_wait_vblank, VBlankCount) != VBlankCount) ++localhost_waits;
+                        break;
+                    }
+                    arena_diagnostics->observe_wait(scheduled_at, {});
+                    const uint32_t input_lead = arena_session->local_input_lead();
+                    if (localhost_duel) localhost_duel->before_tick(tick);
+                    GS_SetRefreshRate(60, 60);
+                    const auto tick_started = std::chrono::steady_clock::now();
+                    gameflow_main();
+                    const auto tick_finished = std::chrono::steady_clock::now();
+                    if (GameState.frame != tick) break;
+                    arena_diagnostics->record_tick(input_lead, arena_pacing->deadline(tick), tick_started, tick_finished);
+                    update_look();
+                    ++GameCount;
+                    ++vblanks_since_draw;
+                    ++slowmo_ticks;
+                    const bool final_tick = nf::solo_arena::finished();
+                    if (final_tick || arena_session->should_hash(tick)) {
+                        if (!injected_desync && (opt.arena_test_desync || (final_tick && opt.arena_test_final_desync))) {
+                            auto* victim = nf::solo_arena::live_agent(nf::solo_arena::kDefaultHuman);
+                            if (victim == nullptr) throw std::runtime_error("The test player is missing at the checkpoint.");
+                            bloke_of(victim)->health += 1.0f;
+                            injected_desync = true;
+                        }
+                        const auto hashes = nf::solo_arena::simulation_hashes();
+                        const auto checkpoint_at = std::chrono::steady_clock::now();
+                        if (final_tick) arena_session->finish(tick, hashes, checkpoint_at);
+                        else arena_session->report_hash(tick, hashes, checkpoint_at);
+                    }
+                    if (localhost_duel && localhost_duel->after_tick(tick)) {
+                        std::printf("localhost_waits %u\n", localhost_waits);
+                        localhost_result_at = std::chrono::steady_clock::now();
+                    }
+                }
+                if (ran != 0) {
+                    tick_vblank = psi_clock_vblanks();
+                    frames_per_tick += (float(frames_since_tick) / ran - frames_per_tick) * 0.1f;
+                    frames_since_tick = 0;
+                    if (frames_per_tick > 1.15f) between_ticks = true;
+                    else if (frames_per_tick < 1.08f) between_ticks = false;
+                    arena_extra_ticks += ran - 1;
+                    arena_max_batch = std::max(arena_max_batch, ran);
+                    if (localhost_duel && nf::solo_arena::finished()) {
+                        const double seconds = std::chrono::duration<double>(localhost_result_at - arena_pacing->start()).count();
+                        const auto ticks = GameState.frame - arena_pacing->first_tick() + 1;
+                        const auto renders = frame_count - arena_start_frame_count;
+                        std::printf("localhost_pacing round=%u seconds=%.3f ticks=%u frames=%llu tps=%.2f fps=%.2f "
+                                    "catchup=%u max_batch=%u input_delay=%u peak_lead=%u\n", localhost_round, seconds, ticks,
+                                    static_cast<unsigned long long>(renders), ticks / seconds, renders / seconds,
+                                    arena_extra_ticks, arena_max_batch, network_arena->setup().input_delay_ticks,
+                                    arena_peak_input_lead);
+                    }
+                    if (nf::solo_arena::finished()) log_arena_diagnostics("finished");
+                    free_cam = prefer_free_cam || glb_players[presented_player()] == nullptr;
+                }
+            }
             // QUIT GAME no menu principal Modern (confirmado no diálogo dele): sai como fechar a janela.
             if (modern.take_quit()) break;
+            fps_time += dt;
+            const nf::VideoSettings& vs = video.live();
+            const double render_start = now_seconds();
+            const bool cap_network_render = network_arena_started && vs.fps_cap > 0 &&
+                                            opt.fixed_video_hz == 0 && (!offscreen || test_localhost);
+            if (cap_network_render && render_start < cap_deadline && !want_shot) {
+                // Keep collecting input and polling the transport between capped frames.
+                wait_until(std::min(cap_deadline, render_start + 0.002));
+                continue;
+            }
             // O 2D do jogo por baixo de uma tela Modern some do quadro (o do menu; na pausa e no resultado, o HUD).
             gfx.set_hidden_2d(modern.hidden_2d());
             if (free_cam && !scripted) {
@@ -2948,7 +3847,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                 Camera_Update(uint16_t(presented_player()));
                 view0->updater = updater;
                 Camera_CheckLocation(uint16_t(presented_player()));
-            } else if (view0 != nullptr) {
+            } else if (view0 != nullptr && !seeded_arena) {
                 view0->fov = XMConvertToRadians(fov);
                 view0->aspect = aspect;
             }
@@ -2958,7 +3857,6 @@ int nf_app_main(int argc, wchar_t** argv) {
             // O Game_Draw: com a interpolação (o padrão), uma vez por tick, como no PS2 a 60 quadros por segundo; o
             // registro do quadro (collect_frame) vai para o FrameInterpolator com a câmera do tick. Com --no-interp (ou a
             // opção desligada), a cada quadro de vídeo, como antes.
-            const nf::VideoSettings& vs = video.live();
             const bool interp_mode = vs.interpolation;
             if (interp_mode != interp_was_on) {
                 interp.reset();
@@ -2966,7 +3864,11 @@ int nf_app_main(int argc, wchar_t** argv) {
             }
             if (draw_requested && (!interp_mode || tick_to_draw || !frame_ready)) {
                 const double draw_t0 = bench.started ? now_seconds() : 0.0;
-                Game_Draw();
+                if (seeded_arena && view0 != nullptr && !free_cam) {
+                    Game_DrawWithWindowProjection(*view0, XMConvertToRadians(fov), aspect);
+                } else {
+                    Game_Draw();
+                }
                 tick_screen_blur = g_psi_frame.screen_blur;
                 tick_to_draw = false;
                 gfx.collect_frame(scene_cam != nullptr ? scene_cam : glb_viewer[presented_player()], draws);
@@ -3042,8 +3944,8 @@ int nf_app_main(int argc, wchar_t** argv) {
                 // interpolação ainda não mostra ((1 - alpha) dele) mais o que chegou depois do tick (o próximo
                 // Player_Update o aplicará), na câmera e nos desenhos presos a ela (a lista 2: a arma e o clarão). Só
                 // jogando em primeira pessoa, sem câmera de script, sem menu e com o jogador olhando pelo mouse.
-                if (vs.instant_mouse_look && !free_cam && scene_cam == nullptr && MenuManager_GetStatus() == 0 &&
-                    glb_players[presented_player()] != nullptr) {
+                if (!network_arena_started && vs.instant_mouse_look && !free_cam && scene_cam == nullptr &&
+                    MenuManager_GetStatus() == 0 && glb_players[presented_player()] != nullptr) {
                     bool yaw_ok = false, pitch_ok = false, aiming = false;
                     float zoom = 1.0f;
                     if (Player_PortMouseLookGate(glb_players[presented_player()], &yaw_ok, &pitch_ok, &aiming, &zoom)) {
@@ -3079,6 +3981,41 @@ int nf_app_main(int argc, wchar_t** argv) {
                 shown.fov_deg = free_cam ? fov : zoomed_fov(fov);
                 frame.view_proj = view_projection(view0 != nullptr ? view0->camera : MATRIX{}, shown.fov_deg, aspect,
                                                   frame.z_near, frame.z_far);
+            }
+            std::vector<DrawItem> preview_draws;
+            if (network_arena_started && arena_look.active() && !free_cam && scene_cam == nullptr) {
+                PlayerLookDelta fresh;
+                psiInput_PeekMouseLook(presented_player(), &fresh.yaw, &fresh.pitch, arena_look.aiming(), arena_look.zoom());
+                const float rest = interp_mode && !interp.empty() && !interp.cut() ? 1.0f - alpha : 0.0f;
+                const auto look = arena_look.offset(*arena_session, GameState.frame + 1, camera_elevation(shown.m.data()),
+                                                    {rest * rec_mouse_yaw, rest * rec_mouse_pitch}, fresh);
+                if (look.yaw != 0.0f || look.pitch != 0.0f) {
+                    float W[9];
+                    camera_look_delta(shown.m.data(), look.yaw, look.pitch, 1.5707964f, W);
+                    const float* eye = shown.m.data() + 12;
+                    if (interp_mode && !interp.empty()) {
+                        interp.rotate_overlay(W, eye);
+                    } else {
+                        preview_draws.assign(items->begin(), items->end());
+                        for (auto& item : preview_draws) {
+                            if (item.interp.list == 2 && item.mesh >= 0) apply_about_eye(item.world.data(), W, eye);
+                        }
+                        items = &preview_draws;
+                    }
+                    MATRIX cm;
+                    std::memcpy(cm.m, shown.m.data(), sizeof(float) * 16);
+                    frame.view_proj = view_projection(cm, shown.fov_deg, aspect, frame.z_near, frame.z_far);
+                    trick = true;
+                    if (opt.arena_test_look && localhost_duel && !logged_arena_look) {
+                        const uint32_t target = localhost_duel->look_tick();
+                        const auto* queued = arena_session->pending_local_input(target);
+                        if (queued && queued->yaw != 0.0f && GameState.frame < target) {
+                            logged_arena_look = true;
+                            std::printf("localhost_look_preview round=%u simulated=%u queued=%u yaw=%.5f pitch=%.5f interp=%d\n",
+                                        localhost_round, GameState.frame, target, look.yaw, look.pitch, interp_mode);
+                        }
+                    }
+                }
             }
             // Câmera livre (só do port, depuração): a arma da lista 2 fica na cabeça do jogador (Player_PositionGun),
             // não diante desta câmera; sem a limpeza do Z que o jogo faz antes dela, a arma aparece onde está no
@@ -3375,6 +4312,12 @@ int nf_app_main(int argc, wchar_t** argv) {
                     renderer.save_png(shot);
                 }
             }
+            if (opt.arena_test_render_stall && !arena_render_stalled && localhost_round == 1 && arena_pacing &&
+                GameState.frame - (arena_pacing->first_tick() - 1) >= 90) {
+                arena_render_stalled = true;
+                std::printf("localhost_render_stall tick=%u ms=120\n", GameState.frame);
+                std::this_thread::sleep_for(std::chrono::milliseconds(120));
+            }
             const double present_t0 = bench.started ? now_seconds() : 0.0;
             if (d3d9 != nullptr) {
                 d3d9->present();
@@ -3385,9 +4328,13 @@ int nf_app_main(int argc, wchar_t** argv) {
                 bench.frame_present = (now_seconds() - present_t0) * 1000.0;
                 bench.present_ms += bench.frame_present;
             }
+            if (arena_diagnostics) arena_diagnostics->record_render(now_seconds() - render_start);
             // Só do PC: o limite de quadros ([video] fps_cap, --fps-cap): espera o prazo do próximo quadro (o relógio
             // simulado e as capturas não esperam).
-            if (vs.fps_cap > 0 && opt.fixed_video_hz == 0 && !offscreen) {
+            if (cap_network_render) {
+                const double period = 1.0 / double(vs.fps_cap);
+                cap_deadline = render_start - cap_deadline >= period ? render_start + period : cap_deadline + period;
+            } else if (!network_arena_started && vs.fps_cap > 0 && opt.fixed_video_hz == 0 && !offscreen) {
                 const double period = 1.0 / double(vs.fps_cap);
                 cap_deadline = next_frame_deadline(cap_deadline, now_seconds(), period);
                 wait_until(cap_deadline);
@@ -3524,7 +4471,6 @@ int nf_app_main(int argc, wchar_t** argv) {
                 }
             }
 
-            fps_time += dt;
             ++fps_frames;
             if (fps_time > 0.5) {
                 fps = float(fps_frames / fps_time);
@@ -3558,6 +4504,9 @@ int nf_app_main(int argc, wchar_t** argv) {
         video.set_store(nullptr);
         MenuPc_SetOptionsHook(nullptr);
         g_modern_app = nullptr;
+        if (network_arena_started) {
+            stop_network_arena_round();
+        }
         nf::audio_out_close();  // o WAV de --audio-dump com os tamanhos certos
         return 0;
     } catch (const std::exception& e) {

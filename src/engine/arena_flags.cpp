@@ -23,8 +23,6 @@ constexpr uint32_t kFlagMarker = 0;
 constexpr uint32_t kBaseMarker = 1;
 constexpr uint32_t kNoCollision = 0x20;
 
-enum class FlagState { AtBase, Carried, Dropped };
-
 struct Flag {
     obj_tag* model = nullptr;
     obj_tag* base = nullptr;
@@ -37,10 +35,6 @@ struct Flag {
 std::array<Flag, 2> flags;
 
 Flag& flag_for(Team team) { return flags[int(team)]; }
-
-bool ready() {
-    return flags[0].model != nullptr && flags[0].base != nullptr && flags[1].model != nullptr && flags[1].base != nullptr;
-}
 
 void notice(PcText label, Team team, uint32_t sound) {
     if (char* message = Txt_GetStringFromHeap(0)) {
@@ -103,6 +97,10 @@ void update_flag(Team team, Round& match, float ticks) {
 
 }  // namespace
 
+bool ready() {
+    return flags[0].model != nullptr && flags[0].base != nullptr && flags[1].model != nullptr && flags[1].base != nullptr;
+}
+
 obj_tag* bot_goal(int slot, bool in_combat) {
     if (!ready()) return nullptr;
     const Team side = round().teams[slot];
@@ -156,6 +154,9 @@ void drop_carried_flag(int slot, obj_tag* carrier) {
 }
 
 const obj_tag* flag_object(Team team) { return flag_for(team).model; }
+const obj_tag* flag_base(Team team) { return flag_for(team).base; }
+FlagState flag_state(Team team) { return flag_for(team).state; }
 int flag_carrier(Team team) { return flag_for(team).carrier; }
+float flag_return_ticks(Team team) { return flag_for(team).return_ticks; }
 
 }  // namespace nf::solo_arena::ctf

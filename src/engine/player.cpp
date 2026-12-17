@@ -8,6 +8,7 @@
 //   gira (platform/psi_input.h); mirando, dividido pelo zoom do jogo vezes o da mira moderna. Pilotando o
 //   míssil (subestado 10) o mouse não gira o corpo (o analógico também não gira, no PS2): o giro vai para o
 //   míssil (Bullet_PortGuidedMouse, engine/bullet.h).
+// - Só no PC: o comando de modo de tiro solta a câmera do míssil guiado durante o voo.
 // - Só no PC: com a mira moderna numa arma sem luneta (engine/player_ads.h), Player_Aiming trata a arma como a de
 //   luneta (a mira fica no centro e o analógico gira a visão), e Player_Move deixa andar para a frente e para trás
 //   mirando (a 85%; o modo de mira do jogo só deixa andar de lado), em qualquer arma no estilo moderno.
@@ -948,10 +949,19 @@ void Player_Update(obj_tag* obj) {
                     case 9:
                         Player_ZeroG(b, obj);
                         break;
-                    case 10: {
+                    case kPlrRide: {
                         const int16_t t = b->ride_time;
                         bool leave = false;
                         if (t < 1) {
+                            if (b->ride != nullptr && Input_Action(b->player, kActFireMode, kActionPressed) != 0) {
+                                // Consome a borda para não trocar o modo da arma ao voltar à primeira pessoa.
+                                Input_SetAction(b->player, kActFireMode, kActionDown);
+                                if (Input_Action(b->player, kActFire, kActionPressed) == 0) {
+                                    View_SetDrawInAllViews(b->ride);
+                                    b->ride = nullptr;
+                                    Bullet_PortGuidedMouseReset(b->player);
+                                }
+                            }
                             leave = b->ride == nullptr;
                         } else {
                             b->ride_time = int16_t(t - 1);
@@ -993,10 +1003,13 @@ void Player_Update(obj_tag* obj) {
             Player_Aiming(obj);
             // Só no PC: o mouse. Pilotando o míssil (subestado 10) ele vira o míssil (Bullet_PortGuidedMouse), com a
             // sensibilidade do olhar, e não o corpo: no PS2 nada gira o corpo nesse subestado.
-            float yaw, pitch;
+            float yaw = 0.0f, pitch = 0.0f;
             const bool riding = obj->unknown_f6 == kPlrRide;
-            psiInput_TakeMouseLook(b->player, &yaw, &pitch, !riding && (anim_of(obj)->flags & 1) != 0,
-                                   riding ? 1.0f : ads_effective_zoom(b));
+            // The vehicle consumes the operator's look input when it updates.
+            if (b->ride == nullptr || !Car_IsMiniVehicle(b->ride)) {
+                Input_TakeLook(b->player, &yaw, &pitch, !riding && (anim_of(obj)->flags & 1) != 0,
+                               riding ? 1.0f : ads_effective_zoom(b));
+            }
             if (riding) {
                 // Nos ticks depois da explosão (BLData::ride_time) o mouse não vira nada.
                 if (b->ride != nullptr) Bullet_PortGuidedMouse(b->player, yaw, pitch);
@@ -1129,7 +1142,8 @@ void Player_SSWalk(BLData* b, obj_tag* obj) {
     else if (0.8f <= std::fabs(speed + speed)) cls = 2;
     if (cls != 0 && cls != d->walk_class) {
         d->walk_class = cls;
-        if (PlayerSetting[d->player].auto_center != 0) d->look_state = 2;
+        const auto* controls = nf::solo_arena::human_control_options(d->player);
+        if (controls ? controls->auto_center : PlayerSetting[d->player].auto_center != 0) d->look_state = 2;
     }
     Player_HandleJump(obj, b, &WldGravity);
     MATRIX m;
@@ -1165,12 +1179,14 @@ void Player_SSCrouch(BLData* b, obj_tag* obj) {
     d->pitch_target = 0.0f;
     if (std::fabs(fwd) <= 0.2f) cls = 1;
     else if (0.8f <= std::fabs(fwd)) cls = 2;
+    const auto* controls = nf::solo_arena::human_control_options(b->player);
     if (cls != 0 && cls != d->walk_class) {
         d->walk_class = cls;
-        if (PlayerSetting[d->player].auto_center != 0) d->look_state = 2;
+        if (controls ? controls->auto_center : PlayerSetting[d->player].auto_center != 0) d->look_state = 2;
     }
     bool stand;
-    if (PlayerSetting[b->player].crouch_toggle == 0) {
+    const bool crouch_toggle = controls ? controls->crouch_toggle : PlayerSetting[b->player].crouch_toggle != 0;
+    if (!crouch_toggle) {
         stand = Input_Action(b->player, kActCrouch, kActionDown) == 0;
     } else {
         const uint8_t crouch = uint8_t(Input_Action(b->player, kActCrouch, kActionPressed));

@@ -4,6 +4,7 @@
 // repetição). A plataforma (psiInput_MapInputs) preenche os valores; Input_Update compensa os
 // analógicos, limita os valores e calcula os estados; o jogo consulta com Input_Action/Actionf.
 
+#include <array>
 #include <cstdint>
 
 // Ações (GameActions_tag). Nomes pelo uso no código portado e pelo mapeamento padrão do controle
@@ -82,10 +83,43 @@ void Input_Init();
 // Descongela o jogo, zera as ações e refaz ComboKeysList (no heap do jogo: precisa de Mem_Init antes).
 void Input_Ready();
 void Input_Update();
-// Fonte opcional de ações por jogador, aplicada antes das curvas e dos estados de botão.
-// A fonte recebe kActionCount valores e pode substituir a entrada da plataforma.
-using InputActionSource = void (*)(int player, float* actions);
-void Input_SetActionSource(InputActionSource source);
+// Ações após o mapeamento, as curvas analógicas e a inversão. As bordas dos botões são calculadas pelo jogo.
+// yaw/pitch include base device sensitivity and inversion. When mouse_aim_scale is
+// present, ADS and zoom scaling are resolved when the input is used.
+struct PlayerTickInput {
+    std::array<float, kActMenuStart> actions{};  // ações de jogo antes das ações de menu
+    float yaw = 0.0f;
+    float pitch = 0.0f;
+    float zoom_steps = 0.0f;
+    uint32_t pressed = 0;
+    int16_t weapon = -1;  // pedido de seleção direta
+    float mouse_aim_scale = -1.0f;  // -1 indicates an already resolved look delta.
+    bool operator==(const PlayerTickInput&) const = default;
+};
+struct PlayerLookDelta {
+    float yaw = 0.0f;
+    float pitch = 0.0f;
+};
+using TickInputs = std::array<PlayerTickInput, 4>;
+// Consome somente os dispositivos locais. O estado e as bordas do jogo ficam para Input_Update.
+PlayerTickInput Input_CollectLocalTick(int player, bool wheel_zoom);
+PlayerLookDelta Input_ResolveLook(const PlayerTickInput& input, bool aiming, float zoom);
+// Uma fonte fornece todos os slots de um tick. Os slots omitidos no quadro começam neutros.
+using InputTickSource = void (*)(uint32_t tick, TickInputs& input);
+using InputTickReady = bool (*)(uint32_t tick);
+void Input_SetTickSource(InputTickSource source, InputTickReady ready = nullptr);
+bool Input_IsTickReady(uint32_t tick);
+// Observação opcional das ações e comandos efetivos, depois de rodar a lógica do jogo.
+using InputTickObserver = void (*)(uint32_t tick, const TickInputs& input);
+void Input_SetTickObserver(InputTickObserver observer);
+void Input_FinishTick();
+void Input_TakeLook(int player, float* yaw, float* pitch, bool aiming, float zoom);
+bool Input_PortPressed(int player, int action);
+void Input_SetWheelZoom(int player, bool on);
+float Input_TakeWheelZoom(int player);
+// Uma escolha da roda local vale para o próximo tick, assim como um pedido de uma fonte externa.
+void Input_QueueWeapon(int player, int16_t weapon);
+int Input_RequestedWeapon(int player);
 uint16_t Input_Action(int16_t player, uint32_t action, uint16_t mask);
 float Input_Actionf(int16_t player, uint32_t action, uint16_t mask);
 void Input_ClearAction(int16_t player, uint32_t action);

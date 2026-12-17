@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "engine/arena_tick_buffer.h"
 #include "engine/font.h"
 #include "platform/keys.h"
 #include "engine/gamestate.h"
@@ -236,6 +237,184 @@ TEST(input_bindings_pipeline_matches_keyboard) {
     w.keys({'W'});
     w.tick();
     CHECK(w.a(kActForward) == 0.0f);
+}
+
+TEST(input_supplied_ticks_isolate_slots_and_use_the_normal_button_edges) {
+    InputWorld world;
+    struct ClearTickSource {
+        ~ClearTickSource() { Input_SetTickSource(nullptr); }
+    } clear;
+    world.keys({'W', nf::key::LButton, nf::key::Escape});
+    PlayerSetting[2].invert_look = 1;
+    Input_SetTickSource([](uint32_t tick, TickInputs& inputs) {
+        if (tick < 12) {
+            inputs[0].actions[kActFire] = 1.0f;
+            inputs[2].actions[kActForward] = 0.375f;
+            inputs[2].actions[kActLookY] = 0.25f;
+        }
+        if (tick == 10) {
+            inputs[2].yaw = 0.125f;
+            inputs[2].pitch = -0.0625f;
+            inputs[2].zoom_steps = 2.0f;
+            inputs[2].pressed = 1u << nf::kPortReload;
+            inputs[2].weapon = 6;
+        }
+    });
+    GameState.frame = 10;
+    world.tick();
+    CHECK(Input_Action(0, kActFire, kActionPressed) != 0);
+    CHECK(Input_Action(0, kActForward, kActionDown) == 0);
+    CHECK(Input_Action(0, kActPause, kActionDown) == 0);
+    CHECK(Input_Action(2, kActFire, kActionDown) == 0);
+    CHECK(Input_Actionf(2, kActForward, kActionDown) == 0.375f);
+    CHECK(Input_Actionf(2, kActLookY, kActionDown) == 0.25f);
+    CHECK(Input_PortPressed(2, nf::kPortReload) && !Input_PortPressed(0, nf::kPortReload));
+    CHECK(Input_RequestedWeapon(2) == 6 && Input_RequestedWeapon(0) == -1);
+    float yaw, pitch;
+    Input_TakeLook(2, &yaw, &pitch, true, 8.0f);
+    CHECK(yaw == 0.125f && pitch == -0.0625f);
+    Input_TakeLook(2, &yaw, &pitch, false, 1.0f);
+    CHECK(yaw == 0.0f && pitch == 0.0f);
+    CHECK(Input_TakeWheelZoom(2) == 2.0f && Input_TakeWheelZoom(2) == 0.0f);
+
+    ++GameState.frame;
+    world.tick();
+    CHECK(Input_Action(0, kActFire, kActionPressed) == 0);
+    CHECK(Input_Action(0, kActFire, kActionDown) != 0);
+    CHECK(!Input_PortPressed(2, nf::kPortReload) && Input_RequestedWeapon(2) == -1);
+    ++GameState.frame;
+    world.tick();
+    CHECK(Input_Action(0, kActFire, kActionDown) == 0 && Input_Action(2, kActForward, kActionDown) == 0);
+}
+
+TEST(input_collects_local_devices_while_simulation_waits_for_a_tick) {
+    InputWorld world;
+    struct ClearSource {
+        ~ClearSource() { Input_SetTickSource(nullptr); }
+    } clear;
+    Input_SetTickSource([](uint32_t, TickInputs&) {}, [](uint32_t) { return false; });
+    const uint32_t frame = GameState.frame;
+    const uint32_t ticks = GameState.ticks;
+    world.keys({'W', 'R', nf::key::LButton, nf::key::Escape});
+    g_psi_keyboard_mouse.look_dx = 8.0f;
+    g_psi_keyboard_mouse.wheel = 1.0f;
+    Input_QueueWeapon(0, 6);
+    CHECK(!Input_IsTickReady(frame + 1));
+    const auto first = Input_CollectLocalTick(0, true);
+    CHECK(first.actions[kActForward] == 1.0f && first.actions[kActFire] == 1.0f);
+    CHECK(first.yaw != 0.0f && first.zoom_steps == 1.0f);
+    CHECK(first.mouse_aim_scale == nf::controls().mouse_aim_scale);
+    CHECK_NEAR(first.yaw, -8.0f * psiMouseSensitivity, 1e-6);
+    CHECK(first.pressed == (1u << nf::kPortReload) && first.weapon == 6);
+    CHECK(GameState.frame == frame && GameState.ticks == ticks);
+    CHECK(Input_Action(0, kActFire, kActionDown) == 0);
+    CHECK(PlayerSetting[0].hold[kActFire] == 0);
+
+    world.keys({});
+    const auto second = Input_CollectLocalTick(0, false);
+    CHECK(second == PlayerTickInput{});
+    CHECK(GameState.frame == frame && GameState.ticks == ticks);
+}
+
+TEST(input_resolves_network_mouse_look_at_the_aim_and_zoom_of_the_executing_tick) {
+    InputWorld world;
+    struct ClearSource {
+        ~ClearSource() { Input_SetTickSource(nullptr); }
+    } clear;
+    Input_SetTickSource([](uint32_t, TickInputs& inputs) {
+        inputs[2].yaw = 0.5f;
+        inputs[2].pitch = -0.25f;
+        inputs[2].mouse_aim_scale = 0.5f;
+    });
+    float yaw, pitch;
+    world.tick();
+    Input_TakeLook(2, &yaw, &pitch, true, 2.0f);
+    CHECK(yaw == 0.125f && pitch == -0.0625f);
+    Input_TakeLook(2, &yaw, &pitch, true, 2.0f);
+    CHECK(yaw == 0.0f && pitch == 0.0f);
+    world.tick();
+    Input_TakeLook(2, &yaw, &pitch, true, 4.0f);
+    CHECK(yaw == 0.0625f && pitch == -0.03125f);
+    world.tick();
+    Input_TakeLook(2, &yaw, &pitch, false, 4.0f);
+    CHECK(yaw == 0.5f && pitch == -0.25f);
+}
+
+TEST(input_observer_captures_live_gameplay_inputs_for_replay) {
+    InputWorld world;
+    static TickInputs captured;
+    struct ResetHooks {
+        ~ResetHooks() {
+            Input_SetTickObserver(nullptr);
+            Input_SetTickSource(nullptr);
+        }
+    } reset;
+    Input_SetTickObserver([](uint32_t, const TickInputs& input) { captured = input; });
+    Input_SetWheelZoom(0, true);
+    Input_QueueWeapon(0, 6);
+    world.keys({'W', 'R', nf::key::Escape});
+    g_psi_keyboard_mouse.look_dx = 16.0f;
+    g_psi_keyboard_mouse.look_dy = 8.0f;
+    g_psi_keyboard_mouse.wheel = 2.0f;
+    world.tick();
+    float yaw, pitch;
+    Input_TakeLook(0, &yaw, &pitch, true, 2.0f);
+    CHECK(yaw != 0.0f && pitch != 0.0f);
+    CHECK(Input_PortPressed(0, nf::kPortReload));
+    CHECK(Input_TakeWheelZoom(0) == 2.0f);
+    Input_FinishTick();
+    CHECK(captured[0].actions[kActForward] == 1.0f);
+    CHECK(captured[0].yaw == yaw && captured[0].pitch == pitch);
+    CHECK(captured[0].zoom_steps == 2.0f && captured[0].weapon == 6);
+    CHECK(captured[0].pressed == (1u << nf::kPortReload) && captured[2].pressed == 0);
+    world.tick();
+    CHECK(Input_RequestedWeapon(0) == -1);
+
+    Input_SetTickObserver(nullptr);
+    Input_SetTickSource([](uint32_t, TickInputs& inputs) { inputs = captured; });
+    Input_QueueWeapon(0, 10);
+    world.tick();
+    CHECK(Input_Action(0, kActPause, kActionDown) == 0);
+    CHECK(Input_RequestedWeapon(0) == 6);
+    CHECK(Input_TakeWheelZoom(0) == 2.0f);
+    float replay_yaw, replay_pitch;
+    Input_TakeLook(0, &replay_yaw, &replay_pitch, false, 1.0f);
+    CHECK(replay_yaw == yaw && replay_pitch == pitch);
+}
+
+TEST(arena_tick_buffer_waits_for_sparse_slots_and_preserves_tick_order) {
+    using namespace nf::solo_arena;
+    using Submit = ArenaTickBuffer::Submit;
+    ArenaTickBuffer buffer;
+    constexpr uint32_t first = UINT32_MAX;
+    constexpr unsigned humans = slot_bit(0) | slot_bit(2);
+    buffer.reset(first, humans | slot_bit(kFirstBot));
+    const PlayerTickInput neutral;
+    PlayerTickInput moving;
+    moving.actions[kActForward] = 1.0f;
+
+    CHECK(buffer.submit(0, 2, moving) == Submit::Accepted);
+    CHECK(buffer.submit(0, 0, neutral) == Submit::Accepted);
+    CHECK(buffer.submit(first, 1, neutral) == Submit::InactiveSlot);
+    CHECK(buffer.submit(first, kFirstBot, neutral) == Submit::InactiveSlot);
+    CHECK(buffer.submit(first - 1, 0, neutral) == Submit::OutsideWindow);
+    CHECK(buffer.submit(first + ArenaTickBuffer::kCapacity, 0, neutral) == Submit::OutsideWindow);
+    CHECK(buffer.submit(first, 2, neutral) == Submit::Accepted);
+    CHECK(buffer.submit(first, 2, neutral) == Submit::Duplicate);
+    CHECK(buffer.submit(first, 2, moving) == Submit::Conflict);
+    TickInputs inputs;
+    CHECK(!buffer.take(0, inputs) && !buffer.take(first, inputs));
+    CHECK(buffer.submit(first, 0, moving) == Submit::Accepted);
+    CHECK(buffer.take(first, inputs));
+    CHECK(inputs[0] == moving && inputs[1] == neutral && inputs[2] == neutral);
+    CHECK(buffer.take(0, inputs));
+    CHECK(inputs[0] == neutral && inputs[2] == moving);
+    CHECK(!buffer.ready(1));
+
+    buffer.reset(10, slot_bit(3));
+    CHECK(buffer.submit(10, 3, moving) == Submit::Accepted);
+    CHECK(buffer.take(10, inputs));
+    CHECK(inputs[0] == neutral && inputs[2] == neutral && inputs[3] == moving);
 }
 
 TEST(input_names_round_trip) {

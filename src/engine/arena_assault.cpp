@@ -105,6 +105,8 @@ void start_round() {
 
 obj_tag* target() { return dish; }
 
+TargetState target_state() { return {health, charge_ticks, planter, last_attacker}; }
+
 int target_percent() {
     return health > 0.0f ? std::max(1, int(100.0f * health / kTargetHealth)) : 0;
 }

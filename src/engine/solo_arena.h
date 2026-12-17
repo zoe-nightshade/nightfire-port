@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 
 #include "engine/weapon_set.h"
 
@@ -12,6 +13,7 @@ namespace nf::solo_arena {
 
 constexpr int kMaxHumans = 4;
 constexpr int kDefaultHuman = 0;
+inline constexpr std::array<int, kMaxHumans> kNetworkHumanSlots{0, 2, 1, 3};
 constexpr int kMaxBots = 4;
 constexpr int kFirstBot = kMaxHumans;
 constexpr int kAgentCount = kMaxHumans + kMaxBots;
@@ -78,6 +80,7 @@ struct ParticipantConfig {
     uint32_t skin = kBondSkin;
     uint32_t name_label = 0;
     int health = 100;
+    bool operator==(const ParticipantConfig&) const = default;
 };
 
 struct BotSettings {
@@ -87,10 +90,23 @@ struct BotSettings {
     int accuracy = 2;
     int reaction = 100;
     int recovery = 100;
+    bool operator==(const BotSettings&) const = default;
+};
+
+struct HumanControlOptions {
+    bool aim_toggle = false;
+    bool crouch_toggle = true;
+    bool auto_center = true;
+    bool keep_zoom = true;
+    bool auto_switch = true;
+    bool autoaim = false;
+    bool modern_aim = false;
+    bool operator==(const HumanControlOptions&) const = default;
 };
 
 struct Rules {
     uint32_t scenario = kArenaScenario;
+    std::optional<uint32_t> seed;  // Fixada por uma partida que precisa repetir a mesma simulação.
     int score_limit = kScoreLimit;
     int duration_minutes = 0;
     int lives = kTopAgentLives;
@@ -99,6 +115,7 @@ struct Rules {
         {.skin = kPlayerBondSkin}, {.skin = kPlayerBondSkin}, {.skin = kPlayerBondSkin},
         {.enabled = true, .team = Team::Phoenix}, {.team = Team::MI6}, {.team = Team::Phoenix}, {.team = Team::MI6}
     }};
+    std::array<std::optional<HumanControlOptions>, kMaxHumans> human_controls{};
     std::array<BotSettings, kMaxBots> bots{};
     bool end_top_agent_on_solo_elimination = true;
     bool professional = false;
@@ -113,8 +130,10 @@ struct Rules {
     SpawnMode spawn_mode = SpawnMode::Random;
 
     bool friendly_fire = false;
+    bool operator==(const Rules&) const = default;
 
     unsigned occupied_slots() const;
+    unsigned human_slots() const { return occupied_slots() & kHumanMask; }
     bool occupied(int slot) const { return valid_slot(slot) && roster[slot].enabled; }
     int bot_count() const;
     bool has_opponents(unsigned slots) const;
@@ -142,6 +161,7 @@ struct Launch {
 
 void configure(const Rules& rules);
 const Rules& rules();
+void prepare_seeded_load();
 void register_spawn(const _VECTOR& pos, const _VECTOR& rot, uint16_t group);
 int spawn_point_count();
 int spawn_group(int index);
@@ -180,6 +200,8 @@ struct Round {
     int assault_round = 1;
 
     bool between_assault_rounds() const { return round_break_ticks_ > 0.0f; }
+    float remaining_ticks() const { return remaining_ticks_; }
+    float assault_break_ticks() const { return round_break_ticks_; }
 
     bool capture_the_flag() const { return scenario == kCaptureTheFlagScenario; }
     bool uplink_game() const { return scenario == kUplinkScenario; }
@@ -228,6 +250,7 @@ private:
 // Seleção da apresentação local antes da carga, independente da configuração e do placar.
 int local_human();
 void set_local_human(int slot);
+const HumanControlOptions* human_control_options(int slot);
 bool session_started();
 bool active();
 int lethal_attacker(int slot);

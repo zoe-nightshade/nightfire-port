@@ -16,10 +16,13 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "game/menu_tables.h"
+#include "engine/pc_text.h"
+#include "ui/arena_online.h"
 #include "ui/arena_results.h"
 #include "ui/arena_setup.h"
 #include "ui/modern_end.h"
@@ -32,6 +35,7 @@ namespace nf {
 class FilesBin;
 class Settings;
 class Renderer;
+class Window;
 struct DrawItem;
 struct FrameParams;
 
@@ -42,12 +46,20 @@ struct ModernUiInput {
     float wheel = 0.0f;
 };
 
+struct ArenaOnlineRequest {
+    ui::ArenaOnline::Action action = ui::ArenaOnline::Action::None;
+    solo_arena::Launch launch;
+    uint32_t character = 0;
+    std::string code;
+};
+
 class ModernUiApp {
 public:
     // A pasta hd_ui (fontes, glifos e o design/tokens.json) e a versão do port para a barra de baixo.
     void init(Renderer& renderer, const std::wstring& hd_ui_dir, const std::string& build);
     // O Direct2D funciona (sem ele, o estilo Original).
     bool available() const { return available_; }
+    std::optional<uint32_t> pick_arena_character(Window& window, const FilesBin& files);
     // As opções: a aba OPTIONS da pausa Modern (a pausa do jogo precisa estar aberta); false sem Direct2D.
     bool open(ui::Cat cat);
     bool open_last();
@@ -56,7 +68,8 @@ public:
     bool active() const;
     // Um quadro de vídeo: dt em segundos; enabled: o estilo Modern em vigor (só abre telas com ele; uma tela aberta
     // fica até o menu do jogo fechar).
-    void frame(float dt, const ModernUiInput& in, bool enabled, bool arena_results_enabled);
+    void frame(float dt, const ModernUiInput& in, bool enabled, bool arena_results_enabled,
+               ui::ArenaResults::Mode arena_results_mode);
     // As câmeras cujo 2D some por baixo da tela (bit i = glb_viewer[i]; ~0: todo o 2D). 0 sem tela.
     uint32_t hidden_2d() const;
     // Depois de renderer.render() com a cena: o desfoque, o 2D que fica (overlay, nítido) e a tela.
@@ -75,7 +88,17 @@ public:
     void set_arena_entries(std::vector<ArenaMenuEntry> entries, const FilesBin* weapon_preview_files = nullptr,
                            Settings* arena_settings = nullptr);
     solo_arena::Launch take_arena();
+    ArenaOnlineRequest take_online_request();
+    void paste_arena_invitation(std::string code) { arena_online_.set_code(std::move(code)); }
+    void update_arena_online(std::string status, std::string invitation, std::string same_computer_invitation,
+                             int connected, int expected, bool ready, const solo_arena::Launch& preview);
+    bool choose_arena_online_character();
+    void finish_arena_online(std::string error = {});
     bool arena_results_active() const { return arena_results_.active(); }
+    bool arena_leave_active() const { return arena_leave_.open; }
+    void open_arena_leave();
+    bool take_arena_leave();
+    void arena_end_notice(PcText reason) { arena_end_notice_ = reason; }
     ui::ArenaResults::Action take_arena_result_action();
     void resume_arena_setup(solo_arena::Launch launch) { arena_setup_resume_ = launch; }
     std::string describe() const;
@@ -104,7 +127,17 @@ private:
     ui::ResultsScreen results_;
     ui::FrontScreen front_;
     ui::ArenaSetup arena_;
+    ui::ArenaOnline arena_online_;
+    ArenaOnlineRequest online_request_;
+    bool open_arena_setup_ = false;
+    bool online_setup_ = false;
+    bool online_character_ = false;
     ui::ArenaResults arena_results_;
+    ui::Dialog arena_leave_;
+    ui::NavState arena_leave_nav_;
+    bool arena_leave_requested_ = false;
+    bool arena_leave_confirmed_ = false;
+    std::optional<PcText> arena_end_notice_;
     ui::ArenaResults::Action arena_result_action_ = ui::ArenaResults::Action::None;
     solo_arena::Launch arena_setup_resume_;
     std::vector<ArenaMenuEntry> arena_entries_;

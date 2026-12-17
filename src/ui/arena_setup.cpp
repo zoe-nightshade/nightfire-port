@@ -111,10 +111,12 @@ PcText title(ArenaSetup::Page page) {
 
 void ArenaSetup::open(std::vector<Entry> maps, std::vector<Entry> scenarios, std::vector<Entry> characters,
                       std::vector<Entry> weapon_sets, RespawnChoices respawn_choices, solo_arena::Launch resume,
-                      WeaponPreview preview) {
+                      WeaponPreview preview, bool online) {
     maps_ = std::move(maps);
     scenarios_ = std::move(scenarios);
     characters_ = std::move(characters);
+    character_picker_ = false;
+    online_ = online;
     weapon_sets_ = std::move(weapon_sets);
     weapon_preview_ = std::move(preview);
     catalog_choices_.clear();
@@ -127,8 +129,9 @@ void ArenaSetup::open(std::vector<Entry> maps, std::vector<Entry> scenarios, std
     page_ = Page::Players;
     focus_ = first_ = bot_slot_ = 0;
     nav_.reset();
+    if (online_) std::erase_if(scenarios_, [](const Entry& entry) { return entry.id == kQuickGame; });
     if (scenarios_.empty()) scenarios_.push_back({kArenaScenario, L"Arena", {}});
-    if (characters_.empty()) characters_.push_back({0, L"Bond", {}, 0, solo_arena::kBondSkin});
+    if (characters_.empty()) characters_.push_back({0, L"Bond", {}, 0, solo_arena::kPlayerBondSkin});
     open_ = !maps_.empty();
     if (!open_ || resume.level == 0) return;
 
@@ -143,9 +146,25 @@ void ArenaSetup::open(std::vector<Entry> maps, std::vector<Entry> scenarios, std
     go(Page::Map, int(map - maps_.begin()));
     go(Page::Scenario, int(scenario - scenarios_.begin()));
     if (resume.rules.team_game()) go(Page::Team, resume.rules.roster[nf::solo_arena::kDefaultHuman].team == Team::MI6 ? 0 : 1);
-    go(Page::Character);
+    const auto& player = setup_.rules.roster[solo_arena::kDefaultHuman];
+    const auto character = std::find_if(characters_.begin(), characters_.end(), [&](const Entry& entry) {
+        return entry.skin == player.skin && entry.name_label == player.name_label;
+    });
+    go(Page::Character, character == characters_.end() ? 0 : int(character - characters_.begin()));
     go(Page::Handicap, 1);
     go(Page::Options);
+}
+
+void ArenaSetup::open_character_picker(std::vector<Entry> characters) {
+    characters_ = std::move(characters);
+    maps_.clear();
+    history_.clear();
+    character_picker_ = true;
+    character_choice_.reset();
+    page_ = Page::Character;
+    focus_ = first_ = 0;
+    nav_.reset();
+    open_ = !characters_.empty();
 }
 
 std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
@@ -171,8 +190,9 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
                                      entry.id == kProtectionScenario || entry.id == kGoldenEyeScenario ||
                                      entry.id == kAssassinationScenario ||
                                      is_hill_scenario(entry.id));
+            const bool character = action == Character || action == BotCharacter;
             const bool enabled = needs_bots ? !ravine :
-                                 action == Map || (action == BotCharacter ? entry.skin != 0 : entry.id == allowed);
+                                 action == Map || (character ? entry.skin != 0 : entry.id == allowed);
             list.push_back({entry.title, enabled ? action : Locked,
                             enabled ? L"" : (needs_bots ? text(PcText::ArenaUnavailable) : later),
                             needs_bots && ravine ? text(PcText::ArenaNoBots) : entry.description, entry.image, entry.id});
@@ -181,6 +201,10 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
     };
     switch (page_) {
         case Page::Players: {
+            if (online_) {
+                return {{L"2 players", Next, {}, {}, 0, 2}, {L"3 players", Next, {}, {}, 0, 3},
+                        {L"4 players", Next, {}, {}, 0, 4}};
+            }
             std::vector<Row> list{{L"1 " + text(PcText::ArenaPlayer), Next}};
             for (int i = 2; i <= 4; ++i) {
                 list.push_back({std::to_wstring(i) + L" " + text(PcText::ArenaLocalPlayers), Locked, later});
@@ -213,7 +237,7 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
             const bool waiting_for_opponent = needs_opponent && !competitive;
             const PcText missing_opponent = rules.team_game() ? PcText::ArenaNeedsOpponent : PcText::ArenaNeedsBot;
             const PcText launch = competitive ? PcText::ArenaStart : PcText::ArenaExplore;
-            return {{text(launch), waiting_for_opponent ? Locked : Start,
+            return {{online_ ? L"Open lobby" : text(launch), waiting_for_opponent ? Locked : Start,
                      waiting_for_opponent ? text(PcText::ArenaUnavailable) : L"",
                      waiting_for_opponent ? text(missing_opponent) : L""},
                     {text(PcText::ArenaBots), ravine ? Locked : Bots, ravine ? L"" : bot_count,
@@ -233,6 +257,7 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
                 list.push_back({L"Bot " + std::to_wstring(i + 1), BotSlot, bot.enabled ? character.title : toggle(false),
                                 team, character.image, i});
             }
+            list.push_back({text(PcText::ArenaRandomizeBots), RandomizeBots});
             return list;
         }
         case Page::BotSettings: {
@@ -309,8 +334,7 @@ void ArenaSetup::align_scroll() {
     first_ = std::clamp(first_, std::max(0, focus_ - kVisibleRows + 1), focus_);
 }
 
-void ArenaSetup::go(Page page, int focus) {
-    history_.push_back({page_, focus_});
+void ArenaSetup::show(Page page, int focus) {
     page_ = page;
     focus_ = focus;
     first_ = 0;
@@ -318,17 +342,46 @@ void ArenaSetup::go(Page page, int focus) {
     nav_.reset();
 }
 
+void ArenaSetup::go(Page page, int focus) {
+    history_.push_back({page_, focus_});
+    show(page, focus);
+}
+
 void ArenaSetup::back() {
     if (history_.empty()) {
         close();
         return;
     }
-    page_ = history_.back().page;
-    focus_ = history_.back().focus;
-    first_ = 0;
-    align_scroll();
+    const Location previous = history_.back();
     history_.pop_back();
-    nav_.reset();
+    show(previous.page, previous.focus);
+}
+
+void ArenaSetup::randomize_bots() {
+    using namespace solo_arena;
+    std::vector<const Entry*> choices;
+    for (const Entry& character : characters_) {
+        if (character.skin != 0) choices.push_back(&character);
+    }
+    if (choices.empty()) return;
+
+    Rules& rules = setup_.rules;
+    const bool teams = rules.team_game();
+    const Team player_team = rules.roster[kDefaultHuman].team;
+    size_t remaining = choices.size();
+    for (int i = 0; i < kMaxBots; ++i) {
+        if (remaining == 0) remaining = choices.size();
+        const size_t pick = Rand_Rand(uint32_t(remaining));
+        const Entry& character = *choices[pick];
+        --remaining;
+        std::swap(choices[pick], choices[remaining]);
+
+        auto& bot = rules.roster[bot_participant(i)];
+        bot.enabled = true;
+        bot.skin = character.skin;
+        bot.name_label = character.name_label;
+        if (teams) bot.team = i % 2 == 0 ? opposing_team(player_team) : player_team;
+    }
 }
 
 solo_arena::Launch ArenaSetup::quick_game() {
@@ -360,7 +413,15 @@ solo_arena::Launch ArenaSetup::choose(const Row& row) {
     using enum Action;
     switch (row.action) {
         case Locked: break;
-        case Next: go(page_ == Page::Players ? Page::Map : Page::Options); break;
+        case Next:
+            if (online_ && page_ == Page::Players) {
+                for (size_t i = 0; i < solo_arena::kNetworkHumanSlots.size(); ++i) {
+                    const auto slot = solo_arena::kNetworkHumanSlots[i];
+                    setup_.rules.roster[slot].enabled = i < row.id;
+                }
+            }
+            go(page_ == Page::Players ? Page::Map : Page::Options);
+            break;
         case Map: {
             setup_.level = row.id;
             const auto entry = std::find_if(scenarios_.begin(), scenarios_.end(), [](const Entry& e) { return e.id == kArenaScenario; });
@@ -398,23 +459,40 @@ solo_arena::Launch ArenaSetup::choose(const Row& row) {
                 }
                 player.team = Team(row.id);
             }
+            if (online_) {
+                for (size_t i = 1; i < solo_arena::kNetworkHumanSlots.size(); ++i) {
+                    roster[solo_arena::kNetworkHumanSlots[i]].team = i % 2 ? solo_arena::opposing_team(player.team) : player.team;
+                }
+            }
             go(Page::Character);
             break;
         }
-        case Character: go(Page::Handicap); break;
         case Bots: go(Page::Bots); break;
+        case RandomizeBots: randomize_bots(); break;
         case BotSlot:
             bot_slot_ = int(row.id);
             go(Page::BotCharacter, int(&bot_character(setup_.rules.roster[solo_arena::bot_participant(bot_slot_)]) - characters_.data()));
             break;
+        case Character:
         case BotCharacter: {
             const auto character = std::find_if(characters_.begin(), characters_.end(),
                                                 [&](const Entry& entry) { return entry.id == row.id; });
             if (character != characters_.end()) {
-                auto& bot = setup_.rules.roster[solo_arena::bot_participant(bot_slot_)];
-                bot.skin = character->skin;
-                bot.name_label = character->name_label;
-                go(Page::BotSettings);
+                if (character_picker_) {
+                    character_choice_ = character->id;
+                    close();
+                    break;
+                }
+                const bool bot = row.action == BotCharacter;
+                auto& player = setup_.rules.roster[bot ? solo_arena::bot_participant(bot_slot_) : solo_arena::kDefaultHuman];
+                player.skin = character->skin;
+                player.name_label = character->name_label;
+                if (bot) {
+                    player.enabled = true;
+                    show(Page::BotSettings, 0);
+                } else {
+                    go(Page::Handicap);
+                }
             }
             break;
         }
