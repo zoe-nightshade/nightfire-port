@@ -24,4 +24,12 @@ bool touches(obj_tag* from, float dist, const HITDATA_tag* hits);
 constexpr float kLinkRange = 15.0f;
 void link(obj_tag* source, const _VECTOR& at);
 
+struct Step {
+    float time = 0.0f;
+    bool used = false;
+};
+const Step& step(int slot);
+bool advance(obj_tag* player, const _VECTOR& gravity);
+bool settle(obj_tag* player);
+
 }

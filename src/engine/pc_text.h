@@ -381,6 +381,7 @@ enum class PcText : uint16_t {
     ArenaSpecialFeatures,
     ArenaWobblyPelican,
     ArenaDizzyWalrus,
+    ArenaFuzzyTeapot,
     ArenaSpecialFeatureHelp,
     ArenaNoBots,
     ArenaFinishRule,

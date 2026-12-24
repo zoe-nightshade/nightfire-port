@@ -1659,6 +1659,7 @@ void Camera_Shear(viewer_tag* v) {
 // 07000007, antes do canal 0x48, só toca um som. jump = 1 subindo: bater no teto passa para 2;
 // jump 1 ou 2: ao tocar o chão (descendo) volta a 0 com o som de pouso.
 void Player_HandleJump(obj_tag* obj, BLData* b, _VECTOR* gravity) {
+    if (nf::arena_extra::advance(obj, *gravity)) return;  // só do port
     ANIMOBJ_tag* anim = anim_of(obj);
     const int8_t state = b->jump;
     if (state == 1) {
@@ -1918,6 +1919,7 @@ void Player_CollisionHandler(obj_tag* obj) {
             case 14:
             case 15:
                 b->fall_time = 0.0f;
+                nf::arena_extra::settle(obj);  // só do port
                 break;
             default:
                 break;
@@ -1928,7 +1930,8 @@ void Player_CollisionHandler(obj_tag* obj) {
             else b->fall_time += FRAME_RATE_MUL;
             if (GameState.level_file == 0x7000012 && obj->pos.y < -10.0f) switch_channels[0x7c] = 1;
         } else {
-            if (60.0f < b->fall_time) {
+            const bool settled = nf::arena_extra::settle(obj);  // só do port
+            if (60.0f < b->fall_time && !settled) {
                 const float over = b->fall_time - 60.0f;
                 const int32_t damage = int16_t(int32_t(0.0f < over ? over : 0.0f));
                 if (10 <= damage) Player_HandlePain(obj, b, float(damage), 6, -1);

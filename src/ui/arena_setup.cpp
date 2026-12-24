@@ -332,6 +332,8 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
             return {{text(PcText::ArenaWobblyPelican), WobblyPelican, toggle(rules.wobbly_pelican),
                      text(PcText::ArenaSpecialFeatureHelp)},
                     {text(PcText::ArenaDizzyWalrus), DizzyWalrus, toggle(rules.dizzy_walrus),
+                     text(PcText::ArenaSpecialFeatureHelp)},
+                    {text(PcText::ArenaFuzzyTeapot), FuzzyTeapot, toggle(rules.fuzzy_teapot),
                      text(PcText::ArenaSpecialFeatureHelp)}};
     }
     return {};
@@ -568,6 +570,7 @@ void ArenaSetup::adjust(Action action, int direction) {
         case Action::Grapple: rules.grapple = !rules.grapple; break;
         case Action::WobblyPelican: rules.wobbly_pelican = !rules.wobbly_pelican; break;
         case Action::DizzyWalrus: rules.dizzy_walrus = !rules.dizzy_walrus; break;
+        case Action::FuzzyTeapot: rules.fuzzy_teapot = !rules.fuzzy_teapot; break;
         case Action::LocationDamage: rules.location_damage = !rules.location_damage; break;
         case Action::TeamId: rules.team_id = !rules.team_id; break;
         case Action::WeaponSet: {

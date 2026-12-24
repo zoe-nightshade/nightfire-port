@@ -10,8 +10,10 @@
 #include "engine/build.h"
 #include "engine/bullet.h"
 #include "engine/collide.h"
+#include "engine/gameflow.h"
 #include "engine/gamestate.h"
 #include "engine/hashtable.h"
+#include "engine/input.h"
 #include "engine/memory.h"
 #include "engine/object.h"
 #include "engine/objects.h"
@@ -47,8 +49,11 @@ constexpr int kItem = 0x2c;
 constexpr uint16_t kItemDelay = 3;
 constexpr float kClearRange = 25.0f;
 constexpr int16_t kLinkClass = 0x2c;
+constexpr float kStepWindow = 30.0f;
+constexpr float kStepForce = 1.43f;
 
 std::array<bool, solo_arena::kMaxHumans> flags{};
+std::array<Step, solo_arena::kMaxHumans> steps{};
 
 float square_distance(const _VECTOR& p, Point q) {
     const float dx = p.x - q.x, dz = p.z - q.z;
@@ -259,7 +264,10 @@ bool covers(const _VECTOR& p) {
     return project(x, z) < 0.6f;
 }
 
-void reset() { flags.fill(false); }
+void reset() {
+    flags.fill(false);
+    steps.fill({});
+}
 
 void setup() {
     flags.fill(false);
@@ -322,6 +330,37 @@ bool touches(obj_tag* from, float dist, const HITDATA_tag* hits) {
         if (obj != nullptr && (obj->type == 2 || obj->type == 3 || obj->type == 5 || obj->type == 0x28)) return true;
     }
     return false;
+}
+
+const Step& step(int slot) { return steps[slot]; }
+
+bool advance(obj_tag* player, const _VECTOR& gravity) {
+    const int slot = solo_arena::agent_slot(player);
+    if (!solo_arena::rules().fuzzy_teapot || !ResetMap_IsSoloArena() || !solo_arena::human_slot(slot)) return false;
+    BLData* b = bloke_of(player);
+    Step& state = steps[slot];
+    if (b->jump == 0) {
+        state.time = 0.0f;
+        return false;
+    }
+    state.time += FRAME_RATE_MUL;
+    if (state.used || state.time > kStepWindow || b->health <= 0.0f) return false;
+    if (Input_Action(b->player, kActJump, kActionPressed) == 0) return false;
+    state.used = true;
+    b->fall = {gravity.x * -kStepForce, gravity.y * -kStepForce, gravity.z * -kStepForce, 0.0f};
+    b->fall_time = 0.0f;
+    b->jump_wait = 4;
+    b->jump = 1;
+    anim_of(player)->flags &= 0xfff7;
+    Sound_Play3D(0xa3, &player->pos, 100.0f, -1.0f, -1.0f, 0, 0, 0);
+    return true;
+}
+
+bool settle(obj_tag* player) {
+    const int slot = solo_arena::agent_slot(player);
+    if (!solo_arena::human_slot(slot) || !steps[slot].used) return false;
+    if (bloke_of(player)->fall.y <= 0.0f) steps[slot].used = false;
+    return true;
 }
 
 void link(obj_tag* source, const _VECTOR& at) {

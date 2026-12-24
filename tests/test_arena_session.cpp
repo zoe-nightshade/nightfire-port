@@ -994,6 +994,8 @@ TEST(arena_protocol_round_trips_the_rules_used_by_each_scenario) {
     rules.wobbly_pelican = true;
     CHECK(decode_setup(encode_setup(setup)) == setup);  // Each option travels on its own.
     rules.dizzy_walrus = true;
+    CHECK(decode_setup(encode_setup(setup)) == setup);
+    rules.fuzzy_teapot = true;
     rules.mini_vehicles = MiniVehicles::Tanks;
     rules.spawn_mode = SpawnMode::Far;
     rules.weapon_set = kCustomPickupSet;

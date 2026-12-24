@@ -494,6 +494,7 @@ const Entry kTable[] = {
     {"Recursos especiais", "Special features"},
     {"Wobbly Pelican", "Wobbly Pelican"},
     {"Dizzy Walrus", "Dizzy Walrus"},
+    {"Fuzzy Teapot", "Fuzzy Teapot"},
     {"Opção experimental. Vale para todos os jogadores da partida.",
      "Experimental option. Applies to every player in the match."},
     {"Ravina é uma arena de exploração solo.", "Ravine is a solo exploration map."},
