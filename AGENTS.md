@@ -27,10 +27,8 @@ IOP, SPU2, CD) with a PC implementation.
 - **Preserve original behavior** when porting a function, including bugs, unless it would corrupt
   memory or crash. Document every intentional divergence in a comment at the function and in the
   file header. Examples already in the code: `Mat_Inverse`, `Quat_Slerp`, hashtable type-7 range.
-- User-facing text, docs (`docs/*.md`), code comments and commit messages are in **Portuguese**
-  (the user's language). This file is in English by request. Exception (user, 2026-10-08): text shown
-  **inside the game** (menus, port-only option pages, labels) is **English**, like the game's own text;
-  the port-only labels keep a Portuguese variant (`[ui] language_pc = pt`), off by default.
+- Text shown **inside the game** (menus, port-only option pages, labels) is **English**, like the game's own text
+  (user, 2026-10-08); the port-only labels keep a Portuguese variant (`[ui] language_pc = pt`), off by default.
 - Commit message trailer: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
   (or whatever attribution the current system reminder specifies).
 
