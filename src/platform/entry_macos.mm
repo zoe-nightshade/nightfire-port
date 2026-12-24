@@ -28,6 +28,7 @@
 #import <AppKit/AppKit.h>
 #include <dispatch/dispatch.h>
 #include <pthread.h>
+#include <signal.h>
 
 #include <cstdio>
 #include <cstring>
@@ -110,6 +111,10 @@ void* game_thread(void* p) {
 
 int main(int argc, char** argv) {
     nf::install_crash_report();
+    // Escrever num socket que o outro lado fechou mata o processo com SIGPIPE, sem relatório. Os sockets do port se
+    // protegem (tcp_socket.cpp), mas o miniupnpc (o roteador, no convite da Arena) usa send() sem proteção. Ignorado, o
+    // send devolve EPIPE e a biblioteca trata como erro. O Windows não tem este sinal.
+    ::signal(SIGPIPE, SIG_IGN);
     // Sem os "-psn_..." do macOS (o número do processo que o Finder ainda passa às vezes).
     std::vector<char*> kept;
     for (int i = 0; i < argc; ++i) {

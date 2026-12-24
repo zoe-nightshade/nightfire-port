@@ -15,6 +15,8 @@ import time
 import threading
 
 from arena_link_proxy import LinkProxy
+from compare_arena_desync import differences, read_states
+
 
 ASSAULT_MODES = ("demolition", "protection")
 SURVIVAL_MODES = ("assassination", "top-agent")
@@ -298,6 +300,15 @@ def verify_desync(runs: list[str], phase: str) -> None:
             raise RuntimeError("A desynced match ran to completion")
     if histories[0] != histories[1]:
         raise RuntimeError("The peers logged different input histories")
+    states = [read_states(run) for run in runs]
+    if states[0].keys() != states[1].keys() or not states[0]:
+        raise RuntimeError("The peers did not log player values for the same ticks")
+    ticks = {tick for _, tick, _ in states[0]}
+    if max(ticks) != int(reported[0][0]) or (phase == "play" and len(ticks) != 30) or (initial and len(ticks) != 1):
+        raise RuntimeError(f"Unexpected player value history: {min(ticks)} to {max(ticks)}")
+    changed = differences(*states)
+    if [(key[1], key[2], list(fields)) for key, fields in changed.items()] != [(max(ticks), 0, ["health"])]:
+        raise RuntimeError(f"Expected only the injected health change, got {changed}")
     tick, local, peer = reported[0]
     if local == peer or reported[1] != (tick, peer, local):
         raise RuntimeError("The peers did not log the same two checkpoint hashes")

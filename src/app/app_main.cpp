@@ -213,6 +213,7 @@
 #include "app/arena_online_job.h"
 #include "app/arena_look_preview.h"
 #include "app/arena_pacing.h"
+#include "app/arena_state_history.h"
 #include "app/tcp_arena.h"
 #include "app/localhost_duel.h"
 #include "arena_build_id.h"
@@ -2962,6 +2963,7 @@ int nf_app_main(int argc, wchar_t** argv) {
         bool network_arena_started = false;
         std::optional<nf::solo_arena::ArenaPacing> arena_pacing;
         nf::solo_arena::ArenaLookPreview arena_look;
+        nf::solo_arena::ArenaStateHistory arena_states;
         std::optional<nf::arena_net::ArenaRoundDiagnostics> arena_diagnostics;
         std::chrono::steady_clock::time_point arena_loaded_at{};
         uint64_t arena_start_frame_count = 0;
@@ -3031,6 +3033,7 @@ int nf_app_main(int argc, wchar_t** argv) {
             network_arena_started = false;
             arena_pacing.reset();
             arena_look = {};
+            arena_states.clear();
             logged_arena_look = false;
             cap_deadline = 0.0;
             localhost_duel.reset();
@@ -3060,6 +3063,12 @@ int nf_app_main(int argc, wchar_t** argv) {
         };
         const auto recover_arena_connection = [&](const std::runtime_error& error) {
             std::fprintf(stderr, "%s\n", error.what());
+            if (network_arena_started && !network_arena->session().final_verified()) {
+                // The other player may have left over a mismatch that never reached this side.
+                for (const auto& line : arena_states.lines(localhost_round, network_arena->session().verified_through())) {
+                    std::fputs(line.c_str(), stderr);
+                }
+            }
             const bool unverified_result = network_arena && nf::solo_arena::finished() &&
                                            !network_arena->session().final_verified();
             leave_network_arena(unverified_result ? PcText::ArenaUnverifiedResult : PcText::ArenaConnectionLost);
@@ -3194,6 +3203,8 @@ int nf_app_main(int argc, wchar_t** argv) {
                 }
                 arena_loaded_at = std::chrono::steady_clock::now();
                 arena_session->start(first_tick, nf::solo_arena::simulation_hashes(), arena_loaded_at);
+                arena_states.clear();
+                nf::solo_arena::participant_state(arena_states.record(first_tick - 1));
                 network_arena_started = true;
                 g_arena_session = arena_session;
                 Input_SetTickSource([](uint32_t tick, TickInputs& inputs) {
@@ -3229,6 +3240,9 @@ int nf_app_main(int argc, wchar_t** argv) {
                 }
                 if (const auto& mismatch = arena_session->desync()) {
                     network_arena->log_desync(*mismatch);
+                    for (const auto& line : arena_states.lines(localhost_round, arena_session->verified_through(), mismatch->tick)) {
+                        std::fputs(line.c_str(), stderr);
+                    }
                     desync_notice = mismatch->initial ? PcText::ArenaInitialMismatch : PcText::ArenaDesync;
                     leave_network_arena(desync_notice);
                     continue;
@@ -3766,6 +3780,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                         if (final_tick) arena_session->finish(tick, hashes, checkpoint_at);
                         else arena_session->report_hash(tick, hashes, checkpoint_at);
                     }
+                    nf::solo_arena::participant_state(arena_states.record(tick));
                     if (localhost_duel && localhost_duel->after_tick(tick)) {
                         std::printf("localhost_waits %u\n", localhost_waits);
                         localhost_result_at = std::chrono::steady_clock::now();
