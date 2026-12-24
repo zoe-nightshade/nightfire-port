@@ -2,6 +2,7 @@
 //
 // Divergências: canal de gatilho acima de 255 é ignorado (o original escreveria fora de
 // switch_channels; vale para todos os canais lidos ou escritos aqui).
+// Trigger_Calc confere o tipo e os dados do objeto antes de ler o modo (o original lê primeiro; com dados nulos o PC cai).
 
 #include "engine/trigger.h"
 
@@ -38,10 +39,13 @@ void Trigger_Calc() {
     }
     if (GameState.level_file == 0x7000005 && switch_channels[0xa4] != 0) switch_channels[0x6f] = 1;
     if (GameState.level_file == 0x700000b && switch_channels[0x34] != 0) switch_channels[0x2d] = 1;
+    // Só no port: o original lê o modo (data + 0x38) antes de conferir o tipo; no PS2 ler perto do endereço 0 não faz
+    // mal, no PC um objeto sem dados (data nulo) derruba o jogo. O resultado é o mesmo: só o tipo 0x1d conta.
     const auto touch_mode = [](const obj_tag* o) {
+        if (o->type != 0x1d || o->data == nullptr) return false;
         uint16_t mode;
         std::memcpy(&mode, static_cast<const uint8_t*>(o->data) + 0x38, 2);
-        return o->type == 0x1d && mode == 2;
+        return mode == 2;
     };
     for (obj_tag* o = control_first_object(); o != nullptr; o = o->next) {
         if (!touch_mode(o)) continue;
