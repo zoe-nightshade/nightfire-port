@@ -62,7 +62,7 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   `gadget_next` (`gadget_prev` unbound), 1-5 `gadget_1..5`, Enter/Esc `pause`; menus: arrows/WASD, Space select, Tab
   circle, Esc/Backspace back, E square. Tab (and L3 on the pad, the only button none of the 8 styles uses: `test_input`
   checks) holds the weapon wheel (`weapon_wheel`; see "Modern aiming and the weapon wheel"). No default is a
-  main.cpp debug key (V, H, P, T, F2-F4, F9, F12, PgUp/PgDn). Port-only rules:
+  main.cpp debug key (V, H, P, F2-F5, F9, F12, PgUp/PgDn). Port-only rules:
   - Esc = Start in play, back (triangle) in menus: with a game menu open, a `pause` input also bound to a Menu
     command (`nf::pause_menu_shared`: Esc) acts only through the menu command (Start and triangle together cancel in
     `Menu_InputAction`), and after the menu closes it stays out of `pause` until released (no reopen). The Modern

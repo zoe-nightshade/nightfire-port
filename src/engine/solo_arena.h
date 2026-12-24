@@ -133,6 +133,7 @@ struct Rules {
     bool wobbly_pelican = false;  // opção experimental
     bool dizzy_walrus = false;    // opção experimental
     bool fuzzy_teapot = false;    // opção experimental
+    bool sleepy_cactus = false;   // opção experimental
     bool operator==(const Rules&) const = default;
 
     unsigned occupied_slots() const;

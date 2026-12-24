@@ -12,7 +12,7 @@
 namespace nf::arena_net {
 namespace {
 
-constexpr uint32_t kProtocol = 0x4e464a11;
+constexpr uint32_t kProtocol = 0x4e464a12;
 constexpr uint32_t kHello = 1;
 constexpr uint32_t kSetup = 2;
 constexpr uint32_t kSetupAck = 3;
@@ -160,7 +160,7 @@ SetupPacket encode_setup(const Setup& setup) {
     out.write(rules.end_top_agent_on_solo_elimination, rules.professional, rules.location_damage, rules.team_id,
               rules.fixed_gun_emplacements, rules.explosive_scenery, rules.grapple, rules.friendly_fire,
               rules.mini_vehicles, rules.weapon_set, rules.spawn_mode, rules.wobbly_pelican,
-              rules.dizzy_walrus, rules.fuzzy_teapot);
+              rules.dizzy_walrus, rules.fuzzy_teapot, rules.sleepy_cactus);
     for (const auto weapon : rules.custom_weapons) out.write(weapon);
     return out.packet;
 }
@@ -205,6 +205,7 @@ Setup decode_setup(const SetupPacket& packet) {
     rules.wobbly_pelican = in.flag();
     rules.dizzy_walrus = in.flag();
     rules.fuzzy_teapot = in.flag();
+    rules.sleepy_cactus = in.flag();
     for (auto& weapon : rules.custom_weapons) weapon = int16_t(in.bounded(kWeaponSlots - 1));
     validate_rules(rules);
     return setup;

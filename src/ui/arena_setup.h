@@ -64,7 +64,7 @@ private:
                         Environment, SpecialFeatures, Start, BrowseWeaponSets, PlayerHealth, BotEnabled, BotHealth, BotTeam, BotMoveSpeed, BotPersonality, BotAggression, BotAccuracy,
                         BotReaction, BotRecovery, ScoreLimit, Duration, Lives, FriendlyFire, Professional,
                         LocationDamage, TeamId, WeaponSet, Respawn, FixedGuns, ExplosiveScenery, Grapple, MiniVehicles,
-                        WobblyPelican, DizzyWalrus, FuzzyTeapot };
+                        WobblyPelican, DizzyWalrus, FuzzyTeapot, SleepyCactus };
     struct Row {
         std::wstring label;
         Action action;

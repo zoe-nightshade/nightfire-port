@@ -118,7 +118,7 @@ const std::vector<SpecKey>& pc_mapping() {
         {nf::key::Escape, {{25, 1.0f}, {30, 1.0f}, {34, 1.0f}}},  // a pausa (Start) e o voltar dos menus
         {nf::key::Back, {{34, 1.0f}}},
         {'F', {}},
-        {'T', {}},
+        {'T', {}, nf::kPortExtra},        // opções experimentais da Arena
         {'V', {}},
     };
     return m;
@@ -167,13 +167,13 @@ TEST(input_bindings_defaults_follow_the_pc_spec) {
         }
     }
     // Nenhuma entrada de teclado/mouse fica em dois comandos do jogo (o grupo do menu repete o E, como antes: o
-    // quadrado e a aba DOSSIER do mapa Modern), e nenhuma tecla de depuração do main.cpp (V, H, P, T, F2-F4, F9, F12,
+    // quadrado e a aba DOSSIER do mapa Modern), e nenhuma tecla de depuração do main.cpp (V, H, P, F2-F5, F9, F12,
     // Page Up/Down) é padrão de um comando.
     for (int i = 0; i < nf::kBindCommandCount; ++i) {
         for (int k = 0; k < nf::kMaxBinds; ++k) {
             const nf::InputCode c = b.in[i][k];
             if (!c.valid()) continue;
-            for (const int vk : {int('V'), int('H'), int('P'), int('T'), nf::key::F2, nf::key::F3, nf::key::F4, nf::key::F9, nf::key::F12, nf::key::Prior, nf::key::Next}) {
+            for (const int vk : {int('V'), int('H'), int('P'), nf::key::F2, nf::key::F3, nf::key::F4, nf::key::F5, nf::key::F9, nf::key::F12, nf::key::Prior, nf::key::Next}) {
                 CHECK(c != nf::key_input(uint8_t(vk)));
             }
             if (nf::kBindCommands[i].group != nf::BindGroup::Game) continue;

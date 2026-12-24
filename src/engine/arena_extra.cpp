@@ -25,6 +25,7 @@
 #include "engine/solo_arena.h"
 #include "engine/sound.h"
 #include "engine/vecmath.h"
+#include "platform/input_bindings.h"
 
 namespace nf::arena_extra {
 
@@ -51,6 +52,10 @@ constexpr float kClearRange = 25.0f;
 constexpr int16_t kLinkClass = 0x2c;
 constexpr float kStepWindow = 30.0f;
 constexpr float kStepForce = 1.43f;
+constexpr float kHip = 1.1f;        // obj_tag::pos acima do chão
+constexpr float kFitRadius = 0.4f;
+constexpr float kBack = 8.0f;
+constexpr uint32_t kSolid = 0x20a;  // o que para uma bala
 
 std::array<bool, solo_arena::kMaxHumans> flags{};
 std::array<Step, solo_arena::kMaxHumans> steps{};
@@ -245,6 +250,39 @@ bool build_cell(cel_tag* base) {
     return true;
 }
 
+bool person(const HITDATA_tag* hit) {
+    const obj_tag* obj = hit->obj;
+    return obj != nullptr && (obj->type == 2 || obj->type == 3 || obj->type == 5 || obj->type == 0x12);
+}
+
+bool first_hit(obj_tag* player, const cel_tag* cel, const _VECTOR& from, const _VECTOR& to, HITDATA_tag* out) {
+    P32<HITDATA_tag> hits = nullptr;
+    Collide_RayIntersect(&from, &to, cel, player, bloke_of(player)->gun, &hits, 0, kSolid, 0);
+    bool found = false;
+    for (const HITDATA_tag* h = hits; h != nullptr && !found; h = h->next) {
+        if (h->dist >= kNoHit || person(h)) continue;
+        *out = *h;
+        found = true;
+    }
+    Collide_FreeHitList(&hits);
+    return found;
+}
+
+bool fits(obj_tag* player, const _VECTOR& pos) {
+    cel_tag* cel = build_FindCel(&pos, glb_world);
+    if (cel == nullptr) return false;
+    for (const float y : {-0.6f, 0.0f, 0.55f}) {
+        _VECTOR at{pos.x, pos.y + y, pos.z, 0.0f};
+        P32<HITDATA_tag> hits = nullptr;
+        Collide_SphereIntersect(&at, kFitRadius, cel, player, bloke_of(player)->gun, &hits, 0, 0, kSolid, 4);
+        bool blocked = false;
+        for (const HITDATA_tag* h = hits; h != nullptr; h = h->next) blocked = blocked || (h->dist < kNoHit && !person(h));
+        Collide_FreeHitList(&hits);
+        if (blocked) return false;
+    }
+    return true;
+}
+
 void place(obj_tag* player, const _VECTOR& to) {
     _VECTOR pos = to;
     _VECTOR rot = player->rot;
@@ -357,11 +395,59 @@ bool advance(obj_tag* player, const _VECTOR& gravity) {
 
 bool settle(obj_tag* player, bool now) {
     const int slot = solo_arena::agent_slot(player);
-    if (!solo_arena::human_slot(slot) || !steps[slot].used) return false;
+    if (!solo_arena::human_slot(slot) || (!steps[slot].used && !steps[slot].soft)) return false;
     const BLData* b = bloke_of(player);
     // Four ticks in a row on the floor.
-    if (b->fall.y <= 0.0f && (now || (b->jump == 0 && b->ground_bits == 0xf))) steps[slot].used = false;
+    if (b->fall.y <= 0.0f && (now || (b->jump == 0 && b->ground_bits == 0xf))) steps[slot].used = steps[slot].soft = false;
     return true;
+}
+
+bool shift(obj_tag* player) {
+    const int slot = solo_arena::agent_slot(player);
+    if (!solo_arena::rules().sleepy_cactus || !ResetMap_IsSoloArena() || !solo_arena::human_slot(slot)) return false;
+    BLData* b = bloke_of(player);
+    if (!Input_PortPressed(b->player, kPortExtra) || solo_arena::finished()) return false;
+    const int substate = int16_t(player->unknown_f6);
+    if (b->health <= 0.0f || b->ride != nullptr || (substate != kPlrWalk && substate != kPlrCrouch)) return false;
+
+    _VECTOR from{}, to{};
+    Player_GetHeadPos(&from, player, nullptr);
+    Player_GetAimingPoint(player, &to);
+    HITDATA_tag hit;
+    if (!first_hit(player, player->cel, from, to, &hit)) return false;
+    const float length = Vec_Dist3D(&from, &hit.pos);
+    if (length < 0.01f) return false;
+    const _VECTOR dir{(hit.pos.x - from.x) / length, (hit.pos.y - from.y) / length, (hit.pos.z - from.z) / length, 0.0f};
+    // O primeiro lugar em que o jogador cabe, do ponto de volta para os olhos.
+    for (float back = 0.0f; back <= std::min(kBack, length); back += 0.25f) {
+        _VECTOR pos{hit.pos.x - dir.x * back + hit.plane.a * 0.45f, hit.pos.y - dir.y * back + hit.plane.b * 0.45f,
+                    hit.pos.z - dir.z * back + hit.plane.c * 0.45f, 0.0f};
+        const _VECTOR below{pos.x, pos.y - 200.0f, pos.z, 0.0f};
+        HITDATA_tag floor;
+        if (!first_hit(player, build_FindCel(&pos, glb_world), pos, below, &floor)) continue;
+        pos.y = std::max(pos.y, floor.pos.y + kHip);
+        if (!fits(player, pos)) continue;
+        _VECTOR rot = player->rot;
+        const float pitch = b->pitch, pitch_target = b->pitch_target;
+        const int8_t look_state = b->look_state;
+        Player_StandAtNewPosition(player, &pos, &rot, kPlrWalk);
+        b->pitch = pitch;
+        b->pitch_target = pitch_target;
+        b->look_state = look_state;
+        b->ground_bits = 0;
+        anim_of(player)->flags &= 0xffd7;  // nem chão nem teto até a próxima colisão
+        player->pos = player->old_pos = b->old_pos = pos;
+        control_unlink_object(player);
+        Control_BuildWorldSph(player);
+        build_LinkToRoom(player, 1, glb_world);
+        AnimScriptAdd(player, 0x60001d4);
+        flags[slot] = flags[slot] && covers(pos);
+        steps[slot].time = 0.0f;
+        steps[slot].soft = true;
+        Sound_Play3D(0xa3, &player->pos, 100.0f, -1.0f, -1.0f, 0, 0, 0);
+        return true;
+    }
+    return false;
 }
 
 void link(obj_tag* source, const _VECTOR& at) {

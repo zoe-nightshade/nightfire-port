@@ -27,9 +27,11 @@ void link(obj_tag* source, const _VECTOR& at);
 struct Step {
     float time = 0.0f;
     bool used = false;
+    bool soft = false;
 };
 const Step& step(int slot);
 bool advance(obj_tag* player, const _VECTOR& gravity);
 bool settle(obj_tag* player, bool now);
+bool shift(obj_tag* player);
 
 }

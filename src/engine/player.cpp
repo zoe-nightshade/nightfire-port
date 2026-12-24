@@ -1097,6 +1097,7 @@ void Player_Update(obj_tag* obj) {
         Player_WeaponRecoil(obj);
         Player_Weapon(obj);
         Player_WeaponFiring(obj, 0);
+        nf::arena_extra::shift(obj);  // só do port
         if (PlayerSetting[b->player].unknown_0b == 0) {
             b->unknown_8bc = 1.0f;
         } else {

@@ -49,7 +49,7 @@ constexpr int Divide = 0x6F;
 constexpr int F1 = 0x70;        // F2..F24 seguem (0x71..0x87)
 constexpr int F2 = 0x71;
 constexpr int F3 = 0x72;
-constexpr int F4 = 0x73;
+constexpr int F4 = 0x73, F5 = 0x74;
 constexpr int F9 = 0x78;
 constexpr int F12 = 0x7B;
 constexpr int F24 = 0x87;
