@@ -1,6 +1,7 @@
 #include "test_framework.h"
 
 #include <algorithm>
+#include <bit>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -9,6 +10,7 @@
 #include "app/arena_diagnostics.h"
 #include "app/arena_look_preview.h"
 #include "app/arena_pacing.h"
+#include "app/arena_state_history.h"
 #include "net/arena_session.h"
 #include "platform/tcp_endpoint.h"
 
@@ -926,4 +928,45 @@ TEST(arena_tcp_endpoint_rejects_invalid_and_wildcard_endpoints) {
                                          "0.0.0.0:8000", "224.0.0.1:8000", "255.255.255.255:8000"}) {
         CHECK(!nf::parse_tcp_endpoint(text));
     }
+}
+
+TEST(arena_state_history_reports_only_unverified_ticks) {
+    using nf::solo_arena::ArenaStateHistory;
+    const auto history = std::make_unique<ArenaStateHistory>();
+    CHECK(history->lines(1, std::nullopt).empty() && history->at(0) == nullptr);
+    for (uint32_t tick = 100; tick < 400; ++tick) {
+        auto& state = history->record(tick);
+        for (auto& player : state) player.clear();
+        state[2].push_back({"health", -1, true, std::bit_cast<uint32_t>(float(tick) + 0.1f)});
+        state[2].push_back({"pos", 1, true, 0});
+        state[2].push_back({"ammo", 3, false, uint32_t(-5)});
+    }
+    CHECK(history->at(399) != nullptr && history->at(400) == nullptr);
+    CHECK(history->at(400 - ArenaStateHistory::kCapacity) != nullptr);
+    CHECK(history->at(399 - ArenaStateHistory::kCapacity) == nullptr);
+
+    CHECK(history->lines(1, std::nullopt).size() == ArenaStateHistory::kCapacity);
+    CHECK(history->lines(1, 389).size() == 10);
+    CHECK(history->lines(1, 399).empty());
+    const auto selected = history->lines(3, 389, 390);
+    CHECK(selected.size() == 1);
+    const auto& line = selected.front();
+    CHECK(line.starts_with("arena_desync_state round=3 tick=390 slot=2 health="));
+    CHECK(line.ends_with(" ammo[3]=-5\n") && line.find("pos") == line.npos);  // Zeros are left out.
+    CHECK(std::stof(line.substr(line.find("health=") + 7)) == 390.1f);  // The text keeps the exact float.
+
+    // A new round starts over. A long state continues on lines that each name the tick.
+    auto& state = history->record(1000);
+    CHECK(history->at(399) == nullptr && history->at(1000) != nullptr);
+    for (auto& player : state) player.clear();
+    for (int i = 0; i < 100; ++i) state[0].push_back({"weapon_rounds", i, false, 7});
+    const auto wrapped = history->lines(1, 999);
+    CHECK(wrapped.size() > 1);
+    size_t values = 0;
+    for (const auto& text : wrapped) {
+        CHECK(text.size() <= ArenaStateHistory::kMaxLine && text.starts_with("arena_desync_state round=1 tick=1000 slot=0 "));
+        CHECK(std::ranges::count(text, '\n') == 1 && text.back() == '\n');
+        for (size_t at = 0; (at = text.find("weapon_rounds[", at)) != text.npos; ++at) ++values;
+    }
+    CHECK(values == 100);
 }

@@ -3,6 +3,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
+
+#include "engine/solo_arena.h"
 
 namespace nf::solo_arena {
 
@@ -27,5 +30,19 @@ struct SimulationHashes {
 
 // Read only the shared state, after a complete simulation tick and before rendering.
 SimulationHashes simulation_hashes();
+
+// One value behind the participants and inventory hashes, canonicalized as it is hashed.
+struct StateField {
+    const char* name;
+    int index;  // Position in an array or vector, or -1.
+    bool real;  // The bits hold a float.
+    uint32_t bits;
+    bool operator==(const StateField&) const = default;
+};
+using ParticipantState = std::array<std::vector<StateField>, kMaxHumans>;
+
+// Names the individual values so two peers can compare them after a mismatch.
+// Follows the same rules as simulation_hashes and visits the same fields.
+void participant_state(ParticipantState& out);
 
 }  // namespace nf::solo_arena
