@@ -13,7 +13,7 @@ struct SetupInput {
     Canvas canvas = make_canvas(1280, 720);
     ArenaSetup setup;
 
-    SetupInput() {
+    explicit SetupInput(bool online = false) {
         input.keys = keys;
         setup.open({{0x07000024, L"Skyrail", {}}, {nf::solo_arena::kRavine, L"Ravine", {}}},
                    {{0, L"Quick Game", {}}, {1, L"Arena", {}}, {0x20000002, L"Team Arena", {}}, {0x20000004, L"Capture the Flag", {}},
@@ -24,7 +24,7 @@ struct SetupInput {
                     {nf::solo_arena::kIndustrialEspionageScenario, L"Industrial Espionage", {}}},
                    {{0, L"Bond", {}, 0, nf::solo_arena::kBondSkin}, {1, L"Drake", {}, 0, 0x50000a5, 0x21b}},
                    {{0, L"Normal", {}}, {1, L"Pistols", {}}, {2, L"Random", {}}},
-                   {{{0, L"Near", {}}, {1, L"Far", {}}, {2, L"Random", {}}}});
+                   {{{0, L"Near", {}}, {1, L"Far", {}}, {2, L"Random", {}}}}, {}, {}, online);
     }
 
     nf::solo_arena::Launch frame() { return setup.frame(0.016f, input, canvas, default_tokens()); }
@@ -183,6 +183,41 @@ TEST(arena_setup_ravine_and_back_keep_the_expected_flow) {
     CHECK(ui.press(nf::key::Return).level == 0 && ui.setup.page() == Page::Options);
     ui.press(nf::key::Up);
     CHECK(ui.press(nf::key::Return).level == nf::solo_arena::kRavine);
+}
+
+TEST(arena_setup_online_ravine_starts_without_bots_or_vehicles) {
+    using Page = ArenaSetup::Page;
+    for (const bool ravine : {true, false}) {
+        SetupInput ui(true);
+        ui.press(nf::key::Return);  // Two players.
+        if (ravine) ui.press(nf::key::Down);
+        for (int page = 0; page < 3; ++page) ui.press(nf::key::Return);  // Map, Arena, character.
+        CHECK(ui.setup.page() == Page::Handicap);
+        ui.press(nf::key::Down);
+        ui.press(nf::key::Return);
+        CHECK(ui.setup.page() == Page::Options);
+        for (int row = 0; row < 2; ++row) ui.press(nf::key::Down);
+        ui.press(nf::key::Return);
+        CHECK(ui.setup.page() == Page::Rules);
+        for (int step = 0; step < 8; ++step) ui.press(nf::key::Right);  // 3 to 15 points.
+        ui.press(nf::key::Down);
+        ui.press(nf::key::Right);  // One minute.
+        ui.press(nf::key::Escape);
+        for (int row = 0; row < 2; ++row) ui.press(nf::key::Down);
+        ui.press(nf::key::Return);
+        CHECK(ui.setup.page() == Page::Environment);
+        for (int row = 0; row < 4; ++row) ui.press(nf::key::Down);
+        ui.press(nf::key::Right);  // Tanks.
+        ui.press(nf::key::Escape);
+        for (int row = 0; row < 4; ++row) ui.press(nf::key::Up);
+        const auto launch = ui.press(nf::key::Return);
+        CHECK(launch.level == (ravine ? nf::solo_arena::kRavine : 0x07000024u));
+        CHECK(launch.rules.bot_count() == (ravine ? 0 : 1));
+        CHECK(launch.rules.score_limit == 15 && launch.rules.duration_minutes == 1);
+        CHECK(launch.rules.mini_vehicles ==
+              (ravine ? nf::solo_arena::MiniVehicles::Off : nf::solo_arena::MiniVehicles::Tanks));
+        CHECK(launch.rules.human_slots() == (nf::solo_arena::slot_bit(0) | nf::solo_arena::slot_bit(2)));
+    }
 }
 
 TEST(arena_setup_special_features_are_off_until_the_host_turns_them_on) {

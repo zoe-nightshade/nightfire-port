@@ -243,8 +243,8 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
                      waiting_for_opponent ? text(missing_opponent) : L""},
                     {text(PcText::ArenaBots), ravine ? Locked : Bots, ravine ? L"" : bot_count,
                      ravine ? text(PcText::ArenaNoBots) : L""},
-                    {text(PcText::ArenaRules), ravine ? Locked : Rules,
-                     ravine ? L"" : text(rules.top_agent() ? PcText::ArenaLives : PcText::ArenaScoreLimit) +
+                    {text(PcText::ArenaRules), ravine && !online_ ? Locked : Rules,
+                     ravine && !online_ ? L"" : text(rules.top_agent() ? PcText::ArenaLives : PcText::ArenaScoreLimit) +
                                      L"  " + std::to_wstring(rules.top_agent() ? rules.lives : rules.score_limit)},
                     {text(PcText::ArenaPlayerMods), PlayerMods},
                     {text(PcText::ArenaEnvironment), Environment},
@@ -510,7 +510,18 @@ solo_arena::Launch ArenaSetup::choose(const Row& row) {
             break;
         case Environment: go(Page::Environment); break;
         case SpecialFeatures: go(Page::SpecialFeatures); break;
-        case Start: close(); return setup_;
+        case Start: {
+            close();
+            solo_arena::Launch launch = setup_;
+            if (online_ && launch.level == solo_arena::kRavine) {
+                // O bot padrão e os miniveículos não existem em Ravine, e a partida de rede os recusa.
+                for (int i = 0; i < solo_arena::kMaxBots; ++i) {
+                    launch.rules.roster[solo_arena::bot_participant(i)].enabled = false;
+                }
+                launch.rules.mini_vehicles = solo_arena::MiniVehicles::Off;
+            }
+            return launch;
+        }
         default: adjust(row.action, 1); break;
     }
     return {};
