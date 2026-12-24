@@ -28,6 +28,7 @@
 #include "engine/resetmap.h"
 #include "engine/rigid_body.h"
 #include "engine/script.h"
+#include "engine/arena_extra.h"
 #include "engine/simple_script.h"
 #include "engine/ssys.h"
 #include "engine/solo_arena.h"
@@ -381,6 +382,7 @@ SimulationHashes simulation_hashes() {
         body(state, object);
         if (human_slot(slot)) {
             if (object == nullptr) continue;
+            state.add(arena_extra::flag(slot));
             hashes[Inventory].add(slot);
             human_state(state, hashes[Inventory], object, slot, ids);
         } else {

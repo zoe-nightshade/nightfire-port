@@ -10,6 +10,7 @@
 #include "engine/modules.h"
 #include "engine/object.h"
 #include "engine/parsemap.h"
+#include "engine/arena_extra.h"
 #include "engine/vecmath.h"
 #include "engine/view.h"
 #include "platform/psi_2d.h"
@@ -18,6 +19,7 @@
 #include "platform/vu1.h"
 #include "render/frame_interp.h"
 #include "render/frame_markers.h"
+#include "render/mesh_extra.h"
 #include "render/ui_hd.h"
 #include "render/ui_hd_game.h"
 #include "platform/fmath.h"
@@ -340,6 +342,15 @@ int RuntimeGfx::on_entity(void* user, const celglist_tag* glist, const map_tag* 
     const int id = self->renderer_.add_mesh(mesh);
     if (self->mirror_ != nullptr) self->mirror_->mirror_mesh(id, mesh);
     if (id >= int(self->meshes_.size())) self->meshes_.resize(size_t(id) + 1);
+    if (!mesh.skinned && arena_extra::enabled() && mesh_extra_applies(info.bmin, info.bmax)) {
+        const EntityMesh extra = mesh_extra_build(mesh);
+        MeshInfo extra_info = info;
+        extra_info.triangles = extra.indices.size() / 3;
+        info.extra = self->renderer_.add_mesh(extra);
+        if (self->mirror_ != nullptr) self->mirror_->mirror_mesh(info.extra, extra);
+        if (info.extra >= int(self->meshes_.size())) self->meshes_.resize(size_t(info.extra) + 1);
+        self->meshes_[size_t(info.extra)] = extra_info;
+    }
     self->meshes_[size_t(id)] = info;
     return id;
 }
@@ -466,8 +477,11 @@ void RuntimeGfx::collect_frame(const viewer_tag* camera, std::vector<DrawItem>& 
             }
             continue;
         }
-        const int mesh = psi_gfx_entity_mesh(call.glist);
+        int mesh = psi_gfx_entity_mesh(call.glist);
         if (mesh < 0 || mesh >= int(meshes_.size())) continue;
+        if (meshes_[size_t(mesh)].extra >= 0 && camera != nullptr && arena_extra::covers(camera->pos)) {
+            mesh = meshes_[size_t(mesh)].extra;
+        }
         // Um modelo com skinning pedido por psiDrawObjectMatrix (no PS2 a cadeia leria um buffer de
         // saída que não existe) ou o contrário não é desenhado.
         const bool skinned = call.palette >= 0;

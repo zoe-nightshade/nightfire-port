@@ -24,6 +24,7 @@
 #include "engine/parsemap.h"
 #include "engine/player.h"
 #include "engine/player_weapon.h"
+#include "engine/arena_extra.h"
 #include "engine/sprite.h"
 #include "engine/txt.h"
 #include "engine/vecmath.h"
@@ -414,6 +415,7 @@ void ResetMap_Load() {
         build_link_objects_to_rooms(glb_world->first);
         parsemap_reset_to_block_memory_discard();
         parsemap_block_map_data_dynamic(DynamicBH, DynamicPtr, 1);
+        nf::arena_extra::setup();  // só do port
         build_LinkDoors2Portals(glb_world->first, control_first_object());
         AIPath_BindNodes();
         void* discard = FileDiscard;

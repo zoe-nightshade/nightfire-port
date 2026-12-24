@@ -298,6 +298,7 @@ add_library(nf_engine STATIC
     src/engine/scenery.cpp
     src/engine/gunimp.cpp
     src/engine/mini_vehicle.cpp
+    src/engine/arena_extra.cpp
     src/engine/space_station.cpp
     src/engine/turret.cpp
     src/engine/copter.cpp
@@ -477,6 +478,7 @@ set(NF_APP_SOURCES
     src/app/tcp_arena.cpp
     src/app/localhost_duel.cpp
     src/render/runtime_gfx.cpp
+    src/render/mesh_extra.cpp
     src/render/ui_hd_app.cpp
     src/render/ui_hd_game.cpp
     src/render/ui_modern_app.cpp

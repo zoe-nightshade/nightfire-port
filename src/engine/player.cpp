@@ -48,6 +48,7 @@
 #include "engine/parsemap.h"
 #include "engine/pickup.h"
 #include "engine/resetmap.h"
+#include "engine/arena_extra.h"
 #include "engine/vecmath.h"
 #include "engine/view.h"
 #include "engine/door.h"
@@ -1781,6 +1782,7 @@ void Player_Collision(obj_tag* obj) {
             }
             break;
     }
+    nf::arena_extra::update(obj);  // só do port
     float len = 0.0f;
     _VECTOR axis = up;
     switch (sub) {
@@ -2163,6 +2165,7 @@ uint8_t Player_Activate(obj_tag* obj, BLData* b) {
         }
     }
     if (ResetMap_IsSoloArena() && Car_TryActivate(obj)) return 1;
+    if (nf::arena_extra::activate(obj)) return 1;
     _VECTOR head, dir;
     Player_GetHeadPos(&head, obj, nullptr);
     Mat_GetDir(&dir, &glb_viewer[b->player]->camera);
