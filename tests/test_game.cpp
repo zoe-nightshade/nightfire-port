@@ -259,6 +259,26 @@ TEST(trigger_calc_level_links) {
     unhook();
 }
 
+TEST(trigger_calc_skips_objects_without_data) {
+    // Um objeto sem dados na lista não derruba Trigger_Calc nem impede os gatilhos de toque de rodar.
+    fresh();
+    GameState.level_file = 0x7000001;
+    obj_tag* bare = new_object(0, 0, 0, 0);
+    obj_tag* bare_trigger = new_object(1, 0, 0, 0);
+    obj_tag* touch = new_object(2, 0, 0, 0);
+    auto* data = static_cast<TRIGGER_Tag*>(touch->data);
+    data->mode = 2;
+    data->channel = 0x22;
+    bare->data = nullptr;
+    bare_trigger->data = nullptr;
+    bare_trigger->type = 0x1d;
+    touch->type = 0x1d;
+    switch_channels[0x22] = 1;
+    Trigger_Calc();
+    CHECK(switch_channels[0x22] == 0 && ProcessTouch == 0);  // ninguém o toca: desligado
+    unhook();
+}
+
 TEST(read_tuning_vars_per_level_group) {
     // ReadTuningVars (0x001d3a80). A comparação valor a valor com o código do ELF, fase a fase, é do nf_loader_check
     // ("ajuste das fases"); aqui as propriedades. Os valores fora do switch são marcados para ver quem os grava.

@@ -821,3 +821,6 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   (addresses masked) but for `hd=` +1 in each level (the user's PCSX2 pack has the black fire-palette texture the PS2
   shows before the first frame, never the stored image) and `psiDecompressWoman` gone from the stub lists, plus the new
   summary line; x64's identical to x86's.
+- `Trigger_Calc` crash fixed (2026-12-24): it read the trigger mode at `data + 0x38` before checking the object type, so
+  an object with null `data` took the PC down (harmless on the PS2). Seen twice in the campaign on macOS arm64. It now
+  checks the type and the data first; test `trigger_calc_skips_objects_without_data`.
