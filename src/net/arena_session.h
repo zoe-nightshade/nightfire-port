@@ -71,6 +71,13 @@ public:
     InputWait input_wait() const;
     const PeerTiming& peer_timing(int slot) const { return peers_[slot].timing; }
     void submit(const PlayerTickInput& input, Time now);
+    // Peers start a round up to one network trip apart. Returns how many ticks this
+    // peer should give back because it runs ahead of another, or zero. Only pacing
+    // uses it, and a returned amount counts as applied.
+    double take_schedule_slip(Time now);
+    // The first input tick the local clock has not reached yet. The lead limit can
+    // hold next_local_tick() back from it.
+    void set_input_clock(uint32_t tick) { input_clock_ = tick; }
     bool ready(uint32_t tick) const;
     void take(uint32_t tick, TickInputs& inputs);
     bool should_hash(uint32_t tick) const;
@@ -84,8 +91,23 @@ private:
         Message message;
         Time send_at;
     };
+    struct PendingInput {
+        uint32_t tick;
+        PlayerTickInput input;
+        Time send_at;
+    };
+    // Two seconds of input, long enough to average out jitter.
+    static constexpr size_t kLeadSamples = 120;
     struct Peer {
         std::deque<Outgoing> outgoing;
+        // With input datagrams: everything this peer has not acknowledged.
+        std::deque<PendingInput> unacked;
+        std::optional<Time> last_batch;
+        bool ack_due = false;
+        std::array<int32_t, kLeadSamples> leads{};
+        size_t lead_samples = 0;
+        std::optional<uint32_t> newest_clock;
+        std::optional<double> remote_lead;
         Time last_input{};
         Time last_send{};
         std::optional<uint32_t> final_tick;
@@ -120,7 +142,11 @@ private:
     void queue_probes(Time now);
     void receive_probe(Peer& peer, const Message& message, Time now);
     void receive_message(int slot, const Message& message, Time now);
+    void receive_inputs(int slot, const InputBatch& batch, Time now);
     void receive(int slot, Time now);
+    void send_inputs(int slot, Time now);
+    static std::optional<double> local_lead(const Peer& peer);
+    void discard_leads(Time valid_at);
     void send(int slot, Time now);
     bool peer_closed() const;
     Checkpoint& checkpoint(uint32_t tick);
@@ -148,6 +174,10 @@ private:
     uint32_t next_hash_ = 0;
     std::optional<uint32_t> final_tick_;
     std::optional<Time> ready_since_;
+    Time leads_valid_at_{};
+    std::optional<Time> last_poll_;
+    uint32_t input_clock_ = 0;
+    bool aligned_once_ = false;
     bool final_verified_ = false;
     bool rematch_requested_ = false;
 };

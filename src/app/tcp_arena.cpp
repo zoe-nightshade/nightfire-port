@@ -10,6 +10,7 @@
 
 #include "engine/resetmap.h"
 #include "game/menu_tables.h"
+#include "net/arena_input_delay.h"
 #include "net/arena_session.h"
 #include "platform/arena_port_mapping.h"
 #include "platform/arena_wire.h"
@@ -121,6 +122,22 @@ void exchange_compatibility(ArenaWire& wire, WireLink& link, const Compatibility
     transfer(wire, link, hello, true, deadline, cancelled);
     transfer(wire, link, hello, false, deadline, cancelled);
     check_compatibility(identity, decode_compatibility(hello));
+}
+
+// Waits for the match setup and echoes the host's round-trip probes.
+void receive_setup(ArenaWire& wire, WireLink& link, SetupPacket& packet, Deadline deadline, const std::atomic<bool>* cancelled) {
+    while (std::chrono::steady_clock::now() < deadline && !(cancelled && cancelled->load())) {
+        wire.pump(0ms);
+        while (const auto probe = link.read_datagram()) {
+            if (decode_probe(*probe)) link.send_datagram(*probe);
+        }
+        wire.flush();
+        if (link.read(packet)) return;
+        if (link.closed()) throw std::runtime_error("Arena peer disconnected during setup.");
+        wire.pump(2ms);
+    }
+    if (cancelled && cancelled->load()) throw std::runtime_error("Arena connection was cancelled.");
+    throw std::runtime_error("Arena handshake timed out.");
 }
 
 // The session sees a logical link to every player. Only the host accepts
@@ -246,6 +263,11 @@ public:
             std::fflush(stdout);
         }
         wire_->seal_lobby();
+        if (online.measure_input_delay) {
+            update.status = "Measuring the connection";
+            report();
+            selected.input_delay_ticks = measure_input_delay(guests, selected.input_delay_ticks, online.cancelled);
+        }
         auto setup = encode_setup(selected);
         const auto deadline = std::chrono::steady_clock::now() + kStartupTimeout;
         for (auto& socket : guests) {
@@ -317,7 +339,7 @@ public:
         SetupPacket packet{};
         if (online.report) online.report({.status = "Waiting for the host to start the match"});
         const auto setup_deadline = std::chrono::steady_clock::now() + (online.token ? 5min : kLobbyTimeout) + kStartupTimeout;
-        transfer(*wire_, *socket, packet, false, setup_deadline, online.cancelled);
+        receive_setup(*wire_, *socket, packet, setup_deadline, online.cancelled);
         const auto ack_deadline = std::chrono::steady_clock::now() + kStartupTimeout;
         Setup setup;
         try {
@@ -384,10 +406,35 @@ public:
                 }
             }
         }
+        bool relayed = false;
         for (int slot = 0; slot < kMaxHumans; ++slot) {
             auto& queue = forwarding_[slot];
-            while (!queue.empty() && links_[slot]->send(queue.front()) == Send::Sent) queue.pop_front();
+            while (!queue.empty() && links_[slot]->send(queue.front()) == Send::Sent) {
+                queue.pop_front();
+                relayed = true;
+            }
         }
+        for (int slot = 0; slot < kMaxHumans; ++slot) {
+            if (!links_[slot]) continue;
+            while (const auto packet = links_[slot]->read_datagram()) {
+                // A lobby probe can arrive after the setup.
+                if (decode_probe(*packet)) continue;
+                const auto [from, to] = decode_batch_route(*packet);
+                if (!remote(from) || !(slots_ & slot_bit(to)) ||
+                    (local_ == kDefaultHuman ? from != slot : to != local_)) {
+                    throw std::runtime_error("Unexpected Arena message route.");
+                }
+                if (to == local_) {
+                    auto& inbox = incoming_inputs_[from];
+                    if (inbox.size() >= kMaxQueuedPackets) inbox.pop_front();
+                    inbox.push_back(decode_input_batch(*packet));
+                } else {
+                    links_[to]->send_datagram(*packet);
+                    relayed = true;
+                }
+            }
+        }
+        if (relayed) wire_->flush();
     }
 
     std::optional<TransportEvent> receive(int peer) override {
@@ -402,6 +449,13 @@ public:
             inbox.pop_front();
             return TransportEvent{TransportEvent::Kind::Message, message};
         }
+        auto& inputs = incoming_inputs_[peer];
+        if (!inputs.empty()) {
+            TransportEvent event{TransportEvent::Kind::Inputs};
+            event.inputs = std::move(inputs.front());
+            inputs.pop_front();
+            return event;
+        }
         if (link_to(peer).closed()) return TransportEvent{TransportEvent::Kind::Disconnected};
         return std::nullopt;
     }
@@ -411,7 +465,75 @@ public:
         return link_to(peer).send(encode_routed({local_, peer, message}));
     }
 
+    bool input_datagrams() const override {
+        const auto link = std::ranges::find_if(links_, [](const auto& entry) { return entry != nullptr; });
+        return link != links_.end() && (*link)->datagrams();
+    }
+
+    size_t send_inputs(int peer, const InputBatch& batch) override {
+        if (!remote(peer)) return 0;
+        size_t encoded = 0;
+        const auto packet = encode_input_batch(local_, peer, batch, &encoded);
+        link_to(peer).send_datagram(packet);
+        return encoded;
+    }
+
+    void flush() override { wire_->flush(); }
+
 private:
+    // Probes use the same unreliable packets as input, so a loss is a missing sample
+    // and not a late one. The probing lasts longer than a typical Wi-Fi hiccup.
+    uint32_t measure_input_delay(const std::array<std::unique_ptr<WireLink>, kMaxHumans>& guests, uint32_t fallback,
+                                 const std::atomic<bool>* cancelled) {
+        constexpr uint32_t kProbes = 80;
+        constexpr auto kProbeGap = 50ms;
+        constexpr auto kLastReply = 1s;
+        using Clock = std::chrono::steady_clock;
+        std::array<Clock::time_point, kProbes> sent_at;
+        std::array<std::array<bool, kProbes>, kMaxHumans> answered{};
+        std::array<std::vector<double>, kMaxHumans> samples;
+        for (const auto& guest : guests) {
+            if (guest && !guest->datagrams()) return fallback;
+        }
+        const auto begin = Clock::now();
+        uint32_t sent = 0;
+        const auto waiting = [&] {
+            return std::ranges::any_of(kTcpArenaSlots, [&](int slot) { return guests[slot] && samples[slot].size() < sent; });
+        };
+        while (sent < kProbes || (waiting() && Clock::now() < sent_at.back() + kLastReply)) {
+            if (cancelled && cancelled->load()) throw std::runtime_error("Arena hosting was cancelled.");
+            if (sent < kProbes && Clock::now() >= begin + sent * kProbeGap) {
+                sent_at[sent] = Clock::now();
+                const auto probe = encode_probe(sent++);
+                for (const auto& guest : guests) {
+                    if (guest) guest->send_datagram(probe);
+                }
+                wire_->flush();
+            }
+            wire_->pump(1ms);
+            for (int slot : kTcpArenaSlots) {
+                if (!guests[slot]) continue;
+                if (guests[slot]->closed()) throw std::runtime_error("A guest left the Arena lobby.");
+                while (const auto reply = guests[slot]->read_datagram()) {
+                    const auto id = decode_probe(*reply);
+                    if (!id || *id >= sent || std::exchange(answered[slot][*id], true)) continue;
+                    samples[slot].push_back(std::chrono::duration<double, std::milli>(Clock::now() - sent_at[*id]).count());
+                }
+            }
+        }
+        std::vector<LinkQuality> links;
+        for (int slot : kTcpArenaSlots) {
+            if (!guests[slot]) continue;
+            const auto& link = links.emplace_back(summarize_link(sent, samples[slot]));
+            std::printf("Arena connection: slot=%d rtt_median_ms=%.1f rtt_spread_ms=%.1f probes=%zu/%zu\n", slot,
+                        link.median_ms, link.spread_ms, link.received, link.sent);
+        }
+        const uint32_t ticks = choose_input_delay(links);
+        std::printf("Arena input delay chosen from the connection: %u ticks.\n", ticks);
+        std::fflush(stdout);
+        return ticks;
+    }
+
     bool remote(int slot) const { return slot != local_ && (slots_ & slot_bit(slot)); }
     WireLink& link_to(int peer) { return *links_[local_ == kDefaultHuman ? peer : kDefaultHuman]; }
 
@@ -420,6 +542,7 @@ private:
     std::array<std::unique_ptr<WireLink>, kMaxHumans> links_;
     std::array<std::deque<RoutedPacket>, kMaxHumans> forwarding_;
     std::array<std::deque<Message>, kMaxHumans> incoming_;
+    std::array<std::deque<InputBatch>, kMaxHumans> incoming_inputs_;
     unsigned slots_ = 0;
     unsigned announced_ = 0;
     int local_ = kNoAgent;

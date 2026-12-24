@@ -2,7 +2,11 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
+#include <span>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "engine/arena_hash.h"
 #include "engine/input.h"
@@ -37,6 +41,25 @@ struct Message {
     bool operator==(const Message&) const = default;
 };
 
+// Consecutive inputs from the oldest one the peer has not acknowledged. Every
+// packet repeats them, so the next one repairs a loss. `ack` is the next tick
+// the sender expects from the receiver. `clock` is the sender's input clock when
+// it sent the packet, and `lead` how far that clock was ahead of the receiver's
+// arriving clock values, in 1/16 ticks.
+struct InputBatch {
+    static constexpr int16_t kNoLead = INT16_MIN;
+    uint32_t round = 0;
+    uint32_t first_tick = 0;
+    uint32_t ack = 0;
+    uint32_t clock = 0;
+    int16_t lead = kNoLead;
+    std::vector<PlayerTickInput> inputs;
+    bool operator==(const InputBatch&) const = default;
+};
+
+// Fits an unfragmented datagram on any path ENet's default MTU works on.
+inline constexpr size_t kMaxInputBatchBytes = 1100;
+
 // The TCP prototype uses fixed-size frames. The session only uses Message.
 using Packet = std::array<uint8_t, (2 + kActMenuStart + 6) * sizeof(uint32_t)>;
 using SetupPacket = std::array<uint8_t, 512>;
@@ -64,6 +87,15 @@ Packet encode_message(const Message& message);
 Message decode_message(const Packet& packet);
 RoutedPacket encode_routed(const RoutedMessage& message);
 RoutedMessage decode_routed(const RoutedPacket& packet);
+// Encodes as many leading inputs as fit and reports the count.
+std::vector<uint8_t> encode_input_batch(int from, int to, const InputBatch& batch, size_t* encoded = nullptr);
+// Reads only the route, for the host's relay.
+std::pair<int, int> decode_batch_route(std::span<const uint8_t> packet);
+InputBatch decode_input_batch(std::span<const uint8_t> packet);
+// Lobby round-trip probes. The guest echoes them unchanged.
+using ProbePacket = std::array<uint8_t, 12>;
+ProbePacket encode_probe(uint32_t id);
+std::optional<uint32_t> decode_probe(std::span<const uint8_t> packet);
 void validate_input(const PlayerTickInput& input);
 
 }  // namespace nf::arena_net
