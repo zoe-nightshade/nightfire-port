@@ -78,6 +78,8 @@ struct ArenaConnectOptions {
     bool create_invitation = false;
     bool port_mapping = true;
     bool preserve_bot_characters = false;
+    // The host picks the input delay from round trips measured in the lobby.
+    bool measure_input_delay = false;
     bool test_natpmp_loopback = false;
     std::optional<nf::TcpEndpoint> advertised;
     std::optional<arena_net::InviteToken> token;

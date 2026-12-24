@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <vector>
 
 #include "net/arena_transport.h"
 #include "platform/tcp_endpoint.h"
@@ -21,12 +22,18 @@ public:
     virtual bool read(std::span<uint8_t> packet) = 0;
     virtual ArenaTransport::Send send(std::span<const uint8_t> packet) = 0;
     virtual bool closed() const = 0;
+    // Unreliable packets, separate from the ordered stream above.
+    virtual bool datagrams() const { return false; }
+    virtual void send_datagram(std::span<const uint8_t>) {}
+    virtual std::optional<std::vector<uint8_t>> read_datagram() { return std::nullopt; }
 };
 
 class ArenaWire {
 public:
     virtual ~ArenaWire() = default;
     virtual void pump(std::chrono::milliseconds wait) = 0;
+    // Sends what the links queued, without receiving.
+    virtual void flush() {}
     virtual std::unique_ptr<WireLink> accept(WireDeadline deadline, const std::atomic<bool>* cancelled) = 0;
     virtual std::unique_ptr<WireLink> connect(TcpEndpoint endpoint, WireDeadline deadline,
                                               const std::atomic<bool>* cancelled) = 0;

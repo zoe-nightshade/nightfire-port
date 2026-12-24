@@ -40,6 +40,9 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   The objective and world components cover Uplink credit, strike script timing, destructible health, and mounted weapons.
   Rematches require a verified result and every player's agreement. Protocol deadlines cover startup,
   required input and sends, simulation progress, and checkpoints while the rematch vote stays open.
+  Over UDP, inputs travel in unreliable packets that repeat what the peer has not acknowledged. The invitation host
+  measures the round trip in the lobby to choose the input delay, and a peer whose clock runs ahead slows its schedule
+  until both line up. `tools/check_localhost_arena.py --link` tests this over a simulated connection.
   Round diagnostics measure local capture-to-simulation latency, input lead, schedule lag and recovery, and tick time.
   `tools/check_localhost_arena.py --players 4` compares desktop traces across two rounds and checks the return to the main menu.
 - Formats: `FILES.BIN`, level packs, map items, textures, static and skinned geometry, placement,

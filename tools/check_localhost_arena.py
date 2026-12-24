@@ -7,12 +7,14 @@ from ipaddress import IPv4Address
 from itertools import zip_longest
 from pathlib import Path
 import re
+import signal
 import socket
 import subprocess
 import struct
 import time
 import threading
 
+from arena_link_proxy import LinkProxy
 
 ASSAULT_MODES = ("demolition", "protection")
 SURVIVAL_MODES = ("assassination", "top-agent")
@@ -82,7 +84,10 @@ def invitation_payload(code: str) -> int:
 
 
 def wrong_invitation_token(code: str) -> str:
-    payload = invitation_payload(code) ^ 1
+    return encode_invitation(invitation_payload(code) ^ 1)
+
+
+def encode_invitation(payload: int) -> str:
     remainder = payload << 6
     while remainder.bit_length() > 6:
         remainder ^= 0x6F << (remainder.bit_length() - 7)
@@ -93,7 +98,8 @@ def wrong_invitation_token(code: str) -> str:
 def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Address | None,
              desync: str | None, startup: str | None, players: int, characters: list[int],
              fps: list[int] | None, render_stall: bool, input_delay_ticks: int | None,
-             look_preview: str | None, bots: int, mode: str, vehicles: str, transport: str, invite: bool, natpmp_test: bool) -> None:
+             look_preview: str | None, bots: int, mode: str, vehicles: str, transport: str, invite: bool, natpmp_test: bool,
+             link: list[float] | None = None, link_seed: int = 1, late: str | None = None) -> None:
     bind_address = str(address) if address else "127.0.0.1"
     socket_type = socket.SOCK_DGRAM if transport == "enet" else socket.SOCK_STREAM
     with socket.socket(socket.AF_INET, socket_type) as listener:
@@ -140,6 +146,13 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
     processes: list[tuple[str, subprocess.Popen]] = []
     stun = None
     natpmp = None
+    proxy = None
+    paused = late is not None
+    if link:
+        proxy = LinkProxy(int(port), link[0], link[1], link[2] / 100, link_seed)
+        if not invite:
+            for _, args in peers[1:]:
+                args[args.index("--arena-join") + 1] = str(proxy.port)
     if invite:
         stun = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         stun.bind(("127.0.0.1", 0))
@@ -191,7 +204,10 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
                         "The guest sent an invalid Arena invitation." not in host_log.read_text()):
                     raise RuntimeError("The host did not reject the wrong invitation token and keep listening")
                 offset = args.index("--arena-join")
-                args[offset:offset + 2] = ["--arena-join-code", same_computer[1]]
+                code = same_computer[1]
+                if proxy:
+                    code = encode_invitation((local_payload & ~(0xFFFF << 24)) | (proxy.port << 24))
+                args[offset:offset + 2] = ["--arena-join-code", code]
                 print("Verified same-socket STUN and the same-computer invitation's bound endpoint.")
 
             with (logs / f"{peer}.log").open("w") as output:
@@ -210,9 +226,22 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
             for peer, proc in processes:
                 if proc.poll() not in (None, expected_exit):
                     raise RuntimeError(f"{peer} exited with {proc.returncode}")
+            if paused and re.search("Arena roster: " if late == "guest" else
+                                    f"Arena input delay chosen|{players} of {players} players connected"
+                                    if input_delay_ticks is not None or not invite else "Arena input delay chosen",
+                                    (logs / f"{late}.log").read_text(errors="replace")):
+                # Stop one process between the shared setup and the end of its loading.
+                # The host logs its last flushed line before the setup exchange.
+                paused = False
+                if late == "host":
+                    time.sleep(0.6)
+                process = next(proc for peer, proc in processes if peer == late)
+                process.send_signal(signal.SIGSTOP)
+                time.sleep(4)
+                process.send_signal(signal.SIGCONT)
             if time.monotonic() >= deadline:
                 raise RuntimeError("Desktop Arena duel timed out")
-            time.sleep(0.1)
+            time.sleep(0.02 if paused else 0.1)
         for peer, proc in processes:
             if proc.returncode != expected_exit:
                 raise RuntimeError(f"{peer} exited with {proc.returncode}")
@@ -223,6 +252,9 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
     finally:
         if stun is not None:
             stun.close()
+        if proxy:
+            print(f"The simulated link dropped {proxy.dropped} of {proxy.count} packets.")
+            proxy.close()
         for _, proc in processes:
             if proc.poll() is None:
                 proc.kill()
@@ -534,6 +566,10 @@ def main() -> None:
     parser.add_argument("--transport", choices=("tcp", "enet"), default="tcp")
     parser.add_argument("--invite", action="store_true", help="Join with the same-computer invitation and exercise a local fake STUN server")
     parser.add_argument("--fake-natpmp", action="store_true", help="Exercise lease assignment, renewal and removal")
+    parser.add_argument("--link", type=float, nargs=3, metavar=("RTT_MS", "JITTER_MS", "LOSS_PERCENT"),
+                        help="Put the guests behind a simulated internet link (ENet)")
+    parser.add_argument("--link-seed", type=int, default=1)
+    parser.add_argument("--late", choices=("host", "guest"), help="Pause this process for four seconds while it loads")
     parser.add_argument("--players", type=int, choices=(2, 3, 4), default=2)
     parser.add_argument("--mode", choices=("arena", "team-arena", "king-of-the-hill", "team-king-of-the-hill", "capture-the-flag", *ASSAULT_MODES, *DISC_MODES, *SURVIVAL_MODES), default="arena")
     parser.add_argument("--vehicles", choices=("off", "tanks", "helicopters"), default="off")
@@ -549,6 +585,8 @@ def main() -> None:
         parser.error("--fake-natpmp requires --invite")
     if args.invite and (args.transport != "enet" or args.players != 2 or args.address or args.startup):
         parser.error("--invite uses two ENet processes and a loopback STUN fixture")
+    if args.link and (args.transport != "enet" or args.address):
+        parser.error("--link simulates a loopback ENet connection")
     if not 0 <= args.delay_ms <= 500:
         parser.error("--delay-ms must be between 0 and 500")
     desync = "final" if args.final_desync else ("play" if args.desync else None)
@@ -583,7 +621,16 @@ def main() -> None:
         if not args.compare_only:
             run_duel(args.app_executable.resolve(), args.disc.resolve(), logs, args.delay_ms, args.address,
                      desync, args.startup, args.players, characters, args.fps, args.render_stall, args.input_delay_ticks,
-                     args.look_preview, args.bots, args.mode, args.vehicles, args.transport, args.invite, args.fake_natpmp)
+                     args.look_preview, args.bots, args.mode, args.vehicles, args.transport, args.invite, args.fake_natpmp,
+                     args.link, args.link_seed, args.late)
+        if args.late:
+            waited = {}
+            for name in ("host", "guest"):
+                ready = re.search(r"^localhost_ready round=1 tick=\d+ waited=(\d+)", (logs / f"{name}.log").read_text(errors="replace"), re.MULTILINE)
+                waited[name] = int(ready[1]) if ready else -1
+            print(f"First round loading waits in ticks: {waited}")
+            if waited[args.late] >= waited["guest" if args.late == "host" else "host"]:
+                raise RuntimeError(f"The {args.late} did not finish loading last")
         verify_logs(logs, args.delay_ms, desync, args.startup, args.players, characters, args.fps, args.render_stall,
                     args.input_delay_ticks, args.diagnostics or not args.compare_only, args.look_preview, args.bots, args.mode, args.vehicles,
                     current_run=not args.compare_only)

@@ -193,6 +193,14 @@ Use `--no-instant-mouse` to disable the preview. It also works with frame interp
 
 In the same-Mac test with 3 buffered ticks and 110 ms of artificial input delivery delay, the guest showed input for tick 26 while the simulation was at tick 19. The preview-on, preview-off, and interpolation-off runs matched all 1,518 simulated ticks.
 
+### Input over UDP
+
+ENet sessions send inputs as unreliable packets on their own channel. Each packet repeats every input the peer has not acknowledged and carries an acknowledgement for the other direction, so the next packet repairs a loss. Repeated inputs are encoded as differences from the previous one, up to 1,100 bytes per packet. A peer sends new input as soon as it samples it and repeats unacknowledged input every 25 ms while it has nothing new. The host forwards batches between guests without waiting for its next frame. Setup, Ready, state hashes, the final result, and rematch votes stay on the reliable channel. A retransmitted hash does not hold up inputs. TCP sessions still send one reliable message per input.
+
+An invitation host sends 80 unreliable probes, 50 ms apart, to every guest before it sends the setup. The input delay covers half of the median round trip, the distance from the median to the 90th percentile, and one and a half ticks for sampling and polling. Guest-to-guest input adds both links and one more tick for the relay. The result stays between 3 and 15 ticks. A short burst of late packets does not change it. `--arena-input-delay-ticks` skips the measurement. The host logs `Arena connection` for each guest and the chosen delay.
+
+The peer that finishes loading last starts its clock up to one network trip before the others. Without a correction that peer would need a buffer for the whole round trip. Each batch carries the sender's input clock and how far that clock leads the clock values it receives. Half the difference between two peers' leads is their clock offset. The peer that is ahead runs its 60 Hz schedule 25% slow until they line up and logs `arena_clock_slip`. This changes only pacing. The simulation step and the consumed inputs stay the same.
+
 ### Round diagnostics
 
 Redirect each process's terminal output to its own log. An `arena_stats` line appears when an active round finishes or is interrupted. It includes the effective tick and render rates, configured input delay, mean and peak queued local ticks, total and longest input stall, and longest render pass. The mean input lead is sampled just before executing a tick, so it includes the input for that tick.
@@ -251,7 +259,9 @@ Put both logs in one directory and compare them with `python3 tools/check_localh
 
 Open **Multiplayer → Host Online Game**, choose the player count, map, mode, character, and rules, then select **Open lobby**. The host app binds a UDP socket and attempts a temporary UPnP mapping, followed by NAT-PMP if needed. If the router assigns another port, the invitation uses that port. The app renews the lease while hosting and removes it on clean exit. It also queries STUN from the gameplay socket. The default discovery endpoints are Cloudflare and Google, and a successful guest connection confirms reachability.
 
-Select **Copy Internet Invitation** in the lobby and share it privately with the other players. They can choose **Multiplayer → Join Online Game**, paste the invitation, select **Connect**, and choose a character after the compatibility check. Once everyone has accepted the setup, the host selects **Start Match**. Either side can cancel while waiting. Initial UDP input buffering is three ticks.
+Select **Copy Internet Invitation** in the lobby and share it privately with the other players. They can choose **Multiplayer → Join Online Game**, paste the invitation, select **Connect**, and choose a character after the compatibility check. Once everyone has accepted the setup, the host selects **Start Match**. Either side can cancel while waiting.
+
+Before sending the setup, the host spends about four seconds measuring the round trip to every guest and picks the input delay from it. See [Input over UDP](#input-over-udp).
 
 To play with two instances on one computer, select **Copy Same-Computer Invitation** in the host lobby. Paste it into **Join Online Game** in the second instance. This code uses the host's loopback address and local UDP port. It works even if public endpoint discovery yields no usable address. Both instances share the same lobby and match settings.
 
@@ -269,6 +279,8 @@ For a terminal run, use an automatically assigned UDP port or specify one explic
 ```
 
 The explicit CLI `--arena-invite` command prints the available invitations. You can disable UPnP and NAT-PMP with `--arena-no-port-map`, disable STUN with `--arena-no-stun`, or replace the STUN list with up to four `--arena-stun hostname:port` options. Use `--arena-invite-endpoint IPv4:port` to advertise a known endpoint. The GUI keeps the invitation in the lobby and clipboard.
+
+To test over a simulated internet link, add `--link RTT_MS JITTER_MS LOSS_PERCENT` to an ENet run of the checker, for example `--transport enet --invite --fps 60 60 --link 330 100 3`. The proxy in `tools/arena_link_proxy.py` applies loss in each direction and lets the delay drift like a busy connection. `--link-seed` changes the pattern. `--late host` or `--late guest` pauses that process for four seconds while it loads and checks that it finished last.
 
 For an automated localhost check, run `python3 tools/check_localhost_arena.py "$nightfire" "$disc" --transport enet --invite --fake-natpmp --input-delay-ticks 3 --fps 30 45 --logs build/arena-online-check`. The checker runs local NAT-PMP and STUN fixtures, verifies that the same-computer code uses the bound gameplay port and that the internet code uses the mapping's alternate port, checks mapping renewal and removal, rejects a different token, then joins with the same-computer code and checks a match and rematch. Omit `--fake-natpmp` to exercise hosting without a usable internet endpoint. The pinned dependency archives are fetched by CMake for desktop builds. Their licenses ship in the release notices.
 

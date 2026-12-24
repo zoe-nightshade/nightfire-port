@@ -2299,6 +2299,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                     : "Joining the Arena host at " + opt.arena_endpoint->text() + ".\n");
                 std::printf("Arena transport: %s.\n", opt.arena_transport == ArenaTransportKind::Enet ? "enet" : "tcp");
                 if (opt.arena_online.create_invitation) {
+                    opt.arena_online.measure_input_delay = !opt.arena_input_delay_ticks;
                     opt.arena_online.report = [printed = false, printed_same_computer = false](const ArenaLobbyUpdate& update) mutable {
                         if (!update.invitation.empty() && !std::exchange(printed, true)) {
                             std::printf("Arena invitation: %s\n", update.invitation.c_str());
@@ -3503,11 +3504,13 @@ int nf_app_main(int argc, wchar_t** argv) {
                 using namespace std::chrono_literals;
                 const auto elapsed = now - localhost_result_at;
                 const int local = arena_session->local_slot();
+                // Over a slow link the result can be verified after the delay. Repeat the press so the menu sees one.
+                const bool press = arena_session->final_verified() && (elapsed / 200ms) % 2 == 0;
                 if (localhost_round == 1) {
                     const auto delay = opt.arena_host ? 250ms : 850ms;
-                    g_psi_keyboard_mouse.down[key::Return] = arena_session->final_verified() && elapsed >= delay;
+                    g_psi_keyboard_mouse.down[key::Return] = press && elapsed >= delay && !arena_session->rematch_pending();
                 } else if (local == test_exit_slot) {
-                    g_psi_keyboard_mouse.down[key::Escape] = arena_session->final_verified() && elapsed >= 400ms;
+                    g_psi_keyboard_mouse.down[key::Escape] = press && elapsed >= 400ms;
                 }
             }
             if (network_arena_started) {
@@ -3630,6 +3633,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                             if (selected != choices.end()) character = selected->value;
                             options.create_invitation = true;
                             options.preserve_bot_characters = true;
+                            options.measure_input_delay = !opt.arena_input_delay_ticks;
                             if (options.advertised && options.advertised->address == nf::TcpEndpoint::kLoopback) {
                                 endpoint = *options.advertised;
                             }
@@ -3689,6 +3693,8 @@ int nf_app_main(int argc, wchar_t** argv) {
             }
             if (network_arena_playing && arena_pacing) {
                 const auto scheduled_at = std::chrono::steady_clock::now();
+                arena_pacing->advance(scheduled_at);
+                arena_session->set_input_clock(arena_pacing->scheduled_input_tick(scheduled_at));
                 const int local = arena_session->local_slot();
                 const auto update_look = [&] {
                     bool yaw = false, pitch = false, aiming = false;
@@ -3719,6 +3725,10 @@ int nf_app_main(int argc, wchar_t** argv) {
                 } catch (const std::runtime_error& error) {
                     recover_arena_connection(error);
                     continue;
+                }
+                if (const double slip = arena_session->take_schedule_slip(scheduled_at); slip > 0.0) {
+                    std::printf("arena_clock_slip round=%u tick=%u ticks=%.1f\n", localhost_round, GameState.frame, slip);
+                    arena_pacing->slip(slip);
                 }
                 arena_peak_input_lead = std::max(arena_peak_input_lead, arena_session->local_input_lead());
                 const uint32_t budget = arena_pacing->budget(scheduled_at, GameState.frame + 1);

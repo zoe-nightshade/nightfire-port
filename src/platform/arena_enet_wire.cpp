@@ -24,6 +24,11 @@ using Clock = std::chrono::steady_clock;
 using Send = ArenaTransport::Send;
 constexpr size_t kPeerLimit = solo_arena::kMaxHumans;
 constexpr size_t kPacketLimit = kPeerLimit * solo_arena::ArenaTickBuffer::kCapacity;
+// ENet holds unreliable packets behind earlier reliable ones of the same
+// channel. Inputs have their own, so a lost checkpoint does not delay them.
+constexpr enet_uint8 kReliableChannel = 0;
+constexpr enet_uint8 kDatagramChannel = 1;
+constexpr size_t kChannels = 2;
 constexpr enet_uint32 kConnectTag = 0x4e46454e;
 constexpr std::array<uint8_t, 4> kPunchHeader{'N', 'F', 'P', 1};
 constexpr auto kProbeInterval = 150ms;
@@ -76,6 +81,7 @@ using EnetPacketPtr = std::unique_ptr<ENetPacket, PacketDeleter>;
 
 struct PeerState {
     std::deque<EnetPacketPtr> inbox;
+    std::deque<EnetPacketPtr> datagrams;
     uint64_t generation = 0;
     bool connected = false;
 };
@@ -88,6 +94,7 @@ public:
         if (state_.connected) enet_peer_disconnect_now(&peer_, 0);
         state_.connected = false;
         state_.inbox.clear();
+        state_.datagrams.clear();
     }
 
     bool read(std::span<uint8_t> packet) override {
@@ -105,7 +112,7 @@ public:
             return Send::Blocked;
         }
         EnetPacketPtr packet(enet_packet_create(bytes.data(), bytes.size(), ENET_PACKET_FLAG_RELIABLE));
-        if (!packet || enet_peer_send(&peer_, 0, packet.get()) != 0) {
+        if (!packet || enet_peer_send(&peer_, kReliableChannel, packet.get()) != 0) {
             throw std::runtime_error("Could not queue Arena UDP data.");
         }
         packet.release();
@@ -113,6 +120,23 @@ public:
     }
 
     bool closed() const override { return generation_ != state_.generation || !state_.connected; }
+    bool datagrams() const override { return true; }
+
+    void send_datagram(std::span<const uint8_t> bytes) override {
+        if (closed()) return;
+        EnetPacketPtr packet(enet_packet_create(bytes.data(), bytes.size(), 0));
+        if (!packet || enet_peer_send(&peer_, kDatagramChannel, packet.get()) != 0) {
+            throw std::runtime_error("Could not queue Arena UDP data.");
+        }
+        packet.release();
+    }
+
+    std::optional<std::vector<uint8_t>> read_datagram() override {
+        if (generation_ != state_.generation || state_.datagrams.empty()) return std::nullopt;
+        const auto packet = std::move(state_.datagrams.front());
+        state_.datagrams.pop_front();
+        return std::vector<uint8_t>(packet->data, packet->data + packet->dataLength);
+    }
 
 private:
     ENetPeer& peer_;
@@ -125,9 +149,9 @@ public:
     EnetWire(bool hosting, std::optional<TcpEndpoint> bind) : hosting_(hosting) {
         (void)enet_runtime();
         ENetAddress address = enet_address(bind.value_or(TcpEndpoint{}));
-        host_.reset(enet_host_create(bind ? &address : nullptr, hosting_ ? kPeerLimit : 1, 1, 0, 0));
+        host_.reset(enet_host_create(bind ? &address : nullptr, hosting_ ? kPeerLimit : 1, kChannels, 0, 0));
         if (!host_) throw std::runtime_error("Could not open the Arena UDP socket.");
-        host_->maximumPacketSize = SetupPacket{}.size();
+        host_->maximumPacketSize = std::max(SetupPacket{}.size(), kMaxInputBatchBytes);
         host_->maximumWaitingData = kPacketLimit * host_->maximumPacketSize;
     }
 
@@ -151,6 +175,8 @@ public:
         if (status < 0) throw std::runtime_error("The Arena UDP socket reported an error.");
     }
 
+    void flush() override { enet_host_flush(host_.get()); }
+
     std::unique_ptr<WireLink> accept(WireDeadline deadline, const std::atomic<bool>* cancelled) override {
         while (!stopped(cancelled) && Clock::now() < deadline) {
             pump(4ms);
@@ -163,7 +189,7 @@ public:
     std::unique_ptr<WireLink> connect(TcpEndpoint endpoint, WireDeadline deadline,
                                       const std::atomic<bool>* cancelled) override {
         const auto address = enet_address(endpoint);
-        auto* peer = enet_host_connect(host_.get(), &address, 1, kConnectTag);
+        auto* peer = enet_host_connect(host_.get(), &address, kChannels, kConnectTag);
         if (!peer) throw std::runtime_error("Could not start the Arena UDP connection.");
         auto& state = state_for(*peer);
         while (!state.connected && !stopped(cancelled) && Clock::now() < deadline) {
@@ -183,6 +209,7 @@ public:
             enet_peer_disconnect_now(peer, 0);
             state.connected = false;
             state.inbox.clear();
+            state.datagrams.clear();
         }
         accepted_.clear();
     }
@@ -343,13 +370,22 @@ private:
                     return;
                 }
                 state.inbox.clear();
+                state.datagrams.clear();
                 ++state.generation;
                 state.connected = true;
+                // ENet discards unreliable packets when the round trip varies. With no
+                // deceleration it keeps sending all of them.
+                enet_peer_throttle_configure(event.peer, ENET_PEER_PACKET_THROTTLE_INTERVAL, ENET_PEER_PACKET_THROTTLE_SCALE, 0);
                 if (hosting_) accepted_.emplace_back(event.peer, state.generation);
                 break;
             case ENET_EVENT_TYPE_RECEIVE: {
                 EnetPacketPtr packet(event.packet);
-                if (!state.connected || event.channelID != 0 || !(packet->flags & ENET_PACKET_FLAG_RELIABLE) ||
+                if (state.connected && event.channelID == kDatagramChannel && !(packet->flags & ENET_PACKET_FLAG_RELIABLE)) {
+                    if (state.datagrams.size() >= kPacketLimit) state.datagrams.pop_front();
+                    state.datagrams.push_back(std::move(packet));
+                    break;
+                }
+                if (!state.connected || event.channelID != kReliableChannel || !(packet->flags & ENET_PACKET_FLAG_RELIABLE) ||
                     state.inbox.size() >= kPacketLimit) {
                     enet_peer_disconnect_now(event.peer, 0);
                     state.connected = false;
