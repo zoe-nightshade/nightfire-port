@@ -3,6 +3,7 @@
 #include "engine/explode.h"
 #include "engine/mini_vehicle.h"
 #include "engine/solo_arena.h"
+#include "engine/arena_extra.h"
 
 #include <cmath>
 #include <cstring>
@@ -197,6 +198,7 @@ obj_tag* Explode_Create(obj_tag* obj, _VECTOR* pos, const _VECTOR*, float radius
     e->pos = *pos;
     if (from != nullptr) Control_ObjectReferenced(from, 1);
     Script_Play(x->script, 0);
+    nf::arena_extra::link(obj, *pos);  // só do port
     return e;
 }
 

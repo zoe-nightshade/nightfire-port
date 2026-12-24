@@ -25,6 +25,7 @@
 #include <cstring>
 
 #include "engine/anim.h"
+#include "engine/arena_extra.h"
 #include "engine/door.h"
 #include "engine/effect.h"
 #include "engine/gameflow.h"
@@ -803,7 +804,7 @@ void Bullet_update(obj_tag* obj) {
                 P32<HITDATA_tag> hits = nullptr;
                 obj_tag* ignore = 1.0f < b->dist ? nullptr : b->from;
                 Collide_SphereIntersect(matrix_pos(obj), 0.1f, obj->cel, obj, ignore, &hits, 0, 0, 0xa0a, 4);
-                const bool touched = hits != nullptr;
+                const bool touched = nf::arena_extra::touches(b->from, b->dist, hits);
                 Collide_FreeHitList(&hits);
                 if (touched) Bullet_handle_object_destruction(obj, b->from);
             }

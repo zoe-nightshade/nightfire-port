@@ -332,7 +332,8 @@ void match_state(Hash& hash, const Round& match, const Rules& config) {
              match.assault_round, match.assault_break_ticks(), match.assassin, match.target, match.result().reason,
              match.winner(), match.winning_team(), config.professional, config.location_damage, config.friendly_fire,
              config.fixed_gun_emplacements, config.explosive_scenery, config.grapple, config.mini_vehicles,
-             config.weapon_set, config.spawn_mode, config.end_top_agent_on_solo_elimination, config.wobbly_pelican);
+             config.weapon_set, config.spawn_mode, config.end_top_agent_on_solo_elimination, config.wobbly_pelican,
+             config.dizzy_walrus);
     hash.range(config.custom_weapons);
     hash.range(match.team_scores);
     hash.range(match.uplink_team_ticks);

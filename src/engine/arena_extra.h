@@ -3,6 +3,7 @@
 #include <cstdint>
 
 struct _VECTOR;
+struct HITDATA_tag;
 struct obj_tag;
 
 namespace nf::arena_extra {
@@ -18,5 +19,9 @@ void setup();
 bool activate(obj_tag* player);
 void update(obj_tag* player);
 bool flag(int slot);
+bool touches(obj_tag* from, float dist, const HITDATA_tag* hits);
+
+constexpr float kLinkRange = 15.0f;
+void link(obj_tag* source, const _VECTOR& at);
 
 }

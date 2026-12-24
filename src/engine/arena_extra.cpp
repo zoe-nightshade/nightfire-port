@@ -8,6 +8,7 @@
 
 #include "engine/anim.h"
 #include "engine/build.h"
+#include "engine/bullet.h"
 #include "engine/collide.h"
 #include "engine/gamestate.h"
 #include "engine/hashtable.h"
@@ -42,8 +43,10 @@ constexpr _VECTOR kItemAt{124.6f, 29.5f, -155.0f, 0.0f};
 constexpr float kLimitY = 30.7f;
 constexpr float kMargin = 0.5f;
 constexpr float kRange = 3.0f;
-constexpr int kItem = 0x2e;
+constexpr int kItem = 0x2c;
 constexpr uint16_t kItemDelay = 3;
+constexpr float kClearRange = 25.0f;
+constexpr int16_t kLinkClass = 0x2c;
 
 std::array<bool, solo_arena::kMaxHumans> flags{};
 
@@ -311,5 +314,28 @@ void update(obj_tag* player) {
 }
 
 bool flag(int slot) { return solo_arena::human_slot(slot) && flags[slot]; }
+
+bool touches(obj_tag* from, float dist, const HITDATA_tag* hits) {
+    if (dist >= kClearRange || !flag(solo_arena::agent_slot(from))) return hits != nullptr;
+    for (; hits != nullptr; hits = hits->next) {
+        const obj_tag* obj = hits->obj;
+        if (obj != nullptr && (obj->type == 2 || obj->type == 3 || obj->type == 5 || obj->type == 0x28)) return true;
+    }
+    return false;
+}
+
+void link(obj_tag* source, const _VECTOR& at) {
+    if (!solo_arena::rules().dizzy_walrus || !ResetMap_IsSoloArena()) return;
+    const auto matches = [](obj_tag* obj) { return obj->type == 5 && bullet_of(obj)->weapon->klass == kLinkClass; };
+    if (source == nullptr || !matches(source)) return;
+    std::vector<obj_tag*> linked;
+    for (obj_tag* obj = control_first_object(); obj != nullptr; obj = obj->next) {
+        if (obj == source || !matches(obj) || (obj->life & 1) != 0 || obj->state > 1) continue;
+        if (Vec_Dist3D(&obj->pos, &at) <= kLinkRange) linked.push_back(obj);
+    }
+    for (obj_tag* obj : linked) {
+        if ((obj->life & 1) == 0) Bullet_handle_object_destruction(obj, bullet_of(source)->from);
+    }
+}
 
 }
