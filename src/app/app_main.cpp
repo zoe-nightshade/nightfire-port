@@ -2986,6 +2986,7 @@ int nf_app_main(int argc, wchar_t** argv) {
         uint32_t arena_wait_vblank = 0;
         bool arena_render_stalled = false;
         bool logged_arena_look = false;
+        bool arena_input_held = false;  // a entrada local parada enquanto a partida em rede carrega
         std::optional<nf::solo_arena::LocalhostDuel> localhost_duel;
         unsigned localhost_waits = 0;
         unsigned localhost_round = 0;
@@ -3145,6 +3146,14 @@ int nf_app_main(int argc, wchar_t** argv) {
                 online_job.reset();
             }
             auto* arena_session = network_arena ? &network_arena->session() : nullptr;
+            // A carga roda um tick antes da partida: sem isto ele leria o mouse e as teclas desta máquina, e cada
+            // lado começaria num estado diferente.
+            if (network_arena && !network_arena_started) {
+                Input_SetTickSource([](uint32_t, TickInputs&) {});
+                arena_input_held = true;
+            } else if (std::exchange(arena_input_held, false) && !network_arena_started) {
+                Input_SetTickSource(nullptr);
+            }
             if (network_arena && !network_arena_started) {
                 try {
                     network_arena->pump_loading();
