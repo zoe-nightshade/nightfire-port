@@ -12,12 +12,13 @@
 namespace nf::arena_net {
 namespace {
 
-constexpr uint32_t kProtocol = 0x4e464a0e;
+constexpr uint32_t kProtocol = 0x4e464a10;
 constexpr uint32_t kHello = 1;
 constexpr uint32_t kSetup = 2;
 constexpr uint32_t kSetupAck = 3;
 constexpr uint32_t kPlayerSlot = 4;
 constexpr uint32_t kCharacter = 5;
+constexpr uint32_t kProbe = 6;
 constexpr size_t kBuildDigits = 64;
 constexpr size_t kAssetWord = 2 + kBuildDigits / sizeof(uint32_t);
 constexpr unsigned kKindBits = 3;
@@ -268,6 +269,130 @@ void validate_input(const PlayerTickInput& input) {
     if (input.pressed >= (1u << nf::kPortWeaponWheel) || input.weapon < -1 || input.weapon >= kWeaponSlots) {
         throw std::runtime_error("Invalid Arena input command.");
     }
+}
+
+namespace {
+
+constexpr size_t kInputWords = kActMenuStart + 6;
+static_assert(kInputWords < 32);
+using InputWords = std::array<uint32_t, kInputWords>;
+
+InputWords pack_input(const PlayerTickInput& input) {
+    InputWords words{};
+    size_t word = 0;
+    for (float action : input.actions) words[word++] = std::bit_cast<uint32_t>(action);
+    for (float value : {input.yaw, input.pitch, input.zoom_steps}) words[word++] = std::bit_cast<uint32_t>(value);
+    words[word++] = input.pressed;
+    words[word++] = uint32_t(input.weapon);
+    words[word] = std::bit_cast<uint32_t>(input.mouse_aim_scale);
+    return words;
+}
+
+PlayerTickInput unpack_input(const InputWords& words) {
+    PlayerTickInput input;
+    size_t word = 0;
+    for (float& action : input.actions) action = std::bit_cast<float>(words[word++]);
+    input.yaw = std::bit_cast<float>(words[word++]);
+    input.pitch = std::bit_cast<float>(words[word++]);
+    input.zoom_steps = std::bit_cast<float>(words[word++]);
+    input.pressed = words[word++];
+    const uint32_t weapon = words[word++];
+    if (weapon != UINT32_MAX && weapon >= kWeaponSlots) throw std::runtime_error("Invalid Arena weapon command.");
+    input.weapon = weapon == UINT32_MAX ? -1 : int16_t(weapon);
+    input.mouse_aim_scale = std::bit_cast<float>(words[word]);
+    validate_input(input);
+    return input;
+}
+
+// Route, input count, a spare byte, round, first tick, ack, clock and lead.
+constexpr size_t kBatchHeader = 4 + 5 * sizeof(uint32_t);
+constexpr size_t kMaxBatchInputs = 128;
+
+}  // namespace
+
+// Each input is a mask of the words that differ from the previous input,
+// followed by those words. The first input is compared with a neutral one.
+std::vector<uint8_t> encode_input_batch(int from, int to, const InputBatch& batch, size_t* encoded) {
+    if (!solo_arena::human_slot(from) || !solo_arena::human_slot(to) || from == to || batch.round == 0) {
+        throw std::runtime_error("Invalid Arena input batch.");
+    }
+    std::vector<uint8_t> packet(kBatchHeader);
+    packet[0] = uint8_t(from);
+    packet[1] = uint8_t(to);
+    put(packet, 1, batch.round);
+    put(packet, 2, batch.first_tick);
+    put(packet, 3, batch.ack);
+    put(packet, 4, batch.clock);
+    put(packet, 5, uint32_t(int32_t(batch.lead)));
+    auto previous = pack_input({});
+    size_t count = 0;
+    for (const auto& input : batch.inputs) {
+        const auto words = pack_input(input);
+        uint32_t mask = 0;
+        for (size_t i = 0; i < words.size(); ++i) mask |= uint32_t(words[i] != previous[i]) << i;
+        const size_t size = (1 + size_t(std::popcount(mask))) * sizeof(uint32_t);
+        if (count == kMaxBatchInputs || packet.size() + size > kMaxInputBatchBytes) break;
+        size_t word = packet.size() / sizeof(uint32_t);
+        packet.resize(packet.size() + size);
+        put(packet, word++, mask);
+        for (size_t i = 0; i < words.size(); ++i) {
+            if (mask & (1u << i)) put(packet, word++, words[i]);
+        }
+        previous = words;
+        ++count;
+    }
+    packet[2] = uint8_t(count);
+    if (encoded) *encoded = count;
+    return packet;
+}
+
+std::pair<int, int> decode_batch_route(std::span<const uint8_t> packet) {
+    if (packet.size() < kBatchHeader || packet.size() > kMaxInputBatchBytes || packet.size() % sizeof(uint32_t)) {
+        throw std::runtime_error("Invalid Arena input batch size.");
+    }
+    const int from = packet[0];
+    const int to = packet[1];
+    if (!solo_arena::human_slot(from) || !solo_arena::human_slot(to) || from == to) {
+        throw std::runtime_error("Invalid Arena message route.");
+    }
+    return {from, to};
+}
+
+InputBatch decode_input_batch(std::span<const uint8_t> packet) {
+    (void)decode_batch_route(packet);
+    InputBatch batch{get(packet, 1), get(packet, 2), get(packet, 3), get(packet, 4), int16_t(get(packet, 5))};
+    const size_t count = packet[2];
+    if (batch.round == 0 || count > kMaxBatchInputs) throw std::runtime_error("Invalid Arena input batch.");
+    const size_t end = packet.size() / sizeof(uint32_t);
+    size_t word = kBatchHeader / sizeof(uint32_t);
+    auto words = pack_input({});
+    batch.inputs.reserve(count);
+    for (size_t n = 0; n < count; ++n) {
+        if (word >= end) throw std::runtime_error("Incomplete Arena input batch.");
+        const uint32_t mask = get(packet, word++);
+        if ((mask >> kInputWords) || size_t(std::popcount(mask)) > end - word) {
+            throw std::runtime_error("Incomplete Arena input batch.");
+        }
+        for (size_t i = 0; i < words.size(); ++i) {
+            if (mask & (1u << i)) words[i] = get(packet, word++);
+        }
+        batch.inputs.push_back(unpack_input(words));
+    }
+    if (word != end) throw std::runtime_error("Invalid Arena input batch size.");
+    return batch;
+}
+
+ProbePacket encode_probe(uint32_t id) {
+    ProbePacket packet{};
+    put(packet, 0, kProtocol);
+    put(packet, 1, kProbe);
+    put(packet, 2, id);
+    return packet;
+}
+
+std::optional<uint32_t> decode_probe(std::span<const uint8_t> packet) {
+    if (packet.size() != ProbePacket{}.size() || get(packet, 0) != kProtocol || get(packet, 1) != kProbe) return std::nullopt;
+    return get(packet, 2);
 }
 
 Packet encode_message(const Message& message) {

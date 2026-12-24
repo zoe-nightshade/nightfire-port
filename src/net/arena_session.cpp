@@ -2,7 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <span>
 #include <stdexcept>
+#include <utility>
+
+#include "net/arena_input_delay.h"
 
 namespace nf::arena_net {
 namespace {
@@ -19,7 +23,25 @@ constexpr auto kLoadTimeout = 45s;
 constexpr auto kProbeInterval = 1s;
 constexpr auto kProbeTimeout = 3s;
 constexpr uint32_t kHashInterval = 30;
-constexpr size_t kMaxPendingHashes = 8;
+// Inputs do not wait for a retransmitted checkpoint, so play can run ahead of it
+// until the progress timeout. That is 30 checkpoints, plus some margin.
+constexpr size_t kMaxPendingHashes = 40;
+// Longer than a tick, so a repeat does not go out right before fresh input.
+constexpr auto kInputResend = 25ms;
+constexpr int kMaxBatchesPerFlush = 3;
+constexpr double kLeadScale = 16.0;
+// Rounds can start a whole trip apart, so the first correction comes early. Later
+// ones need a full window and a larger difference, or jitter would trigger them.
+constexpr size_t kFirstLeadSamples = 32;
+constexpr double kFirstSlipTicks = 1.5;
+constexpr double kMinSlipTicks = 3.0;
+constexpr double kMaxSlipTicks = 60.0;
+// Older measurements leave the other peer's window during this time.
+constexpr auto kSlipSettle = 2500ms;
+// After a local freeze, clock values that waited in the socket say nothing about
+// the offset.
+constexpr auto kFreeze = 200ms;
+constexpr auto kFreezeSettle = 500ms;
 static_assert(kMaxInputDelayTicks < ArenaSession::kMaxInputLeadTicks &&
               ArenaSession::kMaxInputLeadTicks <= ArenaTickBuffer::kCapacity);
 
@@ -81,7 +103,14 @@ void ArenaSession::start(uint32_t first_tick, const solo_arena::SimulationHashes
         peer.probe_id = 0;
         peer.previous_rtt_ms = 0.0;
         peer.probe_queued = peer.reply_queued = false;
+        peer.unacked.clear();
+        peer.last_batch.reset();
+        peer.ack_due = false;
     }
+    discard_leads(now);
+    last_poll_.reset();
+    input_clock_ = next_local_;
+    aligned_once_ = false;
     queue_for_peers({MessageKind::Ready, round_, first_, {}, initial}, now);
 }
 
@@ -190,7 +219,7 @@ void ArenaSession::receive_message(int slot, const Message& message, Time now) {
             const uint32_t earliest = scheduled >= kHashInterval ? scheduled - (kHashInterval - 1) : 0;
             if (!peer.ready || peer.final_tick || offset < earliest || offset > scheduled ||
                 (!final && offset != scheduled) ||
-                peer.next_input - (message.tick + 1) >= ArenaTickBuffer::kCapacity) {
+                (!transport_.input_datagrams() && peer.next_input - (message.tick + 1) >= ArenaTickBuffer::kCapacity)) {
                 throw std::runtime_error("Unexpected Arena state checkpoint.");
             }
             if (final) peer.final_tick = message.tick;
@@ -203,6 +232,74 @@ void ArenaSession::receive_message(int slot, const Message& message, Time now) {
             break;
     }
     throw std::runtime_error("Invalid Arena message type.");
+}
+
+// Batches from another round or from before this peer's Ready are dropped. The
+// sender repeats them until they are acknowledged.
+void ArenaSession::receive_inputs(int slot, const InputBatch& batch, Time now) {
+    Peer& peer = peers_[slot];
+    if (batch.round != round_ || !peer.ready || peer.rematch_received) return;
+    if (int32_t(batch.ack - next_local_) > 0) throw std::runtime_error("Unexpected Arena input acknowledgement.");
+    while (!peer.unacked.empty() && int32_t(peer.unacked.front().tick - batch.ack) < 0) peer.unacked.pop_front();
+    if (batch.lead != InputBatch::kNoLead && now >= leads_valid_at_) peer.remote_lead = batch.lead / kLeadScale;
+    peer.newest_clock = batch.clock;
+    if (batch.inputs.empty()) return;
+    peer.ack_due = true;
+    const uint32_t skip = peer.next_input - batch.first_tick;
+    if (int32_t(skip) < 0) return;
+    bool fresh = false;
+    for (size_t i = skip; i < batch.inputs.size(); ++i) {
+        validate_input(batch.inputs[i]);
+        const auto result = buffer_.submit(peer.next_input, slot, batch.inputs[i]);
+        if (result == ArenaTickBuffer::Submit::OutsideWindow) break;
+        if (result != ArenaTickBuffer::Submit::Accepted) throw std::runtime_error("Unexpected Arena input tick.");
+        ++peer.next_input;
+        fresh = true;
+    }
+    if (fresh) peer.last_input = now;
+}
+
+std::optional<double> ArenaSession::local_lead(const Peer& peer) {
+    if (peer.lead_samples < kFirstLeadSamples) return std::nullopt;
+    auto window = peer.leads;
+    const auto leads = std::span(window).first(std::min(peer.lead_samples, kLeadSamples));
+    std::ranges::sort(leads);
+    return (leads[(leads.size() - 1) / 2] + leads[leads.size() / 2]) / 2.0;
+}
+
+// Both peers see the other's clock late by the same trip. Half the difference
+// between their leads is the offset between their clocks.
+double ArenaSession::take_schedule_slip(Time now) {
+    if (final_tick_ || desync_ || now < leads_valid_at_) return 0.0;
+    double ahead = 0.0;
+    for (int slot = 0; slot < kMaxHumans; ++slot) {
+        if (!remote(slot)) continue;
+        if (aligned_once_ && peers_[slot].lead_samples < kLeadSamples) continue;
+        const auto local = local_lead(peers_[slot]);
+        if (local && peers_[slot].remote_lead) {
+            ahead = std::max(ahead, (*local - *peers_[slot].remote_lead) / 2.0);
+        }
+    }
+    if (ahead < (aligned_once_ ? kMinSlipTicks : kFirstSlipTicks)) {
+        // The later rule also applies to a peer that never had to move.
+        const auto full = [](const Peer& peer) { return peer.lead_samples >= kLeadSamples; };
+        aligned_once_ = aligned_once_ || std::ranges::any_of(peers_, full);
+        return 0.0;
+    }
+    aligned_once_ = true;
+    ahead = std::min(ahead, kMaxSlipTicks);
+    const std::chrono::duration<double, std::ratio<1, 60>> slipping(ahead / kClockSlipRate);
+    discard_leads(now + std::chrono::duration_cast<Time::duration>(slipping) + kSlipSettle);
+    return ahead;
+}
+
+void ArenaSession::discard_leads(Time valid_at) {
+    leads_valid_at_ = valid_at;
+    for (auto& peer : peers_) {
+        peer.lead_samples = 0;
+        peer.newest_clock.reset();
+        peer.remote_lead.reset();
+    }
 }
 
 void ArenaSession::receive(int slot, Time now) {
@@ -223,11 +320,37 @@ void ArenaSession::receive(int slot, Time now) {
                     receive_message(slot, event->message, now);
                 }
                 break;
+            case TransportEvent::Kind::Inputs:
+                receive_inputs(slot, event->inputs, now);
+                break;
             case TransportEvent::Kind::Disconnected:
                 peer.closed = true;
                 return;
         }
     }
+}
+
+// Sends new input at once and otherwise repeats what is unacknowledged when
+// idle. An input batch is always answered, so a lost acknowledgement is replaced.
+void ArenaSession::send_inputs(int slot, Time now) {
+    Peer& peer = peers_[slot];
+    if (!peer.connected || peer.closed) return;
+    size_t available = 0;
+    while (available < peer.unacked.size() && peer.unacked[available].send_at <= now) ++available;
+    const bool fresh = available && int32_t(peer.unacked[available - 1].tick - peer.next_sent) >= 0;
+    const bool repeat = (available || peer.ack_due) && (!peer.last_batch || now - *peer.last_batch >= kInputResend);
+    if (!fresh && !repeat) return;
+    const auto lead = local_lead(peer);
+    size_t next = 0;
+    for (int n = 0; n < kMaxBatchesPerFlush && (n == 0 || next < available); ++n) {
+        InputBatch batch{round_, available ? peer.unacked[next].tick : next_local_, peer.next_input, input_clock_,
+                         lead ? int16_t(std::lround(*lead * kLeadScale)) : InputBatch::kNoLead};
+        for (size_t i = next; i < available; ++i) batch.inputs.push_back(peer.unacked[i].input);
+        next += transport_.send_inputs(slot, batch);
+    }
+    if (next && int32_t(peer.unacked[next - 1].tick - peer.next_sent) >= 0) peer.next_sent = peer.unacked[next - 1].tick + 1;
+    peer.last_batch = now;
+    peer.ack_due = false;
 }
 
 void ArenaSession::send(int slot, Time now) {
@@ -267,15 +390,26 @@ bool ArenaSession::peer_closed() const {
 
 void ArenaSession::flush(Time now) {
     for (int slot = 0; slot < kMaxHumans && !peer_closed(); ++slot) {
-        if (remote(slot)) send(slot, now);
+        if (!remote(slot)) continue;
+        send(slot, now);
+        if (transport_.input_datagrams()) send_inputs(slot, now);
     }
+    transport_.flush();
 }
 
 void ArenaSession::poll(Time now) {
     if (round_ == 0 || desync_) return;
+    if (last_poll_ && now - *last_poll_ >= kFreeze) discard_leads(std::max(leads_valid_at_, now + kFreezeSettle));
+    last_poll_ = now;
     transport_.pump();
     for (int slot = 0; slot < kMaxHumans; ++slot) {
-        if (remote(slot)) receive(slot, now);
+        if (!remote(slot)) continue;
+        receive(slot, now);
+        // Packets held up by the network arrive together. Only the newest counts.
+        auto& peer = peers_[slot];
+        if (const auto clock = std::exchange(peer.newest_clock, std::nullopt); clock && now >= leads_valid_at_) {
+            peer.leads[peer.lead_samples++ % kLeadSamples] = int32_t(input_clock_ - *clock);
+        }
     }
     if (!final_tick_ && verified_through_ && !peer_closed()) queue_probes(now);
     flush(now);
@@ -374,7 +508,13 @@ void ArenaSession::submit(const PlayerTickInput& input, Time now) {
     if (buffer_.submit(next_local_, local_slot_, input) != ArenaTickBuffer::Submit::Accepted) {
         throw std::runtime_error("Cannot queue local Arena input.");
     }
-    queue_for_peers({MessageKind::Input, round_, next_local_, input}, now + test_send_delay_);
+    if (transport_.input_datagrams()) {
+        for (int slot = 0; slot < kMaxHumans; ++slot) {
+            if (remote(slot)) peers_[slot].unacked.push_back({next_local_, input, now + test_send_delay_});
+        }
+    } else {
+        queue_for_peers({MessageKind::Input, round_, next_local_, input}, now + test_send_delay_);
+    }
     ++next_local_;
 }
 

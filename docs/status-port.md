@@ -40,6 +40,9 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   The objective and world components cover Uplink credit, strike script timing, destructible health, and mounted weapons.
   Rematches require a verified result and every player's agreement. Protocol deadlines cover startup,
   required input and sends, simulation progress, and checkpoints while the rematch vote stays open.
+  Over UDP, inputs travel in unreliable packets that repeat what the peer has not acknowledged. The invitation host
+  measures the round trip in the lobby to choose the input delay, and a peer whose clock runs ahead slows its schedule
+  until both line up. `tools/check_localhost_arena.py --link` tests this over a simulated connection.
   Round diagnostics measure local capture-to-simulation latency, input lead, schedule lag and recovery, and tick time.
   `tools/check_localhost_arena.py --players 4` compares desktop traces across two rounds and checks the return to the main menu.
 - Formats: `FILES.BIN`, level packs, map items, textures, static and skinned geometry, placement,
@@ -821,3 +824,10 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   (addresses masked) but for `hd=` +1 in each level (the user's PCSX2 pack has the black fire-palette texture the PS2
   shows before the first frame, never the stored image) and `psiDecompressWoman` gone from the stub lists, plus the new
   summary line; x64's identical to x86's.
+- `Trigger_Calc` crash fixed (2026-12-24): it read the trigger mode at `data + 0x38` before checking the object type, so
+  an object with null `data` took the PC down (harmless on the PS2). Seen twice in the campaign on macOS arm64. It now
+  checks the type and the data first; test `trigger_calc_skips_objects_without_data`.
+- Arena desync diagnostics and SIGPIPE (2026-12-24): a mismatch, or a connection lost before the round was verified, logs
+  every participant and inventory value per tick since the last matching checkpoint (`arena_desync_state`,
+  `src/app/arena_state_history.h`); `tools/compare_arena_desync.py` compares two players' logs. The macOS entry point ignores
+  SIGPIPE, which miniupnpc's unprotected `send` can raise while an online match is being set up.

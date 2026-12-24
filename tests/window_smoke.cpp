@@ -5,6 +5,7 @@
 // 77 (pulado: sem a sessão gráfica, a Window não abre).
 
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <exception>
 #include <thread>
@@ -38,6 +39,8 @@ bool pump_for(nf::Window& w, double seconds) {
 }  // namespace
 
 int nf_app_main(int, wchar_t**) {
+    // O main ignora o SIGPIPE (um send num socket fechado pelo outro lado): sem isso o processo morreria aqui.
+    check(std::raise(SIGPIPE) == 0, "o SIGPIPE nao mata o programa");
     try {
         nf::Window w(L"nf_window_smoke", 640, 360, false);
         check(w.native_handle() != nullptr, "a janela abriu (a NSView)");

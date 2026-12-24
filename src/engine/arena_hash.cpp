@@ -44,7 +44,7 @@ namespace {
 struct Hash {
     uint64_t value = 14695981039346656037ull;
 
-    template <class T> void word(T field) {
+    template <class T> static uint32_t canonical(T field) {
         uint32_t bits;
         if constexpr (std::is_same_v<T, float>) {
             bits = std::bit_cast<uint32_t>(field);
@@ -53,6 +53,11 @@ struct Hash {
         } else {
             bits = uint32_t(field);
         }
+        return bits;
+    }
+
+    template <class T> void word(T field) {
+        const uint32_t bits = canonical(field);
         for (unsigned shift = 0; shift < 32; shift += 8) {
             value = (value ^ uint8_t(bits >> shift)) * 1099511628211ull;
         }
@@ -65,6 +70,23 @@ struct Hash {
         for (unsigned row = 0; row < 4; ++row) {
             for (unsigned column = 0; column < 3; ++column) add(transform.m[row][column]);
         }
+    }
+};
+
+// Hashes named fields and, when tracing, also keeps their values. Hashing and
+// tracing share the visitors, so the trace covers every hashed field.
+struct StateWriter {
+    Hash& hash;
+    std::vector<StateField>* trace = nullptr;
+
+    template <class T> void operator()(const char* name, T value, int index = -1) {
+        hash.word(value);
+        if (trace) trace->push_back({name, index, std::is_same_v<T, float>, Hash::canonical(value)});
+    }
+    void vector(const char* name, const _VECTOR& v) {
+        (*this)(name, float(v.x), 0);
+        (*this)(name, float(v.y), 1);
+        (*this)(name, float(v.z), 2);
     }
 };
 
@@ -97,39 +119,124 @@ uint32_t object_id(const ObjectIds& objects, const obj_tag* object) {
     return found == objects.end() ? UINT32_MAX : found->second;
 }
 
-void body(Hash& hash, const obj_tag* object) {
-    hash.add(object != nullptr);
+void body(StateWriter& out, const obj_tag* object) {
+    out("present", object != nullptr);
     if (object == nullptr) return;
-    hash.add(object->type, object->created, object->state, object->life & 1);
-    hash.vector(object->pos);
-    hash.vector(object->rot);
+    out("type", object->type);
+    out("created", object->created);
+    out("state", object->state);
+    out("life", object->life & 1);
+    out.vector("pos", object->pos);
+    out.vector("rot", object->rot);
 }
 
-void human_state(Hash& state, Hash& inventory, obj_tag* object, int slot, const ObjectIds& ids) {
+void body(Hash& hash, const obj_tag* object) {
+    StateWriter out{hash};
+    body(out, object);
+}
+
+void human_state(StateWriter& state, StateWriter& inventory, obj_tag* object, int slot, const ObjectIds& ids) {
     const auto& human = *bloke_of(object);
     const auto& anim = *anim_of(object);
-    state.vector(human.vel);
-    state.vector(human.rot_vel);
-    state.vector(human.fall);
-    state.vector(human.grapple_point);
-    state.add(object_id(ids, human.ride), object_id(ids, human.ladder), object_id(ids, human.grapple_obj),
-              human.health, human.armour, human.pitch, human.pitch_target, human.aim_x, human.aim_y,
-              human.aim_cur_x, human.aim_cur_y, human.aim_turn_x, human.aim_turn_y,
-              human.ground_bits, human.jump, human.jump_wait, human.floor_normal_y, human.fall_time,
-              human.traverse_step, human.traverse_wait, human.move_locked, human.grapple_speed,
-              human.grapple_wait, human.air, human.underwater, human.visibility, human.eye_height, human.crouch_drop,
-              anim.flags, anim.walk_pos);
+    state.vector("vel", human.vel);
+    state.vector("rot_vel", human.rot_vel);
+    state.vector("fall", human.fall);
+    state.vector("grapple_point", human.grapple_point);
+    state("ride", object_id(ids, human.ride));
+    state("ladder", object_id(ids, human.ladder));
+    state("grapple_obj", object_id(ids, human.grapple_obj));
+    state("health", human.health);
+    state("armour", human.armour);
+    state("pitch", human.pitch);
+    state("pitch_target", human.pitch_target);
+    state("aim_x", human.aim_x);
+    state("aim_y", human.aim_y);
+    state("aim_cur_x", human.aim_cur_x);
+    state("aim_cur_y", human.aim_cur_y);
+    state("aim_turn_x", human.aim_turn_x);
+    state("aim_turn_y", human.aim_turn_y);
+    state("ground_bits", human.ground_bits);
+    state("jump", human.jump);
+    state("jump_wait", human.jump_wait);
+    state("floor_normal_y", human.floor_normal_y);
+    state("fall_time", human.fall_time);
+    state("traverse_step", human.traverse_step);
+    state("traverse_wait", human.traverse_wait);
+    state("move_locked", human.move_locked);
+    state("grapple_speed", human.grapple_speed);
+    state("grapple_wait", human.grapple_wait);
+    state("air", human.air);
+    state("underwater", human.underwater);
+    state("visibility", human.visibility);
+    state("eye_height", human.eye_height);
+    state("crouch_drop", human.crouch_drop);
+    state("anim_flags", anim.flags);
+    state("walk_pos", anim.walk_pos);
     const auto& input = PlayerSetting[slot];
-    for (unsigned action = 0; action < kActMenuStart; ++action) {
-        state.add(input.actions[action], input.state[action], input.hold[action], input.lock[action]);
+    for (int action = 0; action < kActMenuStart; ++action) {
+        state("action", input.actions[action], action);
+        state("action_state", input.state[action], action);
+        state("action_hold", input.hold[action], action);
+        state("action_lock", input.lock[action], action);
     }
-    inventory.add(anim.weapon, anim.next_weapon, anim.prev_weapon, human.last_weapon, human.last_gadget,
-                  human.fire_timer, human.burst, human.bullet_out, human.zoom, human.zoom_target,
-                  human.zoom_max, ads_weight(slot), ads_view_zoom(slot), human.recoil_x, human.recoil_y);
-    inventory.range(human.ammo);
+    inventory("weapon", anim.weapon);
+    inventory("next_weapon", anim.next_weapon);
+    inventory("prev_weapon", anim.prev_weapon);
+    inventory("last_weapon", human.last_weapon);
+    inventory("last_gadget", human.last_gadget);
+    inventory("fire_timer", human.fire_timer);
+    inventory("burst", human.burst);
+    inventory("bullet_out", human.bullet_out);
+    inventory("zoom", human.zoom);
+    inventory("zoom_target", human.zoom_target);
+    inventory("zoom_max", human.zoom_max);
+    inventory("ads_weight", ads_weight(slot));
+    inventory("ads_view_zoom", ads_view_zoom(slot));
+    inventory("recoil_x", human.recoil_x);
+    inventory("recoil_y", human.recoil_y);
+    int index = 0;
+    for (const auto& ammo : human.ammo) inventory("ammo", ammo, index++);
+    index = 0;
     for (const auto& weapon : human.weapons) {
-        inventory.add(weapon.have, weapon.rounds, weapon.mode, weapon.variant, weapon.zoom);
+        inventory("weapon_have", weapon.have, index);
+        inventory("weapon_rounds", weapon.rounds, index);
+        inventory("weapon_mode", weapon.mode, index);
+        inventory("weapon_variant", weapon.variant, index);
+        inventory("weapon_zoom", weapon.zoom, index);
+        ++index;
     }
+}
+
+// Barrels are type-zero children used as projectile origins and collision exclusions.
+const obj_tag* gun_barrel(const obj_tag* object) {
+    if (object->data == nullptr) return nullptr;
+    if (object->type == 0x47) return static_cast<const GUNIMP_tag*>(object->data)->gun;
+    if (object->type == 0x36) return static_cast<const GUNTURRET*>(object->data)->barrel;
+    return nullptr;
+}
+
+// IDs follow simulation update order, including barrels right after their guns.
+ObjectIds object_ids() {
+    ObjectIds ids;
+    for (obj_tag* obj = control_first_object(); obj != nullptr; obj = obj->next) {
+        if (!tracked_object(obj->type)) continue;
+        ids.emplace(obj, uint32_t(ids.size()) + 1);
+        if (const auto* barrel = gun_barrel(obj)) ids.emplace(barrel, uint32_t(ids.size()) + 1);
+    }
+    return ids;
+}
+
+void human_participant(Hash& participants, Hash& inventory, int slot, const ObjectIds& ids,
+                       std::vector<StateField>* trace = nullptr) {
+    obj_tag* object = glb_players[slot];
+    participants.add(slot);
+    StateWriter state{participants, trace};
+    body(state, object);
+    if (object == nullptr) return;
+    state("extra", arena_extra::flag(slot));
+    inventory.add(slot);
+    StateWriter items{inventory, trace};
+    human_state(state, items, object, slot, ids);
 }
 
 void bot_state(Hash& hash, obj_tag* object, int slot, const ObjectIds& ids) {
@@ -193,14 +300,6 @@ void script_player_state(Hash& hash, const obj_tag* object) {
     const auto& player = *static_cast<const SCRIPTPLAYER_tag*>(object->data);
     hash.add(player.state, player.cur, player.unpause, player.cooldown, player.damage, player.hidden);
     for (const auto& script : player.scripts) script_progress(hash, script);
-}
-
-// Barrels are type-zero children used as projectile origins and collision exclusions.
-const obj_tag* gun_barrel(const obj_tag* object) {
-    if (object->data == nullptr) return nullptr;
-    if (object->type == 0x47) return static_cast<const GUNIMP_tag*>(object->data)->gun;
-    if (object->type == 0x36) return static_cast<const GUNTURRET*>(object->data)->barrel;
-    return nullptr;
 }
 
 void world_state(Hash& hash, const obj_tag* object, const ObjectIds& ids) {
@@ -369,26 +468,17 @@ SimulationHashes simulation_hashes() {
     hashes[World].range(switch_channels_hold);
     hashes[World].range(switch_channels_time);
 
-    ObjectIds ids;
-    for (obj_tag* obj = control_first_object(); obj != nullptr; obj = obj->next) {
-        if (!tracked_object(obj->type)) continue;
-        ids.emplace(obj, uint32_t(ids.size()) + 1);
-        if (const auto* barrel = gun_barrel(obj)) ids.emplace(barrel, uint32_t(ids.size()) + 1);
-    }
+    const ObjectIds ids = object_ids();
     for (int slot = 0; slot < kAgentCount; ++slot) {
         if (!match.participates(slot)) continue;
-        obj_tag* object = human_slot(slot) ? glb_players[slot] : live_agent(slot);
-        Hash& state = hashes[human_slot(slot) ? Participants : Bots];
-        state.add(slot);
-        body(state, object);
         if (human_slot(slot)) {
-            if (object == nullptr) continue;
-            state.add(arena_extra::flag(slot));
-            hashes[Inventory].add(slot);
-            human_state(state, hashes[Inventory], object, slot, ids);
-        } else {
-            bot_state(state, object, slot, ids);
+            human_participant(hashes[Participants], hashes[Inventory], slot, ids);
+            continue;
         }
+        obj_tag* object = live_agent(slot);
+        hashes[Bots].add(slot);
+        body(hashes[Bots], object);
+        bot_state(hashes[Bots], object, slot, ids);
     }
     for (obj_tag* obj = control_first_object(); obj != nullptr; obj = obj->next) {
         if (obj->type == 5 || obj->type == 0x0f) projectile_state(hashes[Projectiles], obj, ids);
@@ -398,6 +488,16 @@ SimulationHashes simulation_hashes() {
     SimulationHashes result;
     for (size_t i = 0; i < hashes.size(); ++i) result.parts[i] = hashes[i].value;
     return result;
+}
+
+void participant_state(ParticipantState& out) {
+    const ObjectIds ids = object_ids();
+    for (int slot = 0; slot < kMaxHumans; ++slot) {
+        out[slot].clear();
+        if (!round().participates(slot)) continue;
+        Hash participants, inventory;
+        human_participant(participants, inventory, slot, ids, &out[slot]);
+    }
 }
 
 }  // namespace nf::solo_arena

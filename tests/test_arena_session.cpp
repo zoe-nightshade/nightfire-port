@@ -1,14 +1,18 @@
 #include "test_framework.h"
 
 #include <algorithm>
+#include <bit>
 #include <limits>
 #include <memory>
+#include <random>
 #include <stdexcept>
 #include <string_view>
 
 #include "app/arena_diagnostics.h"
 #include "app/arena_look_preview.h"
 #include "app/arena_pacing.h"
+#include "app/arena_state_history.h"
+#include "net/arena_input_delay.h"
 #include "net/arena_session.h"
 #include "platform/tcp_endpoint.h"
 
@@ -416,6 +420,355 @@ TEST(arena_session_exchanges_four_participants_inputs_with_asymmetric_latency) {
         sessions[slot].take(0, frame);
         CHECK(frame == TickInputs{});
     }
+}
+
+// Reliable messages stay ordered. Input datagrams go through the wire encoding
+// and can be lost, repeated, or overtaken.
+struct DatagramNetwork {
+    struct Condition {
+        double loss = 0.0;
+        double duplicate = 0.0;
+        std::chrono::milliseconds delay{};
+        std::chrono::milliseconds jitter{};
+        std::chrono::milliseconds reliable_delay{};
+    };
+    struct Packet {
+        ArenaSession::Time at;
+        std::vector<uint8_t> bytes;
+    };
+    MemoryNetwork messages;
+    std::array<std::array<std::vector<Packet>, kMaxHumans>, kMaxHumans> packets;
+    Condition condition;
+    std::mt19937 random{7};
+    size_t largest = 0;
+    size_t sent = 0;
+
+    bool chance(double probability) { return std::uniform_real_distribution<>(0.0, 1.0)(random) < probability; }
+    void deliver(int from, int to, const std::vector<uint8_t>& bytes) {
+        ++sent;
+        largest = std::max(largest, bytes.size());
+        if (chance(condition.loss)) return;
+        for (int copies = 1 + chance(condition.duplicate); copies > 0; --copies) {
+            const auto extra = std::chrono::milliseconds(random() % (condition.jitter.count() + 1));
+            packets[from][to].push_back({messages.now + condition.delay + extra, bytes});
+        }
+    }
+};
+
+class DatagramTransport final : public ArenaTransport {
+public:
+    DatagramTransport(DatagramNetwork& network, int slot) : network_(network), slot_(slot) {}
+
+    std::optional<TransportEvent> receive(int peer) override {
+        auto& packets = network_.packets[peer][slot_];
+        const auto due = std::ranges::find_if(packets, [&](const auto& packet) { return packet.at <= network_.messages.now; });
+        if (due != packets.end()) {
+            TransportEvent event{TransportEvent::Kind::Inputs};
+            event.inputs = decode_input_batch(due->bytes);
+            packets.erase(due);
+            // A connection is always announced first.
+            if (connected_ & slot_bit(peer)) return event;
+        }
+        auto& incoming = network_.messages.links[peer][slot_].incoming;
+        if (incoming.empty() || incoming.front().at > network_.messages.now) return std::nullopt;
+        const auto event = incoming.front().event;
+        incoming.pop_front();
+        if (event.kind == TransportEvent::Kind::Connected) connected_ |= slot_bit(peer);
+        return event;
+    }
+    Send send(int peer, const Message& message) override {
+        CHECK(message.kind != MessageKind::Input);
+        network_.messages.deliver(slot_, peer, {TransportEvent::Kind::Message, message}, network_.condition.reliable_delay);
+        return Send::Sent;
+    }
+    bool input_datagrams() const override { return true; }
+    size_t send_inputs(int peer, const InputBatch& batch) override {
+        size_t encoded = 0;
+        network_.deliver(slot_, peer, encode_input_batch(slot_, peer, batch, &encoded));
+        return encoded;
+    }
+
+private:
+    DatagramNetwork& network_;
+    int slot_;
+    unsigned connected_ = 0;
+};
+
+// Plays a round on a 1 ms clock, with 60 Hz input on each peer's own timeline.
+struct DatagramMatch {
+    DatagramNetwork network;
+    std::array<std::unique_ptr<DatagramTransport>, kMaxHumans> transport{};
+    std::array<std::unique_ptr<ArenaSession>, kMaxHumans> sessions{};
+    std::array<std::optional<nf::solo_arena::ArenaPacing>, kMaxHumans> pacing{};
+    std::array<std::vector<TickInputs>, kMaxHumans> played{};
+    std::array<uint32_t, kMaxHumans> stalled_ms{};
+    std::array<ArenaSession::Time, kMaxHumans> loaded_at{};
+    std::array<bool, kMaxHumans> started{};
+    std::array<double, kMaxHumans> slipped{};
+    int frozen = -1;
+    std::vector<int> slots;
+    uint32_t first;
+    uint32_t delay;
+    bool align = true;
+
+    DatagramMatch(unsigned mask, uint32_t first_tick, uint32_t input_delay) : first(first_tick), delay(input_delay) {
+        for (int slot = 0; slot < kMaxHumans; ++slot) {
+            if (!(mask & slot_bit(slot))) continue;
+            slots.push_back(slot);
+            transport[slot] = std::make_unique<DatagramTransport>(network, slot);
+            sessions[slot] = std::make_unique<ArenaSession>(*transport[slot], slot, mask, input_delay);
+            for (int peer = 0; peer < kMaxHumans; ++peer) {
+                if (slot != peer && (mask & slot_bit(peer))) network.messages.deliver(peer, slot, {TransportEvent::Kind::Connected});
+            }
+        }
+    }
+
+    static PlayerTickInput sample(int slot, uint32_t tick) {
+        PlayerTickInput input;
+        input.yaw = float(int32_t(tick % 97)) * 0.125f + float(slot);
+        input.actions[kActFire] = float((tick / 7 + uint32_t(slot)) % 2);
+        input.pressed = tick % 5;
+        return input;
+    }
+
+    // Returns whether every peer verified the same final result.
+    bool run(uint32_t ticks, std::chrono::milliseconds limit) {
+        auto& now = network.messages.now;
+        const auto end = now + limit;
+        for (; now < end; now += 1ms) {
+            bool verified = true;
+            for (const int slot : slots) {
+                if (slot == frozen) {
+                    verified = false;
+                    continue;
+                }
+                auto& session = *sessions[slot];
+                if (!started[slot]) {
+                    verified = false;
+                    if (now < loaded_at[slot]) continue;
+                    session.start(first, {}, now);
+                    started[slot] = true;
+                }
+                session.poll(now);
+                verified = verified && session.final_verified();
+                if (played[slot].size() == ticks) continue;
+                auto& clock = pacing[slot];
+                if (!clock && session.can_submit()) clock.emplace(now, first, delay);
+                if (!clock) continue;
+                clock->advance(now);
+                session.set_input_clock(clock->scheduled_input_tick(now));
+                for (auto n = clock->input_budget(now, session.next_local_tick()); n && session.can_submit(); --n) {
+                    session.submit(sample(slot, session.next_local_tick()), now);
+                }
+                session.flush(now);
+                if (align) {
+                    const double slip = session.take_schedule_slip(now);
+                    slipped[slot] += slip;
+                    clock->slip(slip);
+                }
+                uint32_t next = first + uint32_t(played[slot].size());
+                for (auto n = clock->budget(now, next); n && played[slot].size() < ticks; --n, ++next) {
+                    if (!session.ready(next)) {
+                        ++stalled_ms[slot];
+                        break;
+                    }
+                    session.take(next, played[slot].emplace_back());
+                    if (played[slot].size() == ticks) session.finish(next, {}, now);
+                    else if (session.should_hash(next)) session.report_hash(next, {}, now);
+                }
+            }
+            if (verified) return true;
+        }
+        return false;
+    }
+
+    bool played_expected_inputs() const {
+        for (const int slot : slots) {
+            for (size_t i = 0; i < played[slot].size(); ++i) {
+                for (const int from : slots) {
+                    const auto expected = i < delay ? PlayerTickInput{} : sample(from, first + uint32_t(i));
+                    if (played[slot][i][from] != expected) return false;
+                }
+            }
+        }
+        return true;
+    }
+};
+
+TEST(arena_input_batches_round_trip_within_a_datagram_and_reject_truncation) {
+    InputBatch batch{3, UINT32_MAX - 1, 41, 77, -24};
+    for (uint32_t i = 0; i < 40; ++i) batch.inputs.push_back(DatagramMatch::sample(2, i));
+    size_t encoded = 0;
+    const auto packet = encode_input_batch(2, 1, batch, &encoded);
+    CHECK(encoded == 40 && packet.size() <= kMaxInputBatchBytes);
+    CHECK((decode_batch_route(packet) == std::pair{2, 1}));
+    CHECK(decode_input_batch(packet) == batch);
+    for (size_t size = 0; size < packet.size(); ++size) {
+        CHECK(reports_error([&] { (void)decode_input_batch(std::span(packet).first(size)); }, "Arena input batch"));
+    }
+    // Input that changes in every field still fits, as a shorter prefix.
+    for (size_t i = 0; i < batch.inputs.size(); ++i) {
+        auto& input = batch.inputs[i];
+        for (float& action : input.actions) action = i % 2 ? 0.25f : 0.75f;
+        input.pitch = input.zoom_steps = float(i);
+        input.mouse_aim_scale = 1.0f + float(i % 3);
+        input.weapon = int16_t(i % 4);
+    }
+    const auto dense = encode_input_batch(2, 1, batch, &encoded);
+    CHECK(encoded > 0 && encoded < 40 && dense.size() <= kMaxInputBatchBytes);
+    const auto prefix = decode_input_batch(dense);
+    CHECK(prefix.inputs.size() == encoded);
+    CHECK(std::equal(prefix.inputs.begin(), prefix.inputs.end(), batch.inputs.begin()));
+}
+
+TEST(arena_session_plays_identical_inputs_over_lossy_reordered_datagrams) {
+    for (const unsigned mask : {slot_bit(0) | slot_bit(2), unsigned(nf::solo_arena::kHumanMask)}) {
+        DatagramMatch match(mask, UINT32_MAX - 200, 9);
+        match.network.condition = {.loss = 0.2, .duplicate = 0.2, .delay = 60ms, .jitter = 60ms, .reliable_delay = 90ms};
+        CHECK(match.run(610, 30s));
+        CHECK(match.played_expected_inputs());
+        CHECK(match.network.largest <= kMaxInputBatchBytes);
+        for (const int slot : match.slots) CHECK(match.played[slot].size() == 610);
+    }
+}
+
+TEST(arena_session_keeps_playing_while_a_checkpoint_is_retransmitted) {
+    // Six seconds covers several retransmissions of the reliable stream.
+    DatagramMatch match(slot_bit(0) | slot_bit(2), 1, 3);
+    match.network.condition = {.delay = 10ms, .reliable_delay = 6s};
+    CHECK(match.run(900, 60s));
+    CHECK(match.played_expected_inputs());
+    for (const int slot : match.slots) CHECK(match.stalled_ms[slot] < 300);
+}
+
+TEST(arena_session_recovers_when_the_link_drops_every_packet_for_a_second) {
+    DatagramMatch match(slot_bit(0) | slot_bit(2), 1, 6);
+    match.network.condition = {.delay = 40ms, .reliable_delay = 40ms};
+    CHECK(!match.run(600, 3s));
+    match.network.condition.loss = 1.0;
+    CHECK(!match.run(600, 1s));
+    match.network.condition.loss = 0.0;
+    CHECK(match.run(600, 20s));
+    CHECK(match.played_expected_inputs());
+}
+
+TEST(arena_session_repeats_unacknowledged_input_and_stops_after_the_acknowledgement) {
+    DatagramMatch match(slot_bit(0) | slot_bit(2), 1, 0);
+    auto& now = match.network.messages.now;
+    for (const int slot : match.slots) match.sessions[slot]->start(1, {}, now);
+    for (int i = 0; i < 2; ++i) for (const int slot : match.slots) match.sessions[slot]->poll(now);
+    match.network.condition.loss = 1.0;
+    match.sessions[0]->submit(DatagramMatch::sample(0, 1), now);
+    match.sessions[0]->flush(now);
+    CHECK(match.network.sent == 1);
+    match.sessions[0]->flush(now);
+    CHECK(match.network.sent == 1);
+    match.network.condition.loss = 0.0;
+    for (int i = 0; i < 5; ++i) {
+        now += 20ms;
+        for (const int slot : match.slots) match.sessions[slot]->poll(now);
+    }
+    match.sessions[2]->submit(DatagramMatch::sample(2, 1), now);
+    match.sessions[2]->flush(now);
+    CHECK(match.sessions[2]->ready(1));
+    for (int i = 0; i < 5; ++i) {
+        now += 20ms;
+        for (const int slot : match.slots) match.sessions[slot]->poll(now);
+    }
+    const auto settled = match.network.sent;
+    for (int i = 0; i < 20; ++i) {
+        now += 20ms;
+        for (const int slot : match.slots) match.sessions[slot]->poll(now);
+    }
+    CHECK(match.network.sent == settled);
+}
+
+TEST(arena_session_aligns_clocks_so_one_way_latency_fits_the_input_delay) {
+    // One peer loads last, so it starts a full trip before the other can.
+    std::array<uint32_t, 2> stalled{};
+    for (const bool align : {false, true}) {
+        DatagramMatch match(slot_bit(0) | slot_bit(2), 1, 8);
+        match.align = align;
+        match.loaded_at[2] = match.network.messages.now + 500ms;
+        match.network.condition = {.delay = 100ms, .reliable_delay = 100ms};
+        CHECK(match.run(1200, 60s));
+        CHECK(match.played_expected_inputs());
+        stalled[align] = std::max(match.stalled_ms[0], match.stalled_ms[2]);
+    }
+    CHECK(stalled[false] > 10000);
+    CHECK(stalled[true] < 3000);
+}
+
+TEST(arena_session_aligns_clocks_after_a_ready_message_is_lost) {
+    // The retransmission makes one peer start much later than one trip, so the
+    // other reaches the input lead limit.
+    DatagramMatch match(slot_bit(0) | slot_bit(2), 1, 8);
+    match.network.condition = {.delay = 100ms, .reliable_delay = 800ms};
+    match.loaded_at[2] = match.network.messages.now + 500ms;
+    CHECK(match.run(1800, 90s));
+    CHECK(match.played_expected_inputs());
+    for (const int slot : match.slots) CHECK(match.stalled_ms[slot] < 5000);
+}
+
+TEST(arena_session_does_not_mistake_a_freeze_or_an_outage_for_a_clock_offset) {
+    for (const bool freeze : {false, true}) {
+        DatagramMatch match(slot_bit(0) | slot_bit(2), 1, 8);
+        match.network.condition = {.delay = 60ms, .reliable_delay = 60ms};
+        CHECK(!match.run(1200, 3s));
+        const auto before = match.slipped;
+        if (freeze) match.frozen = 2;
+        else match.network.condition.loss = 1.0;
+        CHECK(!match.run(1200, 1500ms));
+        match.frozen = -1;
+        match.network.condition.loss = 0.0;
+        CHECK(match.run(1200, 60s));
+        CHECK(match.played_expected_inputs());
+        CHECK(match.slipped == before);
+    }
+}
+
+TEST(arena_pacing_slips_its_timeline_gradually_without_repeating_ticks) {
+    using nf::solo_arena::ArenaPacing;
+    const ArenaSession::Time start{};
+    ArenaPacing pacing(start, 1);
+    pacing.slip(6.0);
+    uint32_t next = 1;
+    for (auto now = start; now < start + 4s; now += 1ms) {
+        pacing.advance(now);
+        const auto due = pacing.budget(now, next);
+        CHECK(due <= 1);
+        next += due;
+    }
+    CHECK(next - 1 >= 233 && next - 1 <= 235);
+    CHECK(pacing.start() == start);
+}
+
+TEST(arena_input_delay_choice_follows_the_link_and_ignores_a_short_spike) {
+    const auto link = [](double median, double spread) { return LinkQuality{80, 80, median, spread}; };
+    const auto choose = [](std::vector<LinkQuality> links) { return choose_input_delay(links); };
+    CHECK(choose({}) == kMinAutoInputDelayTicks);
+    CHECK(choose({LinkQuality{.sent = 80}}) == kMinAutoInputDelayTicks);
+    CHECK(choose({link(1, 0)}) == kMinAutoInputDelayTicks);
+    CHECK(choose({link(5000, 900)}) == kMaxInputDelayTicks);
+    uint32_t previous = 0;
+    for (double rtt = 0; rtt <= 400; rtt += 10) {
+        const auto ticks = choose({link(rtt, 10)});
+        CHECK(ticks >= previous);
+        // Enough for one crossing whenever the limit allows it.
+        CHECK(ticks == kMaxInputDelayTicks || ticks * 1000.0 / 60.0 >= rtt / 2 + 10);
+        previous = ticks;
+    }
+    // Guest-to-guest input crosses both links.
+    CHECK(choose({link(100, 5), link(100, 5)}) > choose({link(100, 5)}));
+
+    std::vector<double> samples;
+    for (int i = 0; i < 80; ++i) samples.push_back(200.0 + i % 20);
+    const auto calm = summarize_link(80, samples);
+    for (int i = 30; i < 36; ++i) samples[size_t(i)] = 600.0;
+    const auto spiked = summarize_link(80, samples);
+    CHECK(choose({spiked}) == choose({calm}));
+    std::ranges::reverse(samples);
+    CHECK(summarize_link(80, samples).median_ms == spiked.median_ms);
 }
 
 TEST(arena_session_waits_for_a_blocked_send_and_drains_final_input_on_disconnect) {
@@ -929,4 +1282,45 @@ TEST(arena_tcp_endpoint_rejects_invalid_and_wildcard_endpoints) {
                                          "0.0.0.0:8000", "224.0.0.1:8000", "255.255.255.255:8000"}) {
         CHECK(!nf::parse_tcp_endpoint(text));
     }
+}
+
+TEST(arena_state_history_reports_only_unverified_ticks) {
+    using nf::solo_arena::ArenaStateHistory;
+    const auto history = std::make_unique<ArenaStateHistory>();
+    CHECK(history->lines(1, std::nullopt).empty() && history->at(0) == nullptr);
+    for (uint32_t tick = 100; tick < 400; ++tick) {
+        auto& state = history->record(tick);
+        for (auto& player : state) player.clear();
+        state[2].push_back({"health", -1, true, std::bit_cast<uint32_t>(float(tick) + 0.1f)});
+        state[2].push_back({"pos", 1, true, 0});
+        state[2].push_back({"ammo", 3, false, uint32_t(-5)});
+    }
+    CHECK(history->at(399) != nullptr && history->at(400) == nullptr);
+    CHECK(history->at(400 - ArenaStateHistory::kCapacity) != nullptr);
+    CHECK(history->at(399 - ArenaStateHistory::kCapacity) == nullptr);
+
+    CHECK(history->lines(1, std::nullopt).size() == ArenaStateHistory::kCapacity);
+    CHECK(history->lines(1, 389).size() == 10);
+    CHECK(history->lines(1, 399).empty());
+    const auto selected = history->lines(3, 389, 390);
+    CHECK(selected.size() == 1);
+    const auto& line = selected.front();
+    CHECK(line.starts_with("arena_desync_state round=3 tick=390 slot=2 health="));
+    CHECK(line.ends_with(" ammo[3]=-5\n") && line.find("pos") == line.npos);  // Zeros are left out.
+    CHECK(std::stof(line.substr(line.find("health=") + 7)) == 390.1f);  // The text keeps the exact float.
+
+    // A new round starts over. A long state continues on lines that each name the tick.
+    auto& state = history->record(1000);
+    CHECK(history->at(399) == nullptr && history->at(1000) != nullptr);
+    for (auto& player : state) player.clear();
+    for (int i = 0; i < 100; ++i) state[0].push_back({"weapon_rounds", i, false, 7});
+    const auto wrapped = history->lines(1, 999);
+    CHECK(wrapped.size() > 1);
+    size_t values = 0;
+    for (const auto& text : wrapped) {
+        CHECK(text.size() <= ArenaStateHistory::kMaxLine && text.starts_with("arena_desync_state round=1 tick=1000 slot=0 "));
+        CHECK(std::ranges::count(text, '\n') == 1 && text.back() == '\n');
+        for (size_t at = 0; (at = text.find("weapon_rounds[", at)) != text.npos; ++at) ++values;
+    }
+    CHECK(values == 100);
 }
