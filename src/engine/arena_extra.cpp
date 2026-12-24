@@ -339,12 +339,11 @@ bool advance(obj_tag* player, const _VECTOR& gravity) {
     if (!solo_arena::rules().fuzzy_teapot || !ResetMap_IsSoloArena() || !solo_arena::human_slot(slot)) return false;
     BLData* b = bloke_of(player);
     Step& state = steps[slot];
-    if (b->jump == 0) {
-        state.time = 0.0f;
-        return false;
-    }
+    if (b->jump == 0) state.time = 0.0f;
+    if (b->jump == 0 && (!state.used || b->ground_bits != 0)) return false;
     state.time += FRAME_RATE_MUL;
-    if (state.used || state.time > kStepWindow || b->health <= 0.0f) return false;
+    if (b->health <= 0.0f) return false;
+    if (state.used ? (anim_of(player)->flags & 8) != 0 : state.time > kStepWindow) return false;
     if (Input_Action(b->player, kActJump, kActionPressed) == 0) return false;
     state.used = true;
     b->fall = {gravity.x * -kStepForce, gravity.y * -kStepForce, gravity.z * -kStepForce, 0.0f};
@@ -356,10 +355,12 @@ bool advance(obj_tag* player, const _VECTOR& gravity) {
     return true;
 }
 
-bool settle(obj_tag* player) {
+bool settle(obj_tag* player, bool now) {
     const int slot = solo_arena::agent_slot(player);
     if (!solo_arena::human_slot(slot) || !steps[slot].used) return false;
-    if (bloke_of(player)->fall.y <= 0.0f) steps[slot].used = false;
+    const BLData* b = bloke_of(player);
+    // Four ticks in a row on the floor.
+    if (b->fall.y <= 0.0f && (now || (b->jump == 0 && b->ground_bits == 0xf))) steps[slot].used = false;
     return true;
 }
 

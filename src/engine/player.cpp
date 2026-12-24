@@ -1919,7 +1919,7 @@ void Player_CollisionHandler(obj_tag* obj) {
             case 14:
             case 15:
                 b->fall_time = 0.0f;
-                nf::arena_extra::settle(obj);  // só do port
+                nf::arena_extra::settle(obj, true);  // só do port
                 break;
             default:
                 break;
@@ -1930,7 +1930,7 @@ void Player_CollisionHandler(obj_tag* obj) {
             else b->fall_time += FRAME_RATE_MUL;
             if (GameState.level_file == 0x7000012 && obj->pos.y < -10.0f) switch_channels[0x7c] = 1;
         } else {
-            const bool settled = nf::arena_extra::settle(obj);  // só do port
+            const bool settled = nf::arena_extra::settle(obj, false);  // só do port
             if (60.0f < b->fall_time && !settled) {
                 const float over = b->fall_time - 60.0f;
                 const int32_t damage = int16_t(int32_t(0.0f < over ? over : 0.0f));

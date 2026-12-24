@@ -30,6 +30,6 @@ struct Step {
 };
 const Step& step(int slot);
 bool advance(obj_tag* player, const _VECTOR& gravity);
-bool settle(obj_tag* player);
+bool settle(obj_tag* player, bool now);
 
 }
