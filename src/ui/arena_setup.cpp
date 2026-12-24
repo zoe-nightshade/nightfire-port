@@ -103,7 +103,7 @@ PcText title(ArenaSetup::Page page) {
         case Page::WeaponSets: return PcText::ArenaWeaponSet;
         case Page::WeaponCatalog: return PcText::ArenaPickWeapon;
         case Page::Environment: return PcText::ArenaEnvironment;
-        case Page::Experiments: return PcText::ArenaExperiments;
+        case Page::SpecialFeatures: return PcText::ArenaSpecialFeatures;
     }
     return PcText::ArenaMultiplayer;
 }
@@ -248,7 +248,7 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
                                      L"  " + std::to_wstring(rules.top_agent() ? rules.lives : rules.score_limit)},
                     {text(PcText::ArenaPlayerMods), PlayerMods},
                     {text(PcText::ArenaEnvironment), Environment},
-                    {text(PcText::ArenaExperiments), Experiments}};
+                    {text(PcText::ArenaSpecialFeatures), SpecialFeatures}};
         }
         case Page::Bots: {
             std::vector<Row> list;
@@ -328,7 +328,7 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
                     {text(PcText::ArenaMiniVehicles), MiniVehicles, text(kMiniVehicleLabels[int(rules.mini_vehicles)]),
                      text(PcText::ArenaMiniVehiclesHelp)}};
         }
-        case Page::Experiments:
+        case Page::SpecialFeatures:
             return {{text(PcText::ArenaWobblyPelican), WobblyPelican, toggle(rules.wobbly_pelican),
                      text(PcText::ArenaWobblyPelicanHelp)}};
     }
@@ -509,7 +509,7 @@ solo_arena::Launch ArenaSetup::choose(const Row& row) {
             go(Page::WeaponSets);
             break;
         case Environment: go(Page::Environment); break;
-        case Experiments: go(Page::Experiments); break;
+        case SpecialFeatures: go(Page::SpecialFeatures); break;
         case Start: close(); return setup_;
         default: adjust(row.action, 1); break;
     }
@@ -963,7 +963,7 @@ void ArenaSetup::draw(DrawList& dl, const Frame& f) const {
 
 std::string ArenaSetup::describe() const {
     static const char* const pages[] = {"players", "map", "scenario", "team", "character", "handicap", "options", "bots",
-                                      "bot_character", "bot_settings", "rules", "player_mods", "environment", "weapon_sets", "weapon_catalog", "experiments"};
+                                      "bot_character", "bot_settings", "rules", "player_mods", "environment", "weapon_sets", "weapon_catalog", "special_features"};
     std::string preview = page_ == Page::WeaponSets ? " preview " + std::to_string(preview_weapon_set_) : "";
     if (page_ == Page::WeaponCatalog) {
         preview = " slot " + std::to_string(catalog_slot_) + " choices " + std::to_string(catalog_choices_.size());

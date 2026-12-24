@@ -491,7 +491,7 @@ const Entry kTable[] = {
     {"Tanques", "Tanks"},
     {"Helicópteros", "Helicopters"},
     {"Aleatório", "Random"},
-    {"Experimentos", "Experiments"},
+    {"Recursos especiais", "Special features"},
     {"Wobbly Pelican", "Wobbly Pelican"},
     {"Opção experimental. Vale para todos os jogadores da partida.",
      "Experimental option. Applies to every player in the match."},

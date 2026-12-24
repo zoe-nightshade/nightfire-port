@@ -185,7 +185,7 @@ TEST(arena_setup_ravine_and_back_keep_the_expected_flow) {
     CHECK(ui.press(nf::key::Return).level == nf::solo_arena::kRavine);
 }
 
-TEST(arena_setup_experiments_are_off_until_the_host_turns_them_on) {
+TEST(arena_setup_special_features_are_off_until_the_host_turns_them_on) {
     using Page = ArenaSetup::Page;
     CHECK(!nf::solo_arena::Rules{}.wobbly_pelican);
     SetupInput ui;
@@ -200,7 +200,7 @@ TEST(arena_setup_experiments_are_off_until_the_host_turns_them_on) {
     CHECK(ui.setup.page() == Page::Options);
     for (int row = 0; row < 5; ++row) ui.press(nf::key::Down);
     ui.press(nf::key::Return);
-    CHECK(ui.setup.page() == Page::Experiments);
+    CHECK(ui.setup.page() == Page::SpecialFeatures);
     for (int key : {nf::key::Return, nf::key::Left, nf::key::Right}) ui.press(key);  // On, off, on.
     ui.press(nf::key::Escape);
     CHECK(ui.setup.page() == Page::Options);

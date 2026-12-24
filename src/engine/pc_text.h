@@ -378,7 +378,7 @@ enum class PcText : uint16_t {
     ArenaTanks,
     ArenaHelicopters,
     ArenaRandomVehicles,
-    ArenaExperiments,
+    ArenaSpecialFeatures,
     ArenaWobblyPelican,
     ArenaWobblyPelicanHelp,
     ArenaNoBots,
