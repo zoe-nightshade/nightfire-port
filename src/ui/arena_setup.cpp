@@ -103,6 +103,7 @@ PcText title(ArenaSetup::Page page) {
         case Page::WeaponSets: return PcText::ArenaWeaponSet;
         case Page::WeaponCatalog: return PcText::ArenaPickWeapon;
         case Page::Environment: return PcText::ArenaEnvironment;
+        case Page::Experiments: return PcText::ArenaExperiments;
     }
     return PcText::ArenaMultiplayer;
 }
@@ -246,7 +247,8 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
                      ravine ? L"" : text(rules.top_agent() ? PcText::ArenaLives : PcText::ArenaScoreLimit) +
                                      L"  " + std::to_wstring(rules.top_agent() ? rules.lives : rules.score_limit)},
                     {text(PcText::ArenaPlayerMods), PlayerMods},
-                    {text(PcText::ArenaEnvironment), Environment}};
+                    {text(PcText::ArenaEnvironment), Environment},
+                    {text(PcText::ArenaExperiments), Experiments}};
         }
         case Page::Bots: {
             std::vector<Row> list;
@@ -326,6 +328,9 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
                     {text(PcText::ArenaMiniVehicles), MiniVehicles, text(kMiniVehicleLabels[int(rules.mini_vehicles)]),
                      text(PcText::ArenaMiniVehiclesHelp)}};
         }
+        case Page::Experiments:
+            return {{text(PcText::ArenaWobblyPelican), WobblyPelican, toggle(rules.wobbly_pelican),
+                     text(PcText::ArenaWobblyPelicanHelp)}};
     }
     return {};
 }
@@ -504,6 +509,7 @@ solo_arena::Launch ArenaSetup::choose(const Row& row) {
             go(Page::WeaponSets);
             break;
         case Environment: go(Page::Environment); break;
+        case Experiments: go(Page::Experiments); break;
         case Start: close(); return setup_;
         default: adjust(row.action, 1); break;
     }
@@ -547,6 +553,7 @@ void ArenaSetup::adjust(Action action, int direction) {
             break;
         }
         case Action::Grapple: rules.grapple = !rules.grapple; break;
+        case Action::WobblyPelican: rules.wobbly_pelican = !rules.wobbly_pelican; break;
         case Action::LocationDamage: rules.location_damage = !rules.location_damage; break;
         case Action::TeamId: rules.team_id = !rules.team_id; break;
         case Action::WeaponSet: {
@@ -956,7 +963,7 @@ void ArenaSetup::draw(DrawList& dl, const Frame& f) const {
 
 std::string ArenaSetup::describe() const {
     static const char* const pages[] = {"players", "map", "scenario", "team", "character", "handicap", "options", "bots",
-                                      "bot_character", "bot_settings", "rules", "player_mods", "environment", "weapon_sets", "weapon_catalog"};
+                                      "bot_character", "bot_settings", "rules", "player_mods", "environment", "weapon_sets", "weapon_catalog", "experiments"};
     std::string preview = page_ == Page::WeaponSets ? " preview " + std::to_string(preview_weapon_set_) : "";
     if (page_ == Page::WeaponCatalog) {
         preview = " slot " + std::to_string(catalog_slot_) + " choices " + std::to_string(catalog_choices_.size());

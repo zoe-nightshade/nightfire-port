@@ -39,7 +39,7 @@ public:
     };
 
     enum class Page { Players, Map, Scenario, Team, Character, Handicap, Options, Bots, BotCharacter, BotSettings,
-                      Rules, PlayerMods, Environment, WeaponSets, WeaponCatalog };
+                      Rules, PlayerMods, Environment, WeaponSets, WeaponCatalog, Experiments };
 
     using RespawnChoices = std::array<Entry, solo_arena::kSpawnModeCount>;
 
@@ -61,9 +61,10 @@ public:
 private:
     enum class Action { Locked, Next, Map, Scenario, PlayerTeam, Character, Bots, BotSlot, BotCharacter, RandomizeBots,
                         Rules, PlayerMods,
-                        Environment, Start, BrowseWeaponSets, PlayerHealth, BotEnabled, BotHealth, BotTeam, BotMoveSpeed, BotPersonality, BotAggression, BotAccuracy,
+                        Environment, Experiments, Start, BrowseWeaponSets, PlayerHealth, BotEnabled, BotHealth, BotTeam, BotMoveSpeed, BotPersonality, BotAggression, BotAccuracy,
                         BotReaction, BotRecovery, ScoreLimit, Duration, Lives, FriendlyFire, Professional,
-                        LocationDamage, TeamId, WeaponSet, Respawn, FixedGuns, ExplosiveScenery, Grapple, MiniVehicles };
+                        LocationDamage, TeamId, WeaponSet, Respawn, FixedGuns, ExplosiveScenery, Grapple, MiniVehicles,
+                        WobblyPelican };
     struct Row {
         std::wstring label;
         Action action;

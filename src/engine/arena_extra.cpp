@@ -246,7 +246,9 @@ void place(obj_tag* player, const _VECTOR& to) {
 
 }
 
-bool enabled() { return ResetMap_IsSoloArena() && GameState.level_file == solo_arena::kRavine; }
+bool enabled() {
+    return solo_arena::rules().wobbly_pelican && ResetMap_IsSoloArena() && GameState.level_file == solo_arena::kRavine;
+}
 
 bool covers(const _VECTOR& p) {
     if (p.y < kMinY || p.y > kMaxY) return false;

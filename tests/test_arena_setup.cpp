@@ -185,6 +185,30 @@ TEST(arena_setup_ravine_and_back_keep_the_expected_flow) {
     CHECK(ui.press(nf::key::Return).level == nf::solo_arena::kRavine);
 }
 
+TEST(arena_setup_experiments_are_off_until_the_host_turns_them_on) {
+    using Page = ArenaSetup::Page;
+    CHECK(!nf::solo_arena::Rules{}.wobbly_pelican);
+    SetupInput ui;
+    ui.press(nf::key::Return);
+    ui.press(nf::key::Down);  // Ravine.
+    ui.press(nf::key::Return);
+    for (int page = 0; page < 3; ++page) ui.press(nf::key::Return);
+    if (ui.setup.page() == Page::Handicap) {
+        ui.press(nf::key::Down);
+        ui.press(nf::key::Return);
+    }
+    CHECK(ui.setup.page() == Page::Options);
+    for (int row = 0; row < 5; ++row) ui.press(nf::key::Down);
+    ui.press(nf::key::Return);
+    CHECK(ui.setup.page() == Page::Experiments);
+    for (int key : {nf::key::Return, nf::key::Left, nf::key::Right}) ui.press(key);  // On, off, on.
+    ui.press(nf::key::Escape);
+    CHECK(ui.setup.page() == Page::Options);
+    for (int row = 0; row < 5; ++row) ui.press(nf::key::Up);
+    const auto launch = ui.press(nf::key::Return);
+    CHECK(launch.level == nf::solo_arena::kRavine && launch.rules.wobbly_pelican);
+}
+
 TEST(arena_setup_enables_an_independent_bot_slot_and_character) {
     using Page = ArenaSetup::Page;
     SetupInput ui;

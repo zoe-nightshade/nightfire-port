@@ -638,6 +638,7 @@ TEST(arena_protocol_round_trips_the_rules_used_by_each_scenario) {
     rules.explosive_scenery = true;
     rules.grapple = false;
     rules.friendly_fire = true;
+    rules.wobbly_pelican = true;
     rules.mini_vehicles = MiniVehicles::Tanks;
     rules.spawn_mode = SpawnMode::Far;
     rules.weapon_set = kCustomPickupSet;
