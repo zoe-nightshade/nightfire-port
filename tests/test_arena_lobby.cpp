@@ -250,7 +250,11 @@ TEST(arena_lobby_keeps_the_slot_open_after_an_incompatible_guest) {
     options.token = lobby.invitation.token;
     Player outdated(ArenaTransportKind::Enet, false, lobby.invitation.endpoint, Setup{}, 2, options, 'b');
     CHECK(outdated.take() == nullptr);
-    REQUIRE(eventually([&] { return lobby.host.update().status == "Arena peers use different simulation builds."; }));
+    // The guest hangs up as soon as it sees the mismatch, sometimes before the host has read its build.
+    REQUIRE(eventually([&] {
+        const std::string status = lobby.host.update().status;
+        return status == "Arena peers use different simulation builds." || status == "Arena peer disconnected during setup.";
+    }));
     CHECK(lobby.host.update().connected == 2);
     auto last = lobby.guest(3);
     check_match(lobby.host, {{seated.get(), 1}, {last.get(), 3}});
