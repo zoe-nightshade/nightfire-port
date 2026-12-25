@@ -479,6 +479,9 @@ public:
         } catch (const std::runtime_error&) {
             auto ack = encode_setup_ack(false);
             transfer(*wire_, *socket, ack, true, ack_deadline, online.cancelled);
+            // Closing at once could drop the answer, and the host would only see a lost connection.
+            const auto delivered = std::chrono::steady_clock::now() + 500ms;
+            while (!socket->closed() && std::chrono::steady_clock::now() < delivered) wire_->pump(8ms);
             throw;
         }
         auto ack = encode_setup_ack(true);

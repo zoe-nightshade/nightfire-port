@@ -16,6 +16,7 @@ short always-loaded guide; these hold the long subsystem conventions, commands a
 | [driving.md](driving.md) | the `DRIVING.ELF` study and port |
 | [cxbx.md](cxbx.md) | the nightfire-cxbx study |
 | [remix.md](remix.md) | the RTX Remix study and `d3d9ff` prototype |
+| [plugins.md](plugins.md) | plugins: the package format, maps from plugins, how to add a type |
 | [mods.md](mods.md) | plan for community mods |
 | [setup.md](setup.md) | environment setup and how to run each tool |
 | [solo-arena-plan.md](solo-arena-plan.md) | the Arena (multiplayer) setup flow, solo Arena mode, player instructions and open issues |

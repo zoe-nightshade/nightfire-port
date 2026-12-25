@@ -2259,6 +2259,8 @@ int nf_app_main(int argc, wchar_t** argv) {
             if (opt.ignore_plugins) return {};
             return opt.plugins_ini.empty() ? nf::default_plugins_folder() : opt.plugins_ini;
         };
+        // A pasta padrão existe desde a primeira partida, para o jogador a achar.
+        if (!opt.ignore_plugins && opt.plugins.empty()) os::make_dir(nf::default_plugins_folder());
         const auto install_disc = [&](const std::shared_ptr<const nf::DiscSource>& disc) {
             game_files.emplace(disc);
             // Antes das tabelas do menu: a lista das arenas inclui as dos plugins.
@@ -2508,6 +2510,23 @@ int nf_app_main(int argc, wchar_t** argv) {
             so.settings.video = video_settings_of(opt);
             so.settings.show_at_startup = opt.show_launcher;
             so.settings.skip_intro_videos = opt.skip_intro_videos;
+            so.settings.plugins_folder = opt.plugins_ini;
+            // Numa thread da tela: só lê, sem mexer nos plugins instalados.
+            so.scan_plugins = [command = opt.plugins](const std::wstring& chosen) {
+                const std::wstring fallback = command.empty() ? nf::default_plugins_folder() : command;
+                nf::PluginScan scan = nf::scan_plugins(chosen.empty() ? fallback : chosen);
+                nf::ui::PluginsView view;
+                view.folder = scan.folder;
+                for (const auto& map : nf::read_plugin_maps(scan)) {
+                    ++view.maps;
+                    view.names.push_back(from_utf8(map.plugin.name + " " + map.plugin.version));
+                }
+                for (const auto& p : scan.problems) {
+                    const size_t slash = p.path.find_last_of(nf::os::kPathSep);
+                    view.problems.push_back((slash == std::wstring::npos ? p.path : p.path.substr(slash + 1)) + L": " + from_utf8(p.reason) + L".");
+                }
+                return view;
+            };
             so.reason = launcher_reason;
             so.build = NF_PORT_BUILD;
             so.title = &disc_title;
@@ -2562,6 +2581,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                 opt.hd_ui.enabled = v.hd_ui;
                 opt.show_launcher = sr.settings.show_at_startup;
                 opt.skip_intro_videos = sr.settings.skip_intro_videos;
+                opt.plugins_ini = sr.settings.plugins_folder;
                 if (opt.can_save_settings && nf::ui::store_launcher_settings(sr.settings, so.settings, nf::settings())) {
                     nf::settings().save();
                 }
