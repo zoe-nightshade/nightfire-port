@@ -11,6 +11,7 @@
 #include "engine/menu_frontend.h"
 #include "engine/modules.h"
 #include "engine/player_stats.h"
+#include "engine/raw_access.h"
 #include "engine/resetmap.h"
 #include "engine/txt.h"
 #include "platform/game_options.h"
@@ -45,13 +46,6 @@ uint8_t Buf_102[0x1000];  // MSSN
 uint8_t Buf_109[0x1000];  // BNUS
 uint8_t Buf_116[0x1000];  // MPSG
 uint8_t Buf_123[0x1000];  // GSET
-
-uint32_t rd32(const uint8_t* p) {
-    uint32_t v;
-    std::memcpy(&v, p, 4);
-    return v;
-}
-void wr32(uint8_t* p, uint32_t v) { std::memcpy(p, &v, 4); }
 
 // O cabeçalho de um bloco: o rótulo no começo, o tamanho em bytes (bits arredondados) em +4.
 void begin(uint8_t* buf, uint32_t id, uint32_t* bit) {

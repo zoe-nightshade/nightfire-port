@@ -30,10 +30,12 @@
 #include "engine/gamestate.h"
 #include "engine/input.h"
 #include "engine/loadsave.h"
+#include "engine/menu_value.h"
 #include "engine/mission.h"
 #include "engine/modules.h"
 #include "engine/player.h"
 #include "engine/player_weapon.h"
+#include "engine/raw_access.h"
 #include "engine/resetmap.h"
 #include "engine/txt.h"
 #include "platform/pending.h"
@@ -51,20 +53,8 @@ uint8_t DoneBetter = 0;          // 0x0030cc70 (PlrStat: o jogador fez melhor qu
 
 namespace {
 
-int32_t val(const void* p) { return int32_t(nf::p32_u(p)); }
-template <class T>
-T* ptr(int32_t v) {
-    return nf::p32_ptr<T>(uint32_t(v));
-}
-
 M_MANAGER* mgr(uint8_t index) { return &menu_manager[index]; }
 
-uint32_t rd32(const uint8_t* p) {
-    uint32_t v;
-    std::memcpy(&v, p, 4);
-    return v;
-}
-void wr32(uint8_t* p, uint32_t v) { std::memcpy(p, &v, 4); }
 uint64_t* bonus_of(uint8_t player) { return reinterpret_cast<uint64_t*>(menu_bonus) + player; }
 
 uint32_t mp_on() { return rd32(MPSettings + 0x180); }

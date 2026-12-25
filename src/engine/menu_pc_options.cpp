@@ -16,6 +16,7 @@
 #include "engine/input.h"
 #include "engine/menu.h"
 #include "engine/menu_mouse.h"
+#include "engine/menu_value.h"
 #include "engine/pc_text.h"
 #include "platform/game_options.h"
 #include "platform/input_bindings.h"
@@ -25,11 +26,6 @@ MenuPcStats g_menu_pc_stats;
 
 namespace {
 
-int32_t val(const void* p) { return int32_t(nf::p32_u(p)); }
-template <class T>
-T* ptr(int32_t v) {
-    return nf::p32_ptr<T>(uint32_t(v));
-}
 M_MANAGER* mgr(uint8_t index) { return &menu_manager[index]; }
 
 // ---- o visual (os arquivos de menu do jogo) ----

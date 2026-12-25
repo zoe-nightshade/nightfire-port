@@ -25,6 +25,7 @@
 #include "engine/gamestate.h"
 #include "engine/input.h"
 #include "engine/memory.h"
+#include "engine/menu_value.h"
 #include "engine/modules.h"
 #include "engine/resetmap.h"
 #include "engine/script.h"
@@ -55,12 +56,6 @@ char buf_155[0x80];               // texto de "controle desconectado"
 MenuPortTick g_port_tick = nullptr;  // só no port: Menu_SetPortTick
 const char ps2_normal_154[] = "1\0" "2";  // os números das portas (2 bytes cada)
 const char ps2_multitap_153[] = "1-A\0" "1-B\0" "1-C\0" "1-D";
-
-template <class T>
-T* ptr(int32_t v) {
-    return nf::p32_ptr<T>(uint32_t(v));
-}
-int32_t val(const void* p) { return int32_t(nf::p32_u(p)); }
 
 uint32_t get_dword(uint8_t** p) {
     uint32_t v;
