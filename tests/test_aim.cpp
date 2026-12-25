@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #include "engine/anim.h"
@@ -625,4 +626,58 @@ TEST(water_ripple_only_on_water) {
     hit.surface = 0x40 | 14;  // água com o bit 0x40 (só os 6 bits de baixo contam)
     Env_WaterRipple(&hit);
     CHECK(smokes() == 2);
+}
+
+namespace {
+// A player holding the grapple in an Arena, with a grapple point in reach.
+struct GrappleWorld : PlayerWorld {
+    obj_tag* point = nullptr;
+    GrappleWorld() {
+        constexpr uint32_t kLevel = 0x0700004b;
+        GameState.level_file = kLevel;
+        ResetMap_SetSoloArena(kLevel);
+        weapon_definition_tag* grapple = weapon_def(0x50);
+        grapple->id = grapple->klass = 0x50;
+        grapple->range = 50.0f;
+        anim_of(player)->weapon = 0x50;
+        point = target_at(6.0f, 4.0f);
+    }
+    ~GrappleWorld() { ResetMap_SetSoloArena(0); }
+    std::pair<float, float> aim() const { return {b->aim_cur_x, b->aim_cur_y}; }
+};
+}  // namespace
+
+// Two peers in one Arena match: one draws the grapple point every tick, the other never does. The grapple's automatic
+// aim is shared simulation state, so both must lock on to the point and aim at the same place.
+TEST(arena_grapple_aim_does_not_depend_on_what_was_drawn) {
+    const auto aim_after = [](bool drawn) {
+        GrappleWorld w;
+        const auto type = w.player->type;
+        for (int i = 0; i < 6; ++i) {
+            if (drawn) w.point->unknown_fc = 2;  // What View_AddObjects does on the peer that sees it.
+            Player_AutoAim(w.player);
+            w.player->type = 0;  // Only the grapple point's bookkeeping matters here.
+            control_movement_object_handler(1);
+            w.player->type = type;
+        }
+        return w.aim();
+    };
+    const auto seen = aim_after(true);
+    const auto unseen = aim_after(false);
+    CHECK(std::fabs(seen.first) > 0.01f);
+    CHECK(seen == unseen);
+}
+
+// The camera shake draws from the presentation's random sequence, which advances with each peer's drawing.
+TEST(arena_grapple_aim_does_not_depend_on_the_camera_shake) {
+    const auto aim_after = [](float shake) {
+        GrappleWorld w;
+        glb_viewer[0]->shake = shake;
+        Camera_Update(0);
+        Player_AutoAim(w.player);
+        return w.aim();
+    };
+    const auto still = aim_after(0.0f);
+    CHECK(std::fabs(still.first) > 0.01f);
+    CHECK(aim_after(5.0f) == still);
 }
