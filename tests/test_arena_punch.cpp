@@ -57,6 +57,14 @@ void pump_for(ArenaWire& wire, std::chrono::milliseconds time) {
     for (const auto end = Clock::now() + time; Clock::now() < end;) wire.pump(2ms);
 }
 
+std::unique_ptr<WireLink> accept(ArenaWire& host) {
+    for (const auto end = Clock::now() + 5s; Clock::now() < end;) {
+        host.pump(4ms);
+        if (auto link = host.try_accept()) return link;
+    }
+    throw std::runtime_error("No guest connected.");
+}
+
 bool answer(ArenaWire& host, WireLink& link) {
     std::array<uint8_t, 1> byte{};
     for (const auto end = Clock::now() + 5s; Clock::now() < end;) {
@@ -76,7 +84,6 @@ TEST(arena_return_codes_connect_guests_one_after_another_and_keep_the_lobby_open
     auto host = make_enet_wire(kAnyPort);
     unsigned serviced = 0;
     host->open_lobby(kToken, [&] { ++serviced; });
-    const std::atomic<bool> running{false};
 
     // Both guests share an address. The first waits before its code arrives.
     Guest first(kToken, 20s), second(kToken, 20s);
@@ -86,13 +93,13 @@ TEST(arena_return_codes_connect_guests_one_after_another_and_keep_the_lobby_open
     CHECK(first.result.wait_for(0ms) == std::future_status::timeout);
 
     host->punch_guest(first_code, Clock::now() + 10s);
-    auto first_link = host->accept(Clock::now() + 5s, &running);
+    auto first_link = accept(*host);
     CHECK(answer(*host, *first_link));
     CHECK(first.result.get() == "connected");
     CHECK(first.punch.connected && first.punch.source_changed && first.punch.received > 0);
 
     host->punch_guest(second_code, Clock::now() + 10s);
-    auto second_link = host->accept(Clock::now() + 5s, &running);
+    auto second_link = accept(*host);
     CHECK(answer(*host, *second_link));
     CHECK(second.result.get() == "connected");
 
@@ -108,7 +115,7 @@ TEST(arena_return_codes_connect_guests_one_after_another_and_keep_the_lobby_open
         for (const auto end = Clock::now() + 5s; !accepted && Clock::now() < end;) wire->pump(2ms);
         return !asked;
     });
-    const auto direct_link = host->accept(Clock::now() + 5s, &running);
+    const auto direct_link = accept(*host);
     accepted.store(true);
     CHECK(direct.get());
 

@@ -17,6 +17,8 @@ struct ArenaPunchStats {
 
 class ArenaEnetProbe : public ArenaWire {
 public:
+    virtual std::unique_ptr<WireLink> accept(WireDeadline deadline, const std::atomic<bool>* cancelled) = 0;
+
     virtual std::vector<std::optional<TcpEndpoint>> stun_observations(
         std::span<const std::string> services, const std::atomic<bool>* cancelled) = 0;
 

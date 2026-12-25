@@ -74,8 +74,10 @@ public:
         if (wait.count() > 0) std::this_thread::sleep_for(wait);
     }
 
-    std::unique_ptr<WireLink> accept(WireDeadline deadline, const std::atomic<bool>*) override {
-        return std::make_unique<TcpWireLink>(listener_->accept(deadline));
+    std::unique_ptr<WireLink> try_accept() override {
+        auto socket = listener_->try_accept();
+        if (!socket) return nullptr;
+        return std::make_unique<TcpWireLink>(std::move(socket));
     }
 
     std::unique_ptr<WireLink> connect(TcpEndpoint endpoint, WireDeadline, const std::atomic<bool>*) override {

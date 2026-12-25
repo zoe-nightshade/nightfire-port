@@ -24,7 +24,9 @@ using namespace nf::arena_net;
 
 constexpr auto kStartupTimeout = 30s;
 constexpr auto kLobbyTimeout = 120s;
+constexpr auto kInvitationTokenTimeout = 3s;
 constexpr auto kInvitationFailureDelay = 500ms;
+constexpr auto kCharacterTimeout = 2min;
 constexpr int kMaxInvitationFailures = 16;
 // The guest is already sending probes when its code arrives, so a path that can
 // open does so within a few round trips.
@@ -176,6 +178,66 @@ void receive_setup(ArenaWire& wire, WireLink& link, SetupPacket& packet, Deadlin
     throw ArenaConnectError(ConnectIssue::TimedOut, "Arena handshake timed out.");
 }
 
+// A guest between the connection and the match setup. The host moves every guest
+// through the stages in one loop, so nobody waits for a slower guest.
+struct LobbyGuest {
+    enum class Stage { Token, SendHello, ReceiveHello, SendSlot, Character, Seated };
+    std::unique_ptr<WireLink> link;
+    Stage stage = Stage::Token;
+    Deadline handshake_deadline;
+    Deadline deadline;
+    const ArenaMenuChoice* character = nullptr;
+
+    // Goes as far as the link allows without waiting. Throws if the guest has to leave the lobby.
+    void advance(int slot, const Compatibility& identity, const std::optional<InviteToken>& token) {
+        const auto sent = [&](const auto& packet) { return link->send(packet) == ArenaTransport::Send::Sent; };
+        Packet packet{};
+        switch (stage) {
+            case Stage::Token:
+                if (token) {
+                    InviteToken supplied{};
+                    if (!link->read(supplied)) break;
+                    unsigned difference = 0;
+                    for (size_t i = 0; i < supplied.size(); ++i) difference |= supplied[i] ^ (*token)[i];
+                    if (difference) throw std::runtime_error("The guest sent an invalid Arena invitation.");
+                }
+                stage = Stage::SendHello;
+                deadline = handshake_deadline;
+                [[fallthrough]];
+            case Stage::SendHello:
+                if (!sent(encode_compatibility(identity))) break;
+                stage = Stage::ReceiveHello;
+                // The wire sends it on the next pump, so a mismatch must not close the link before that.
+                break;
+            case Stage::ReceiveHello:
+                if (!link->read(packet)) break;
+                check_compatibility(identity, decode_compatibility(packet));
+                stage = Stage::SendSlot;
+                [[fallthrough]];
+            case Stage::SendSlot:
+                if (!sent(encode_slot(slot))) break;
+                stage = Stage::Character;
+                if (token) deadline = std::chrono::steady_clock::now() + kCharacterTimeout;
+                [[fallthrough]];
+            case Stage::Character:
+                if (!link->read(packet)) break;
+                character = &get_character(decode_character(packet));
+                stage = Stage::Seated;
+                return;
+            case Stage::Seated:
+                // Reading is also how a TCP link notices that the guest left.
+                if (link->read(packet)) throw std::runtime_error("An Arena guest sent data before the match setup.");
+                break;
+        }
+        if (link->closed()) throw ArenaConnectError(ConnectIssue::Closed, "Arena peer disconnected during setup.");
+        if (stage != Stage::Seated && std::chrono::steady_clock::now() >= deadline) {
+            throw ArenaConnectError(ConnectIssue::TimedOut, "Arena handshake timed out.");
+        }
+    }
+};
+
+using GuestLinks = std::array<std::unique_ptr<WireLink>, kMaxHumans>;
+
 // The session sees a logical link to every player. Only the host accepts
 // connections. It validates guest routes against the assigned socket and relays
 // messages between guests without changing their tick or round.
@@ -259,8 +321,8 @@ public:
                 update.invitation = encode_invitation(*invited);
             }
         }
-        // Runs inside every wait below, so a code can arrive while another guest is
-        // still choosing a character.
+        // Runs on every pump until the lobby is sealed, so a code can arrive while
+        // another guest is still choosing a character.
         const auto service_return_codes = [&] {
             for (const auto& punch : wire_->take_punch_reports()) {
                 log.note(punch_text(punch));
@@ -285,60 +347,7 @@ public:
         if (invited) wire_->open_lobby(*token, service_return_codes);
         report();
         log.stage(ConnectStage::WaitForGuests);
-        const auto lobby_deadline = std::chrono::steady_clock::now() + (token ? 5min : kLobbyTimeout);
-        int invitation_failures = 0;
-        std::array<std::unique_ptr<WireLink>, kMaxHumans> guests;
-        for (int slot : kTcpArenaSlots) {
-            if (!remote(slot)) continue;
-            auto& socket = guests[slot];
-            while (!socket) {
-                socket = wire_->accept(lobby_deadline, online.cancelled);
-                const auto deadline = std::min(lobby_deadline, std::chrono::steady_clock::now() + kStartupTimeout);
-                bool authenticating = token.has_value();
-                log.note("a guest connected");
-                try {
-                    if (token) {
-                        InviteToken supplied{};
-                        const auto token_deadline = std::min(deadline, std::chrono::steady_clock::now() + 3s);
-                        transfer(*wire_, *socket, supplied, false, token_deadline, online.cancelled);
-                        unsigned difference = 0;
-                        for (size_t i = 0; i < supplied.size(); ++i) difference |= supplied[i] ^ (*token)[i];
-                        if (difference) throw std::runtime_error("The guest sent an invalid Arena invitation.");
-                        authenticating = false;
-                    }
-                    exchange_compatibility(*wire_, *socket, identity, deadline, online.cancelled);
-                    auto assignment = encode_slot(slot);
-                    transfer(*wire_, *socket, assignment, true, deadline, online.cancelled);
-                    Packet selection{};
-                    const auto character_deadline = token ? std::min(lobby_deadline, std::chrono::steady_clock::now() + 2min) : deadline;
-                    transfer(*wire_, *socket, selection, false, character_deadline, online.cancelled);
-                    set_character(selected.rules.roster[slot], get_character(decode_character(selection)));
-                } catch (const std::runtime_error& error) {
-                    if (!token || (online.cancelled && online.cancelled->load())) throw;
-                    std::fprintf(stderr, "Arena lobby rejected a guest: %s\n", error.what());
-                    log.note(authenticating ? "guest dropped while checking its code" : "guest dropped after its code was accepted");
-                    socket.reset();
-                    if (authenticating && ++invitation_failures >= kMaxInvitationFailures) {
-                        throw std::runtime_error("Too many invalid invitation attempts. Open a new lobby for a fresh code.");
-                    }
-                    update.status = error.what();
-                    report();
-                    if (authenticating) {
-                        const auto retry = std::min(lobby_deadline, std::chrono::steady_clock::now() + kInvitationFailureDelay);
-                        while (std::chrono::steady_clock::now() < retry && !(online.cancelled && online.cancelled->load())) {
-                            wire_->pump(8ms);
-                        }
-                    }
-                }
-            }
-            ++update.connected;
-            log.note("guest admitted, " + std::to_string(update.connected) + " of " + std::to_string(update.expected) + " players");
-            update.status = update.connected == update.expected ? "All players are ready" : "Waiting for players";
-            update.preview = selected;
-            report();
-            std::printf("Arena lobby: %d of %d players connected.\n", update.connected, update.expected);
-            std::fflush(stdout);
-        }
+        auto guests = seat_guests(selected, update, identity, token, online);
         wire_->seal_lobby();
         if (online.measure_input_delay) {
             update.status = "Measuring the connection";
@@ -417,8 +426,8 @@ public:
         } else {
             socket = wire_->connect(endpoint, std::chrono::steady_clock::now() + kStartupTimeout, online.cancelled);
         }
-        // The host greets one guest at a time, and the one before may still be choosing a
-        // character or exchanging a return code. ENet reports a host that goes away.
+        // The host accepts a guest only while a slot is free, and guests still choosing a
+        // character can hold them all. ENet reports a host that goes away.
         const auto deadline = std::chrono::steady_clock::now() + (online.token ? 5min : kStartupTimeout);
         if (online.report) online.report({.status = "Checking build and game data"});
         log.note("connected to the host");
@@ -604,9 +613,107 @@ public:
     void flush() override { wire_->flush(); }
 
 private:
+    // Fills every guest slot. A guest who leaves before the lobby is full frees the slot for the next one.
+    GuestLinks seat_guests(Setup& selected, ArenaLobbyUpdate& update, const Compatibility& identity,
+                           const std::optional<InviteToken>& token, const ArenaConnectOptions& online) {
+        using Clock = std::chrono::steady_clock;
+        using Stage = LobbyGuest::Stage;
+        auto& log = *online.log;
+        const auto vacant_roster = selected.rules.roster;
+        const auto lobby_deadline = Clock::now() + (token ? 5min : kLobbyTimeout);
+        Deadline next_token_check{};
+        int invitation_failures = 0;
+        std::array<LobbyGuest, kMaxHumans> guests;
+        const auto report = [&](std::string status) {
+            update.status = std::move(status);
+            if (online.report) online.report(update);
+        };
+        const auto report_players = [&](std::string status) {
+            update.preview = selected;
+            report(std::move(status));
+            std::printf("Arena lobby: %d of %d players connected.\n", update.connected, update.expected);
+            std::fflush(stdout);
+        };
+        const auto players = [&] {
+            return std::to_string(update.connected) + " of " + std::to_string(update.expected) + " players";
+        };
+        // Takes one connection at a time through the token check, so parallel
+        // connections cannot get around the delay after a wrong token.
+        const auto accept_next = [&] {
+            if (Clock::now() < next_token_check) return;
+            LobbyGuest* vacant = nullptr;
+            for (int slot : kTcpArenaSlots) {
+                if (!remote(slot)) continue;
+                auto& guest = guests[slot];
+                if (guest.link && guest.stage == Stage::Token) return;
+                if (!guest.link && !vacant) vacant = &guest;
+            }
+            if (!vacant) return;
+            auto link = wire_->try_accept();
+            if (!link) return;
+            const auto now = Clock::now();
+            log.note("a guest connected");
+            vacant->link = std::move(link);
+            vacant->handshake_deadline = now + kStartupTimeout;
+            vacant->deadline = now + kInvitationTokenTimeout;
+        };
+        const auto full = [&] {
+            return std::ranges::all_of(kTcpArenaSlots, [&](int slot) {
+                const auto& guest = guests[slot];
+                return !remote(slot) || (guest.link && guest.stage == Stage::Seated && !guest.link->closed());
+            });
+        };
+        while (!full()) {
+            if (online.cancelled && online.cancelled->load()) throw std::runtime_error("Arena hosting was cancelled.");
+            if (Clock::now() >= lobby_deadline) {
+                throw ArenaConnectError(ConnectIssue::TimedOut, "Timed out waiting for Arena players.");
+            }
+            wire_->pump(2ms);
+            accept_next();
+            for (int slot : kTcpArenaSlots) {
+                auto& guest = guests[slot];
+                if (!guest.link) continue;
+                const bool was_seated = guest.stage == Stage::Seated;
+                try {
+                    guest.advance(slot, identity, token);
+                } catch (const std::runtime_error& error) {
+                    if (was_seated) {
+                        guest = {};
+                        selected.rules.roster[slot] = vacant_roster[slot];
+                        --update.connected;
+                        log.note("a seated guest left, " + players());
+                        report_players("A guest left. Waiting for players");
+                        continue;
+                    }
+                    if (!token) throw;
+                    std::fprintf(stderr, "Arena lobby rejected a guest: %s\n", error.what());
+                    const bool authenticating = guest.stage == Stage::Token;
+                    log.note(authenticating ? "guest dropped while checking its code" : "guest dropped after its code was accepted");
+                    guest = {};
+                    if (authenticating) {
+                        if (++invitation_failures >= kMaxInvitationFailures) {
+                            throw std::runtime_error("Too many invalid invitation attempts. Open a new lobby for a fresh code.");
+                        }
+                        next_token_check = Clock::now() + kInvitationFailureDelay;
+                    }
+                    report(error.what());
+                    continue;
+                }
+                if (was_seated || guest.stage != Stage::Seated) continue;
+                set_character(selected.rules.roster[slot], *guest.character);
+                ++update.connected;
+                log.note("guest admitted, " + players());
+                report_players(update.connected == update.expected ? "All players are ready" : "Waiting for players");
+            }
+        }
+        GuestLinks links;
+        for (int slot : kTcpArenaSlots) links[slot] = std::move(guests[slot].link);
+        return links;
+    }
+
     // Probes use the same unreliable packets as input, so a loss is a missing sample
     // and not a late one. The probing lasts longer than a typical Wi-Fi hiccup.
-    uint32_t measure_input_delay(const std::array<std::unique_ptr<WireLink>, kMaxHumans>& guests, uint32_t fallback,
+    uint32_t measure_input_delay(const GuestLinks& guests, uint32_t fallback,
                                  const std::atomic<bool>* cancelled) {
         constexpr uint32_t kProbes = 80;
         constexpr auto kProbeGap = 50ms;
@@ -662,7 +769,7 @@ private:
 
     std::unique_ptr<ArenaPortMapping> mapping_;
     std::unique_ptr<ArenaWire> wire_;
-    std::array<std::unique_ptr<WireLink>, kMaxHumans> links_;
+    GuestLinks links_;
     std::array<std::deque<RoutedPacket>, kMaxHumans> forwarding_;
     std::array<std::deque<Message>, kMaxHumans> incoming_;
     std::array<std::deque<InputBatch>, kMaxHumans> incoming_inputs_;

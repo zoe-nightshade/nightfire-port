@@ -35,6 +35,7 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   If the host does not answer, the guest's screen shows a return code the host can paste into its lobby. Both sides then
   open their routers with UDP probes from the gameplay sockets (`tools/check_arena_punch.py`, on a simulated NAT only.
   Two real networks remain to be tested).
+  Guests connect and choose characters independently, and one who leaves before the lobby is full frees the slot.
   The standalone `nf_arena_probe` target tests a two-code UDP exchange and ENet handshake without game data.
   See the [probe instructions](docs/solo-arena-plan.md#two-code-udp-connectivity-probe) for the two-network test.
   A bare port uses loopback. The host can set `--arena-players` to two, three, or four and relays messages between guests.
@@ -844,3 +845,9 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   hosting or joining attempt. The macOS app declares its local network use. Still open: whether the missing Local Network
   permission explains the "No route to host" errors of the 2026-12 playtest. See
   [Connection messages and the log](solo-arena-plan.md#connection-messages-and-the-log).
+- Arena grapple desync (2026-12-24): the grapple's automatic aim is shared state but read two things that differ between
+  peers. It skipped grapple points the local camera had not drawn in the last two ticks (`obj_tag::unknown_fc`, which also
+  runs out when several ticks run in one frame after a stall), and it projected the target through the drawn camera, whose
+  explosion shake uses the presentation's random sequence. In an Arena every object now counts as drawn and the target is
+  projected from the player's eyes (`View_3DPoint2PlayerScreen`); the campaign is unchanged. Tests `arena_grapple_aim_*`.
+  One player's log of three online desyncs points here; the other player's log and a new online match have yet to confirm it.
