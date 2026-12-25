@@ -190,10 +190,12 @@ public:
 
     void flush() override { enet_host_flush(host_.get()); }
 
+    std::unique_ptr<WireLink> try_accept() override { return take_accepted(); }
+
     std::unique_ptr<WireLink> accept(WireDeadline deadline, const std::atomic<bool>* cancelled) override {
         while (!stopped(cancelled) && Clock::now() < deadline) {
             pump(4ms);
-            if (auto link = take_accepted()) return link;
+            if (auto link = try_accept()) return link;
         }
         if (stopped(cancelled)) throw std::runtime_error("Arena hosting was cancelled.");
         throw ArenaConnectError(ConnectIssue::TimedOut, "Timed out waiting for Arena UDP guests.");

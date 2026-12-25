@@ -236,7 +236,7 @@ The desktop build includes ENet 1.3.18 for reliable UDP. Add `--arena-transport 
 
 Run the scripted desktop checker with `--transport enet` to compare UDP runs. On Apple Silicon, TCP and ENet matched the same 1,518-tick duel and rematch, and four ENet participants matched all 2,922 ticks with 40 ms of artificial guest input delay.
 
-Use the same build and supported disc on every computer. Set `endpoint` to the host's IPv4 address on the shared network and a free TCP port. Use that same value on every guest. The host binds to the address you provide and gives the lobby up to two minutes to fill after the host confirms their character.
+Use the same build and supported disc on every computer. Set `endpoint` to the host's IPv4 address on the shared network and a free TCP port. Use that same value on every guest. The host binds to the address you provide and gives the lobby up to two minutes to fill after the host confirms their character. A guest who leaves before the lobby is full frees the slot. A failed handshake, such as a build mismatch, still closes a direct-IP lobby.
 
 ```sh
 endpoint=192.168.1.20:24680
@@ -261,13 +261,15 @@ Open **Multiplayer → Host Online Game**, choose the player count, map, mode, c
 
 Select **Copy Internet Invitation** in the lobby and share it privately with the other players. They can choose **Multiplayer → Join Online Game**, paste the invitation, select **Connect**, and choose a character after the compatibility check. Once everyone has accepted the setup, the host selects **Start Match**. Either side can cancel while waiting.
 
+Players can join and choose characters in any order. One player on the character page doesn't hold up the others. If a player leaves before the lobby is full, the host's player count goes down and the slot opens for another player, or for the same player joining again with the same invitation. Once the lobby is full, a player who leaves closes it, and the host needs to open a new one.
+
 Before sending the setup, the host spends about four seconds measuring the round trip to every guest and picks the input delay from it. See [Input over UDP](#input-over-udp).
 
 To play with two instances on one computer, select **Copy Same-Computer Invitation** in the host lobby. Paste it into **Join Online Game** in the second instance. This code uses the host's loopback address and local UDP port. It works even if public endpoint discovery yields no usable address. Both instances share the same lobby and match settings.
 
 The invitation has 16 Crockford Base32 characters, displayed in four groups of four. The 80-bit payload packs a two-bit format version (initially 0), a 32-bit IPv4 address, a 16-bit UDP port, a random 24-bit token, and a six-bit CRC-6/GSM checksum. Fields are written most-significant bit first. The checksum covers the preceding 74 bits. Case, whitespace, hyphens, and the usual Base32 lookalikes are accepted. Both players need a build that supports compact invitations.
 
-The host checks the token before assigning a slot. Failed authentication delays the next check by at least half a second across the lobby. After 16 failed checks the lobby closes, and the host can open a new one with a fresh code. The token authorizes entry to that lobby over plain ENet. Share the invitation privately with the intended players.
+The host checks the token before assigning a slot. Tokens are checked one connection at a time, and failed authentication delays the next check by at least half a second across the lobby. After 16 failed checks the lobby closes, and the host can open a new one with a fresh code. The token authorizes entry to that lobby over plain ENet. Share the invitation privately with the intended players.
 
 The one-code path requires a directly reachable IPv4 endpoint. If a firewall, double NAT, or carrier-grade NAT blocks incoming traffic, use a [return code](#return-codes) or have the other player host. STUN can discover an address and port even when incoming connections fail. TCP direct-IP over a LAN or trusted VPN is available in the development commands.
 
@@ -361,7 +363,7 @@ A successful loopback run verifies the software path. For internet acceptance, r
 
 Both apps exchange the protocol version, a simulation build ID derived from shared source files, and fingerprints of the complete `ACTION.ELF` and `FILES.BIN` bytes. The fingerprints depend on game bytes, so equivalent ISO and extracted copies match. An incompatible build or game-data error appears in the terminal before the map loads.
 
-Each guest submits its character ID after receiving a slot. The host resolves the selections against the disc roster and sends every guest the completed roster, map, and full `Rules` configuration. Each guest checks its own choice and validates the roster before loading. Each round, including a rematch with the same characters, starts only after the peers agree on the initial simulation hash.
+The host advances every guest through the handshake in one loop (`seat_guests` in `src/app/tcp_arena.cpp`) and reserves the first free slot when it accepts a connection. The slot is free again if that guest fails the handshake in an invitation lobby, or leaves any lobby after choosing. `tests/test_arena_lobby.cpp` covers this over loopback sockets without game data. Each guest submits its character ID after receiving a slot. The host resolves the selections against the disc roster and sends every guest the completed roster, map, and full `Rules` configuration. Each guest checks its own choice and validates the roster before loading. Each round, including a rematch with the same characters, starts only after the peers agree on the initial simulation hash.
 
 Add `--startup slow`, `--startup build`, `--startup assets`, or `--startup state` to the desktop checker to test startup with a slow-loading guest or deliberately mismatched data. The normal scripted duel verifies that both apps use the host's selected health, duration, and Team ID settings on both rounds.
 

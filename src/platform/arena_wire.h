@@ -61,7 +61,8 @@ public:
     virtual void pump(std::chrono::milliseconds wait) = 0;
     // Sends what the links queued, without receiving.
     virtual void flush() {}
-    virtual std::unique_ptr<WireLink> accept(WireDeadline deadline, const std::atomic<bool>* cancelled) = 0;
+    // The next waiting connection, or null. Pump the wire between calls.
+    virtual std::unique_ptr<WireLink> try_accept() = 0;
     virtual std::unique_ptr<WireLink> connect(TcpEndpoint endpoint, WireDeadline deadline,
                                               const std::atomic<bool>* cancelled) = 0;
     // Connects to an invitation. If the host does not answer, finds this socket's
