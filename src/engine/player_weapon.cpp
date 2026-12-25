@@ -7,6 +7,8 @@
 //   posição da arma em Player_SetWeaponAnimObj) valem 0.
 // - Só do port: com a mira moderna (engine/player_ads.h), Player_WeaponRecoil termina levando a arma para a pose de
 //   mira (ads_tick).
+// - Port only: in an Arena the automatic aim projects its target from the player's eyes, not the drawn camera
+//   (Check_AutoAim).
 // - Os drones (a lista em NPCGlobals + 4) ainda não existem: a lista está vazia e as animações de
 //   espera da arma nunca são interrompidas por um inimigo em alerta.
 // Só do port (os comandos do PC de platform/input_bindings.h, que o PS2 não tem):
@@ -1834,6 +1836,8 @@ void Player_Zoom(obj_tag* obj) {
 // linha de visada, o alvo vira BLData::aim_target, e a posição dele na tela (View_3DPoint2Screen na câmera do jogador)
 // vai para aim_cur_x/y em quartos da tela a partir do meio (Player_AutoAim corta pela metade no mesmo tick: a mira, a
 // arma e a bala seguem); *best passa a ser a distância (o mais perto ganha). Fora da tela, só a distância.
+// Port only: in an Arena the point is projected from the player's eyes (View_3DPoint2PlayerScreen) instead of the drawn
+// camera, whose shake differs between peers. The aim is shared state: a difference moves the shot and ends the match.
 void Check_AutoAim(obj_tag* obj, obj_tag* target, float* best) {
     BLData* b = bloke(obj);
     viewer_tag* v = glb_viewer[b->player];
@@ -1896,7 +1900,9 @@ void Check_AutoAim(obj_tag* obj, obj_tag* target, float* best) {
     if (!(std::fabs(-up) < cone_v)) return;
     if (!Collide_LineOfSight(&head, &pos, obj->cel, obj, target, 10)) return;
     alignas(16) _VECTOR screen{0.0f, 0.0f, 0.0f, 0.0f};
-    if (0 < View_3DPoint2Screen(&pos, &screen, v->index)) {
+    const int32_t side = ResetMap_IsSoloArena() ? View_3DPoint2PlayerScreen(&pos, &screen, obj)
+                                                : View_3DPoint2Screen(&pos, &screen, v->index);
+    if (0 < side) {
         b->aim_cur_x = (screen.x - v->width * 0.5f) / (v->width * 0.25f);
         b->aim_target = target;
         b->aim_cur_y = (screen.y - v->height * 0.5f) / (v->height * 0.25f);

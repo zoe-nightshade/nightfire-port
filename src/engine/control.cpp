@@ -5,6 +5,9 @@
 // Dependências ainda não portadas (stubs em modules_stubs.cpp): o módulo Collide (raios e células
 // atravessadas), as animações, o script player e o multijogador. Sem colisão, build_FindCel fica
 // com a primeira sala que contém o ponto quando há mais de uma.
+//
+// Port only: in an Arena obj_tag::unknown_fc (recently drawn) never counts down, so peers with different views run the
+// same simulation (control_movement_object_handler).
 
 #include <cmath>
 #include <cstring>
@@ -795,7 +798,9 @@ void control_movement_object_handler(int8_t) {
     for (obj_tag* o = DynamicObjList.next; o != nullptr; o = o->next) {
         // A arena atualiza todos os participantes, inclusive os que a câmera local não desenhou.
         // Colisão, gravidade e animação de drones usam este contador no modo história.
-        if (nf::solo_arena::agent_slot(o) != nf::solo_arena::kNoAgent) o->unknown_fc = 2;
+        // Vale para todos os objetos: a mira do gancho e o teleguiado também leem o contador, e o que cada
+        // computador desenhou não pode mudar a partida.
+        if (ResetMap_IsSoloArena()) o->unknown_fc = 2;
         else if (o->unknown_fc != 0) --o->unknown_fc;
         if (o->sphere_src != nullptr && GameState.skip_draw == 0) std::memset(o->sphere_src + 0x110, 0xff, 4);
         obj_tag* owner = o->owner;

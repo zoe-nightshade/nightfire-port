@@ -140,6 +140,9 @@ void View_SetDrawInNoViews(obj_tag* obj);
 void View_SetDrawInAllViews(obj_tag* obj);
 // Ponto do mundo na tela da câmera (pixels do PS2); 1 na frente, -1 atrás, 0 sem câmera.
 int32_t View_3DPoint2Screen(const _VECTOR* in, _VECTOR* out, uint16_t index);
+// Port only: the same projection from the player's eyes, without the camera's shake, underwater wobble or mode. Those
+// belong to the presentation and differ between the peers of an Arena match, so aiming there must not read them.
+int32_t View_3DPoint2PlayerScreen(const _VECTOR* in, _VECTOR* out, obj_tag* player);
 void Camera_CreateCameras();
 void Camera_Update(uint16_t index);
 void Camera_CheckLocation(uint16_t index);

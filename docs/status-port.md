@@ -831,3 +831,9 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   every participant and inventory value per tick since the last matching checkpoint (`arena_desync_state`,
   `src/app/arena_state_history.h`); `tools/compare_arena_desync.py` compares two players' logs. The macOS entry point ignores
   SIGPIPE, which miniupnpc's unprotected `send` can raise while an online match is being set up.
+- Arena grapple desync (2026-12-24): the grapple's automatic aim is shared state but read two things that differ between
+  peers. It skipped grapple points the local camera had not drawn in the last two ticks (`obj_tag::unknown_fc`, which also
+  runs out when several ticks run in one frame after a stall), and it projected the target through the drawn camera, whose
+  explosion shake uses the presentation's random sequence. In an Arena every object now counts as drawn and the target is
+  projected from the player's eyes (`View_3DPoint2PlayerScreen`); the campaign is unchanged. Tests `arena_grapple_aim_*`.
+  One player's log of three online desyncs points here; the other player's log and a new online match have yet to confirm it.

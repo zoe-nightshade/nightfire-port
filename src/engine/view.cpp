@@ -652,17 +652,10 @@ void View_SetDrawInNoViews(obj_tag* obj) { set_draw_mask(obj, 0); }
 // [decomp] 0x001e7c18 View_SetDrawInAllViews
 void View_SetDrawInAllViews(obj_tag* obj) { set_draw_mask(obj, 0x1f); }
 
-// [decomp] 0x001e7708 View_3DPoint2Screen
-// Um ponto do mundo na tela da câmera "index" (pixels do PS2: x da esquerda, y de baixo para cima a
-// partir do centro da altura) e a profundidade em z. 1 na frente da câmera, -1 atrás (z positivo do
-// mesmo jeito), 0 sem câmera. in e out podem ser o mesmo vetor; out.w não muda.
-int32_t View_3DPoint2Screen(const _VECTOR* in, _VECTOR* out, uint16_t index) {
-    if (in == nullptr || out == nullptr) return 0;
-    const viewer_tag* v = glb_viewer[index];
-    if (v == nullptr) return 0;
-    const float dx = in->x - v->pos.x, dy = in->y - v->pos.y, dz = in->z - v->pos.z;
+namespace {
+int32_t project_point(const _VECTOR* in, _VECTOR* out, const viewer_tag* v, const _VECTOR& eye, const MATRIX& m) {
+    const float dx = in->x - eye.x, dy = in->y - eye.y, dz = in->z - eye.z;
     // vmulax/vmadday/vmaddz.xyz: as linhas 0-2 de view pesadas por d, sem a translação.
-    const MATRIX& m = v->view;
     const float rx = m.m[0][0] * dx + m.m[1][0] * dy + m.m[2][0] * dz;
     const float ry = m.m[0][1] * dx + m.m[1][1] * dy + m.m[2][1] * dz;
     float z = m.m[0][2] * dx + m.m[1][2] * dy + m.m[2][2] * dz;
@@ -675,6 +668,33 @@ int32_t View_3DPoint2Screen(const _VECTOR* in, _VECTOR* out, uint16_t index) {
     out->z = z;
     out->y = ry * (v->proj_y / z) + v->height * 0.5f;
     return side;
+}
+}  // namespace
+
+// [decomp] 0x001e7708 View_3DPoint2Screen
+// Um ponto do mundo na tela da câmera "index" (pixels do PS2: x da esquerda, y de baixo para cima a
+// partir do centro da altura) e a profundidade em z. 1 na frente da câmera, -1 atrás (z positivo do
+// mesmo jeito), 0 sem câmera. in e out podem ser o mesmo vetor; out.w não muda.
+int32_t View_3DPoint2Screen(const _VECTOR* in, _VECTOR* out, uint16_t index) {
+    if (in == nullptr || out == nullptr) return 0;
+    const viewer_tag* v = glb_viewer[index];
+    if (v == nullptr) return 0;
+    return project_point(in, out, v, v->pos, v->view);
+}
+
+// Port only (view.h).
+int32_t View_3DPoint2PlayerScreen(const _VECTOR* in, _VECTOR* out, obj_tag* player) {
+    if (in == nullptr || out == nullptr || player == nullptr) return 0;
+    const viewer_tag* v = glb_viewer[bloke_of(player)->player];
+    if (v == nullptr) return 0;
+    alignas(16) MATRIX tilt, camera, view;
+    alignas(16) _VECTOR eye{0.0f, 0.0f, 0.0f, 1.0f};
+    RotMatrixX(-(bloke_of(player)->pitch * 1.5707964f), &tilt);
+    MulMatrix0(&player->matrix, &tilt, &camera);
+    Player_GetHeadPos(&eye, player, nullptr);
+    Mat_SetTrans(&eye, &camera);
+    Mat_World2ViewMat(&camera, &view);
+    return project_point(in, out, v, eye, view);
 }
 
 // [decomp] 0x001e77f8 View_DrawGlist
