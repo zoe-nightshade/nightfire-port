@@ -105,4 +105,23 @@ Invitation decode_invitation(std::string_view code) {
     return invitation;
 }
 
+TcpEndpoint decode_return_code(std::string_view code, const Invitation& lobby, bool allow_private) {
+    Invitation guest;
+    try {
+        guest = decode_invitation(code);
+    } catch (const std::runtime_error&) {
+        throw std::runtime_error("That is not a complete return code. Copy it again from the guest and paste it here.");
+    }
+    if (guest.token != lobby.token) {
+        throw std::runtime_error("That code belongs to a different lobby. Ask the guest to join with this lobby's invitation.");
+    }
+    if (guest.endpoint == lobby.endpoint) {
+        throw std::runtime_error("That is your own invitation. Paste the return code shown on the guest's screen.");
+    }
+    if (!allow_private && !public_ipv4(guest.endpoint.address)) {
+        throw std::runtime_error("That return code has no public internet address, so it cannot be used.");
+    }
+    return guest.endpoint;
+}
+
 }  // namespace nf::arena_net

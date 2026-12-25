@@ -32,6 +32,9 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   UDP mappings, same-socket STUN, and the existing match setup and character picker.
   Invitations fit in 16 Base32 characters and use a rate-limited 24-bit lobby token.
   The host lobby offers a separate same-computer invitation using the local UDP port.
+  If the host does not answer, the guest's screen shows a return code the host can paste into its lobby. Both sides then
+  open their routers with UDP probes from the gameplay sockets (`tools/check_arena_punch.py`, on a simulated NAT only.
+  Two real networks remain to be tested).
   The standalone `nf_arena_probe` target tests a two-code UDP exchange and ENet handshake without game data.
   See the [probe instructions](docs/solo-arena-plan.md#two-code-udp-connectivity-probe) for the two-network test.
   A bare port uses loopback. The host can set `--arena-players` to two, three, or four and relays messages between guests.
