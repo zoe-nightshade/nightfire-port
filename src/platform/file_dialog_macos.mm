@@ -7,7 +7,7 @@
 // Disco; .img) e também uma pasta (os arquivos extraídos do disco, ou um volume montado em /Volumes), o que o Windows faz
 // pelo leitor e pela linha de comando; o probe_disc confere e recusa com o motivo. O filtro "todos os arquivos" do
 // Windows não existe no painel do macOS (FilePickerText::all fica sem uso). O executável da cópia pessoal não se aplica
-// aqui (platform/disc_pack.h).
+// aqui (platform/disc_pack.h). No modo Folder só pastas, sem o filtro de tipos, e dá para criar uma nova.
 
 #include "platform/file_dialog.h"
 
@@ -62,7 +62,7 @@ bool FilePicker::busy() const {
     return impl_->state->busy;
 }
 
-void FilePicker::start(void* owner, const FilePickerText& text) {
+void FilePicker::start(void* owner, const FilePickerText& text, FilePickerMode mode) {
     (void)owner;  // o painel é uma janela própria (uma folha presa à janela do jogo não combina com a tela cheia sem bordas)
     std::shared_ptr<PickState> st = impl_->state;
     {
@@ -79,20 +79,25 @@ void FilePicker::start(void* owner, const FilePickerText& text) {
         return;
     }
     const std::string message = os::to_utf8(text.title);
-    macos::post_to_main([st, message] {
+    const bool folder = mode == FilePickerMode::Folder;
+    macos::post_to_main([st, message, folder] {
         @autoreleasepool {
             NSOpenPanel* panel = [NSOpenPanel openPanel];
-            panel.canChooseFiles = YES;
+            panel.canChooseFiles = folder ? NO : YES;
             panel.canChooseDirectories = YES;
             panel.allowsMultipleSelection = NO;
             panel.message = ns_string(message);
-            NSMutableArray<UTType*>* types = [NSMutableArray array];
-            for (NSString* ext in @[ @"iso", @"cdr", @"img" ]) {
-                UTType* t = [UTType typeWithFilenameExtension:ext];
-                if (t != nil) [types addObject:t];
+            if (folder) {
+                panel.canCreateDirectories = YES;
+            } else {
+                NSMutableArray<UTType*>* types = [NSMutableArray array];
+                for (NSString* ext in @[ @"iso", @"cdr", @"img" ]) {
+                    UTType* t = [UTType typeWithFilenameExtension:ext];
+                    if (t != nil) [types addObject:t];
+                }
+                [types addObject:UTTypeDirectory];
+                panel.allowedContentTypes = types;
             }
-            [types addObject:UTTypeDirectory];
-            panel.allowedContentTypes = types;
             st->panel = panel;
             __weak NSOpenPanel* weak = panel;
             [NSApp activateIgnoringOtherApps:YES];
