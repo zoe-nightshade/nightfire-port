@@ -383,6 +383,7 @@ add_library(nf_data STATIC
     src/data/elf.cpp
     src/data/mips_interp.cpp
     src/data/files_bin.cpp
+    src/data/extra_map.cpp
     src/data/level_pak.cpp
     src/data/map_item.cpp
     src/data/pack_images.cpp

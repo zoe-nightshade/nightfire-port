@@ -14,6 +14,7 @@
 
 #include "data/files_bin.h"
 #include "data/level_pak.h"
+#include "data/extra_map.h"
 #include "data/pack_images.h"
 #include "engine/menu_frontend.h"
 #include "engine/menu_modern.h"
@@ -58,6 +59,8 @@ constexpr std::array<const char*, kPickupSlotsPerSet> kCustomSetKeys{
 uint32_t pickup_thumbnail_key(int klass) { return 0x80000000u | uint32_t(klass); }
 
 std::wstring arena_label(uint32_t label) {
+    if (label == kExtraNameLabel) return ui::widen(PcText_Utf8(PcText::ArenaExtra));
+    if (label == kExtraDescriptionLabel) return ui::widen(PcText_Utf8(PcText::ArenaExtraText));
     const char* value = label != 0 ? Txt_BindLabel(label, 0) : nullptr;
     return value != nullptr ? ui::widen(value) : std::wstring{};
 }
@@ -214,6 +217,10 @@ bool ModernUiApp::open_pause(ui::PauseScreen::Tab tab) {
 void ModernUiApp::set_arena_entries(std::vector<ArenaMenuEntry> entries, const FilesBin* weapon_preview_files,
                                     Settings* arena_settings) {
     arena_entries_ = std::move(entries);
+    if (available_ && std::ranges::find(arena_entries_, kExtraLevel, &ArenaMenuEntry::level) != arena_entries_.end()) {
+        const ExtraPicture picture = extra_picture();
+        renderer_->set_ui_image(kExtraImage, picture.rgba.data(), picture.width, picture.height);
+    }
     Menu_PortSetArenaPicker(available_ && !arena_entries_.empty());
     arena_pickup_counts_.clear();
     weapon_set_preview_ = available_ && weapon_preview_files != nullptr;
@@ -606,12 +613,13 @@ void ModernUiApp::draw_images(const ui::ImageList& list, const ui::Canvas& cv, c
         int tw = 0, th = 0;
         // O quadro do filme que toca (a textura do renderizador, não uma do jogo), ou uma imagem do port.
         GpuImage* movie = c.hash == ui::kMovieImage ? renderer_->movie_image() : nullptr;
-        if (c.port) movie = renderer_->ui_image(c.hash);
-        const int32_t slot = movie != nullptr || c.port ? -1 : psi_2d_texture_slot(c.hash, &tw, &th);
+        const bool port = c.port || c.hash == kExtraImage;
+        if (port) movie = renderer_->ui_image(c.hash);
+        const int32_t slot = movie != nullptr || port ? -1 : psi_2d_texture_slot(c.hash, &tw, &th);
         if ((slot < 0 && movie == nullptr) || c.alpha <= 0.001f) continue;
         Quad2D q;
         q.image = movie;
-        q.smooth = c.port;
+        q.smooth = port;
         q.x0 = ui::window_x(cv, c.r.x0);
         q.y0 = ui::window_y(cv, c.r.y0);
         q.x1 = ui::window_x(cv, c.r.x1);

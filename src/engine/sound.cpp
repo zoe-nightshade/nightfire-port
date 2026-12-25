@@ -112,6 +112,7 @@ void Sound_Ready() {
         case 0x7000027:
         case 0x7000028:
         case 0x7000029:
+        case 0x700002a:  // só do port: a arena extra
         case 0x700004b:
         case 0x700004c: SFXLoadSoundBank(0x16); break;
         case 0x7000041: SFXLoadSoundBank(0xb); break;

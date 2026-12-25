@@ -4,7 +4,7 @@
 
 From the main menu, select **Multiplayer → Local Match**, confirm **1 player**, pick a map, select a scenario and choose a character. In the team scenarios, select **MI6** or **Phoenix** before choosing your character. Set your health handicap and select **Continue** to open **Match options**.
 
-Skyrail, Fort Knox, Snow Blind, Phoenix Base, Atlantis, Missile Silo, and Sub Pen support up to four bots. Ravine opens for solo exploration because the disc has no bot navigation graph for that map. Online, two to four players can play it without bots or mini-vehicles, and the host can change **Game rules**. To explore any other map alone, turn off all bot slots and choose **Explore arena**.
+Skyrail, Fort Knox, Snow Blind, Phoenix Base, Atlantis, Missile Silo, Sub Pen, and Sleepy Marmot support up to four bots. Sleepy Marmot is not on the disc: it is an extra map made for this port, and it works with every mode and option. Ravine opens for solo exploration because the disc has no bot navigation graph for that map. Online, two to four players can play it without bots or mini-vehicles, and the host can change **Game rules**. To explore any other map alone, turn off all bot slots and choose **Explore arena**.
 
 - **AI bots**. Open a bot slot and confirm a character to enable it and open **Bot settings**. Set its health, movement speed, personality, aggression, accuracy, reaction time, and recovery rate there. Use **Playing** to turn a slot off. Press **Esc** to return to the four bot slots. Choose **Randomize bots** at the bottom of the list to enable all four slots and draw a character for each. Team modes assign two bots to MI6 and two to Phoenix. Then return to **Match options** to start the match.
 - **Game rules**. Set **Duration** to a time limit or leave it **Unlimited**. Set the score limit for Arena, Team Arena, Capture the Flag, Uplink, Industrial Espionage, GoldenEye Strike, Assassination, and both hill scenarios. In Demolition and Protection, the duration applies to each round and the limit sets how many rounds a team must win. In Top Agent, set **Lives**. The clock stops while you pause. If time runs out, the player or team in the lead wins, and a tied lead is a draw.
@@ -25,7 +25,7 @@ During a round, press **Esc** to pause. **Restart Mission** starts a fresh round
 
 When the round ends, **Match results** shows standings, kills, deaths, and the scenario's objective score or remaining lives. Use **Play again** to start a fresh round with the same settings, **Match options** to change the setup, or **Main menu** to exit multiplayer. Press **Esc** or the controller's back button to return to Match options.
 
-**Quick Game** starts a ten-minute Arena match with a ten-kill limit and three bots. It chooses a map from the seven arenas with bot navigation.
+**Quick Game** starts a ten-minute Arena match with a ten-kill limit and three bots. It chooses a map from the eight arenas with bot navigation.
 
 Online matches support two to four players, each with their own character and viewport. See [Direct internet multiplayer](#direct-internet-multiplayer) for hosting and joining. Local split-screen remains open.
 

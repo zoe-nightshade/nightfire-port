@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "data/elf.h"
+#include "data/extra_map.h"
 #include "data/mips_interp.h"
 #include "engine/menu.h"
 #include "engine/menu_frontend.h"
@@ -181,6 +182,10 @@ bool init_menu_tables(const Elf& elf, std::string* error, std::vector<std::strin
             if (ResetMap_IsMultiplayerArena(item.value)) {
                 arena_entries.push_back({item.value, item.name_label, item.description_label, item.image});
             }
+        }
+        // Só do port: a arena extra, com texto e imagem próprios (data/extra_map.h).
+        if (!arena_entries.empty()) {
+            arena_entries.push_back({kExtraLevel, kExtraNameLabel, kExtraDescriptionLabel, kExtraImage});
         }
         scenarios = import_arena_choices(elf, image, "mp_scenario", 13);
         characters = import_arena_choices(elf, image, "mp_characters", 29);

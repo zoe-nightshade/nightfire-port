@@ -53,8 +53,8 @@ The aim is to play the original game the way it was made, plus the PC features i
 - **To check on real hardware:** a physical controller (only scripted pad input is tested), and a few fog and tint
   details against the PS2.
 
-- **Multiplayer.** One local player can play Arena or Team Arena with up to four configurable bots on seven maps.
-  All eight maps can be explored solo, including Ravine. See the [Arena setup guide](docs/solo-arena-plan.md#multiplayer-setup).
+- **Multiplayer.** One local player can play Arena or Team Arena with up to four configurable bots on eight maps, including Sleepy Marmot, an extra map made for this port.
+  All nine maps can be explored solo, including Ravine. See the [Arena setup guide](docs/solo-arena-plan.md#multiplayer-setup).
 
 ### Not started or parked
 

@@ -386,6 +386,8 @@ enum class PcText : uint16_t {
     ArenaJollyPickle,
     ArenaSpecialFeatureHelp,
     ArenaNoBots,
+    ArenaExtra,
+    ArenaExtraText,
     ArenaFinishRule,
     ArenaCaptureRule,
     ArenaHillRule,

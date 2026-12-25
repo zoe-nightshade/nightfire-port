@@ -3275,8 +3275,8 @@ o mouse também: passar por cima e clicar nos botões e nas teclas do teclado da
 (o do meio escolhe, os outros giram até ele) e a roda do mouse para girar a roda em qualquer lugar da página.
 
 Os filmes (as aberturas, o clipe, a demonstração, o fim de jogo e os fundos animados das páginas) tocam: ver "Filmes".
-A opção Multiplayer abre a configuração de Arena para um jogador local. Sete mapas aceitam até quatro bots
-configuráveis. Os oito mapas podem ser explorados sem bots, inclusive Ravine. Consulte o
+A opção Multiplayer abre a configuração de Arena para um jogador local. Oito mapas aceitam até quatro bots
+configuráveis. Os nove mapas podem ser explorados sem bots, inclusive Ravine. Consulte o
 [guia de Arena](solo-arena-plan.md#multiplayer-setup) para configurar a partida.
 
 Uma missão de carro (o DRIVING.ELF não foi portado) é pulada, conta como feita sem medalha, libera a seguinte e

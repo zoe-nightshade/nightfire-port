@@ -2,10 +2,13 @@
 
 #include "platform/psi_file.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <utility>
 
+#include "data/extra_map.h"
 #include "engine/memory.h"
 #include "platform/crt_compat.h"
 
@@ -22,6 +25,9 @@ int8_t bSingleFileMode = 0;
 int32_t FileIndex = 0;
 uint32_t filesize = 0;
 uint32_t offset = 0;  // setor atual dentro de FILES.BIN (no PS2, somado ao LSN de FILES.BIN)
+// Só no port: o arquivo aberto quando ele é montado na memória (data/extra_map.h); offset passa a ser o setor nele.
+nf::Bytes g_built;
+bool g_built_open = false;
 
 // O original compara com strupr nos dois lados (alterando as strings); aqui a comparação ignora
 // maiúsculas sem alterar nada.
@@ -36,9 +42,34 @@ bool find_file(const char* name) {
     return false;
 }
 
+// O arquivo "name" passa a ser o atual (filesize e offset). Os da arena extra são montados aqui.
+bool open_file(const char* name) {
+    const std::string source = nf::extra_source(name);
+    if (!find_file(source.empty() ? name : source.c_str())) return false;
+    filesize = FileList[FileIndex].size;
+    offset = FileList[FileIndex].offset >> 11;
+    g_built_open = false;
+    g_built = {};
+    if (source.empty() || m_file < 0) return true;
+    nf::Bytes data(filesize);
+    if (g_files_bin.read_at(uint64_t(offset) * 0x800, data.data(), data.size()) != data.size()) return true;
+    g_built = nf::build_extra_file(name, std::move(data));
+    g_built_open = true;
+    filesize = uint32_t(g_built.size());
+    offset = 0;
+    return true;
+}
+
 // sceCdRead de "sectors" setores a partir do cursor.
 void read_sectors(void* buffer, uint32_t sectors) {
-    const size_t got = g_files_bin.read_at(uint64_t(offset) * 0x800, buffer, size_t(sectors) * 0x800);
+    size_t got = 0;
+    if (g_built_open) {
+        const size_t at = size_t(offset) * 0x800;
+        got = at < g_built.size() ? std::min(g_built.size() - at, size_t(sectors) * 0x800) : 0;
+        if (got != 0) std::memcpy(buffer, g_built.data() + at, got);
+    } else {
+        got = g_files_bin.read_at(uint64_t(offset) * 0x800, buffer, size_t(sectors) * 0x800);
+    }
     // O último arquivo pode terminar antes do fim do setor: o resto fica zerado.
     if (got < size_t(sectors) * 0x800) std::memset(static_cast<uint8_t*>(buffer) + got, 0, size_t(sectors) * 0x800 - got);
     offset += sectors;
@@ -56,16 +87,15 @@ bool psiFileSetup(const wchar_t* files_bin_path) { return psiFileSetup(nf::DiscF
 
 void psiFileShutdown() {
     g_files_bin.close();
+    g_built = {};
+    g_built_open = false;
     m_file = -1;
 }
 
 // [decomp] 0x0010bd08 psiFileOpen
 // Devolve 1 mesmo quando o nome não existe; nesse caso o cursor continua onde estava.
 int32_t psiFileOpen(const char* name) {
-    if (find_file(name)) {
-        filesize = FileList[FileIndex].size;
-        offset = FileList[FileIndex].offset >> 11;
-    }
+    open_file(name);
     return 1;
 }
 
@@ -89,10 +119,7 @@ void* psiFileLoad(char* name, uint16_t, uint32_t* size) {
         if (size != nullptr) *size = DirFileLen;
         return DirFileBuf;
     }
-    if (find_file(name)) {
-        filesize = FileList[FileIndex].size;
-        offset = FileList[FileIndex].offset >> 11;
-    }
+    open_file(name);
     const uint32_t file_size = filesize;
     const uint32_t rounded = (filesize + 0x7ff) & 0xfffff800u;
     void* buffer = nullptr;
