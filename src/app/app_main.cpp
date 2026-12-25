@@ -3110,6 +3110,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                 try {
                     auto connected = online_job->take();
                     if (cancelled) {
+                        connected->log_event("cancelled as the match started");
                         retiring_arenas.push_back(std::async(std::launch::async, [arena = std::move(connected)]() mutable {
                             arena.reset();
                         }));
@@ -3127,7 +3128,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                         start_pending_level();
                     }
                 } catch (const std::exception& error) {
-                    if (!cancelled) modern.finish_arena_online(error.what());
+                    if (!cancelled) modern.finish_arena_online(nf::arena_net::player_text(error));
                 }
                 online_job.reset();
             }
@@ -3212,6 +3213,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                     if (g_arena_diagnostics) g_arena_diagnostics->record_consumption(tick, std::chrono::steady_clock::now());
                 }, [](uint32_t tick) { return g_arena_session->ready(tick); });
                 ++localhost_round;
+                network_arena->log_event("round " + std::to_string(localhost_round) + " started");
                 if (test_localhost) {
                     const auto& rules = nf::solo_arena::rules();
                     localhost_duel.emplace(first_tick, test_players, rules.bot_count());
@@ -3660,6 +3662,8 @@ int nf_app_main(int argc, wchar_t** argv) {
                         online_job = std::make_unique<ArenaOnlineJob>(host, endpoint, std::move(setup), character,
                                                                      std::move(options), found.source, NF_ARENA_SIM_ID);
                     } catch (const std::exception& error) {
+                        std::fprintf(stderr, "Arena %s did not start: %s\n",
+                                     online_request.action == OnlineAction::Host ? "host" : "join", error.what());
                         modern.finish_arena_online(error.what());
                     }
                 }

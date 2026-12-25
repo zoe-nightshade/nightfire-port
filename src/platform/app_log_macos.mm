@@ -235,6 +235,8 @@ void write_header(const char* build, int argc, char** argv, const std::string& p
         std::string args;
         for (int i = 1; i < argc; ++i) {
             const char* a = argv[i] != nullptr ? argv[i] : "";
+            // An invitation holds the host's address and the lobby token.
+            if (i > 1 && argv[i - 1] != nullptr && std::strcmp(argv[i - 1], "--arena-join-code") == 0) a = "(hidden)";
             args += ' ';
             const bool quote = *a == 0 || std::strchr(a, ' ') != nullptr;
             if (quote) args += '"';

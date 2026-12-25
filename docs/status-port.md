@@ -831,3 +831,8 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   every participant and inventory value per tick since the last matching checkpoint (`arena_desync_state`,
   `src/app/arena_state_history.h`); `tools/compare_arena_desync.py` compares two players' logs. The macOS entry point ignores
   SIGPIPE, which miniupnpc's unprotected `send` can raise while an online match is being set up.
+- Arena connection failures (2026-12-24): the lobby says when no router port is open and what the errors show
+  (`src/net/arena_connect_status.h`), a failed join names its likely causes, and `nightfire.log` times every stage of a
+  hosting or joining attempt. The macOS app declares its local network use. Still open: whether the missing Local Network
+  permission explains the "No route to host" errors of the 2026-12 playtest. See
+  [Connection messages and the log](solo-arena-plan.md#connection-messages-and-the-log).

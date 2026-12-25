@@ -286,6 +286,32 @@ For an automated localhost check, run `python3 tools/check_localhost_arena.py "$
 
 For a public internet playtest, use the same build and equivalent disc data on two physical computers on different networks. Run a match and rematch, switch hosts, and compare the `Arena reachability`, `arena_stats`, `arena_peer_stats`, and checkpoint logs from both computers. Remove any invitation lines before sharing CLI logs. Public internet reachability and behavior with physical routers remain to be verified.
 
+#### Connection messages and the log
+
+When no router port is open, the lobby still offers the public endpoint found by STUN and says why reaching it is uncertain. `src/net/arena_connect_status.*` picks the text from the errors of both mapping methods. UPnP and NAT-PMP can fail differently, so the result that proves most about the router wins.
+
+- **The game could not reach the local network.** The system refused to send with "no route to host" (`EHOSTUNREACH`) and the router gave no reply at all. miniupnpc prints a send error but returns only a generic socket error, so the port repeats the search once from its own socket to read the reason. On macOS the text points to **System Settings > Privacy & Security > Local Network**. A missing permission is the likely cause, but macOS has no general call to confirm it.
+- **The router did not answer.** The requests were sent and nothing came back, or only devices that are not routers replied.
+- **The router does not offer it, refused, or gave an unusable reply.** The router replied. The log has the code.
+- **The router has no public address.** A port was opened, but another router or the provider's network is in front of it.
+
+A guest can tell these cases apart with the current protocol.
+
+| The guest sees | Message |
+|---|---|
+| No ENet connection | The host did not respond |
+| The host closes the link before its handshake | Wrong or expired code, or a full or started lobby |
+| The host accepts the link and stays silent | The host may be busy with another player |
+| A different build or protocol version | Different versions of the game |
+| Different `ACTION.ELF` or `FILES.BIN` | Different game data |
+| The link closes after the guest is admitted | The host closed the lobby or the connection was lost |
+
+The host closes the link the same way for a wrong code and for a lobby that is no longer open. Telling them apart would need a reason in the disconnect message, so the guest's text names both.
+
+`nightfire.log` records each attempt as `Arena host +12.3s: ...` or `Arena join +12.3s: ...` lines, with the seconds since the attempt began. They cover the start, each stage, the mapping method or the reason it failed, whether STUN answered, guests connecting and being admitted, lobby expiry, cancellation, the error and stage of a failure, and the start of each round. These lines never contain invitations, tokens, or addresses. The `Arena reachability` line has the endpoints, as before.
+
+On macOS 15 and newer, sending to the router or to a multicast address needs the user's Local Network permission. `NSLocalNetworkUsageDescription` in `Info.plist` supplies the text of the request. Raw SSDP does not need `NSBonjourServices`, and macOS does not require the multicast entitlement. The system can refuse the first request while its alert is still open, so hosting again after allowing it can work. The permission follows the code signature, and an ad hoc signature has no stable identity, so a rebuilt or updated app may need the permission again. Programs started from Terminal are allowed automatically, which hides the problem in tests run there. See Apple's [TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy).
+
 ### Two-code UDP connectivity probe
 
 Build the standalone desktop probe with `cmake --build build --target nf_arena_probe`. It can run without the game data. It binds the ENet socket before STUN and keeps that socket through the code exchange, UDP probes, and reliable ENet handshake. It uses the existing compact code format. The return code carries the host's token and the guest's discovered endpoint.

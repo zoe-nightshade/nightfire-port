@@ -468,8 +468,10 @@ TEST(macos_app_log_copies_the_output) {
     const std::string home = nf::os::to_utf8(home_w);
     char arg0[] = "nf_tests";
     char arg1[] = "--teste";
-    char* argv[] = {arg0, arg1, nullptr};
-    const std::wstring path = nf::macos::start_app_log(dir.wstring(), "teste1", 2, argv);
+    char join[] = "--arena-join-code";
+    char code[] = "0108-1G9Z-ZZ00-8J42";
+    char* argv[] = {arg0, arg1, join, code, nullptr};
+    const std::wstring path = nf::macos::start_app_log(dir.wstring(), "teste1", 4, argv);
     CHECK(path == (dir / "nightfire.log").wstring());
     std::printf("  registro: linha da saida padrao\n");
     std::fprintf(stderr, "  registro: linha da saida de erro em %s/Library\n", home.c_str());
@@ -480,7 +482,8 @@ TEST(macos_app_log_copies_the_output) {
     CHECK(first.find("Nightfire PC ") == 0);
     CHECK(first.find("(build teste1)") != std::string::npos);
     CHECK(first.find("macOS: ") != std::string::npos && first.find("\nGPU: ") != std::string::npos);
-    CHECK(first.find("Arguments: --teste\n") != std::string::npos);
+    CHECK(first.find("Arguments: --teste --arena-join-code (hidden)\n") != std::string::npos);
+    CHECK(first.find(code) == std::string::npos);
     CHECK(first.find("  registro: linha da saida padrao\n") != std::string::npos);
     CHECK(first.find("  registro: linha da saida de erro em ~/Library\n") != std::string::npos);
     // A linha sem o fim não se mistura com a da outra saída (a ordem entre as duas saídas é a de quem a thread leu

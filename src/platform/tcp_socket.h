@@ -37,4 +37,11 @@ private:
     std::unique_ptr<State> state_;
 };
 
+// The last socket error on this thread, and whether it means "no route to host".
+int last_socket_error();
+bool host_unreachable(int error);
+// Sends one datagram from a new socket and returns the system error, or 0. The
+// interface address may be zero to use the default one.
+int udp_send_error(uint32_t interface_address, TcpEndpoint to, std::span<const uint8_t> bytes);
+
 }  // namespace nf
