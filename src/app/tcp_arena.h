@@ -68,6 +68,7 @@ struct ArenaLobbyUpdate {
     std::string status;
     std::string invitation;
     std::string same_computer_invitation;
+    std::string return_code;  // guest: the host did not answer, and needs this to reach it
     int connected = 0;
     int expected = 0;
     bool can_start = false;
@@ -82,6 +83,7 @@ struct ArenaConnectOptions {
     // The host picks the input delay from round trips measured in the lobby.
     bool measure_input_delay = false;
     bool test_natpmp_loopback = false;
+    bool test_punch_loopback = false;  // accept non-public endpoints in codes (CLI fixture only)
     std::optional<nf::TcpEndpoint> advertised;
     std::optional<arena_net::InviteToken> token;
     std::vector<std::string> stun_services{"stun.cloudflare.com:3478", "stun.l.google.com:19302"};
@@ -90,6 +92,8 @@ struct ArenaConnectOptions {
     std::shared_ptr<arena_net::ArenaAttemptLog> log;
     std::function<void(const ArenaLobbyUpdate&)> report;
     std::function<bool()> start_requested;
+    // Takes a return code the host pasted since the last call.
+    std::function<std::optional<std::string>()> take_return_code;
     std::function<std::optional<uint32_t>()> character_selection;
 };
 

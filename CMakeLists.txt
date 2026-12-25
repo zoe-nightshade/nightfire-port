@@ -757,6 +757,7 @@ if(NF_HEADLESS)
     set_source_files_properties(tests/test_macos.cpp PROPERTIES COMPILE_DEFINITIONS NF_TEST_SYSTEM_BACKENDS=0)
 else()
     set_source_files_properties(tests/test_macos.cpp PROPERTIES COMPILE_DEFINITIONS NF_TEST_SYSTEM_BACKENDS=1)
+    target_sources(nf_tests PRIVATE tests/test_arena_punch.cpp)
 endif()
 # Os testes das missões de carro (tests/test_driving_*.cpp) entram sozinhos.
 file(GLOB NF_DRV_TESTS CONFIGURE_DEPENDS tests/test_driving_*.cpp)
