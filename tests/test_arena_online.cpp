@@ -88,6 +88,45 @@ TEST(arena_stun_checks_response_size_transaction_and_xor_endpoint) {
     CHECK(!stun_binding_endpoint(response, transaction));
 }
 
+TEST(arena_return_codes_are_checked_against_the_lobby) {
+    const Invitation lobby{{0x01020304, 5000}, {1, 2, 3}};
+    const auto reason = [&](const std::string& code, bool allow_private = false) -> std::string {
+        try {
+            (void)decode_return_code(code, lobby, allow_private);
+            return {};
+        } catch (const std::runtime_error& error) {
+            return error.what();
+        }
+    };
+    const nf::TcpEndpoint guest{0x05060708, 6000};
+    auto code = encode_invitation({guest, lobby.token});
+    CHECK(decode_return_code(" " + code + "\n", lobby) == guest);
+    CHECK(reason(encode_invitation({guest, {1, 2, 4}})).find("different lobby") != std::string::npos);
+    CHECK(reason(encode_invitation(lobby)).find("your own invitation") != std::string::npos);
+    CHECK(reason("").find("not a complete return code") != std::string::npos);
+    code[0] = code[0] == '0' ? '1' : '0';
+    CHECK(reason(code).find("not a complete return code") != std::string::npos);
+    for (const uint32_t address : {0x7f000001u, 0x0a000001u, 0xc0a80102u, 0x64400001u}) {
+        const auto inside = encode_invitation({{address, 6000}, lobby.token});
+        CHECK(reason(inside).find("no public internet address") != std::string::npos);
+        CHECK(reason(inside, true).empty());
+    }
+}
+
+TEST(arena_return_path_reports_missing_and_disagreeing_public_endpoints) {
+    using Seen = std::vector<std::optional<nf::TcpEndpoint>>;
+    const nf::TcpEndpoint one{0x01020304, 5000}, other{0x01020304, 5001}, inside{0x0a000001, 5000};
+    CHECK(!choose_return_path(Seen{}).endpoint);
+    CHECK(!choose_return_path(Seen{std::nullopt, inside}).endpoint);
+    CHECK(choose_return_path(Seen{inside}, true).endpoint == inside);
+    const auto single = choose_return_path(Seen{std::nullopt, one});
+    CHECK(single.endpoint == one && single.replies == 1 && !single.endpoints_differ);
+    const auto same = choose_return_path(Seen{one, one});
+    CHECK(same.replies == 2 && !same.endpoints_differ);
+    const auto differ = choose_return_path(Seen{one, other});
+    CHECK(differ.endpoint == one && differ.endpoints_differ);
+}
+
 TEST(arena_online_ui_enables_start_after_lobby_readiness) {
     using namespace nf::ui;
     ArenaOnline menu;
@@ -120,6 +159,15 @@ TEST(arena_online_ui_enables_start_after_lobby_readiness) {
     CHECK(press(nf::key::Down) == ArenaOnline::Action::None);
     CHECK(press(nf::key::Down) == ArenaOnline::Action::None);
     CHECK(press(nf::key::Return) == ArenaOnline::Action::None);
+    menu.set_return({}, true);
+    CHECK(press(nf::key::Return) == ArenaOnline::Action::PasteReturn);
+    keys[nf::key::Control] = true;
+    CHECK(press('V') == ArenaOnline::Action::PasteReturn);
+    keys[nf::key::Control] = false;
+    menu.set_return({}, false);
+    CHECK(press(nf::key::Return) == ArenaOnline::Action::None);
+    CHECK(press(nf::key::Down) == ArenaOnline::Action::None);
+    CHECK(press(nf::key::Return) == ArenaOnline::Action::None);
     menu.update("All players are ready", internet, same_computer, L"2 / 2", true);
     CHECK(press(nf::key::Return) == ArenaOnline::Action::Start);
     CHECK(press(nf::key::Escape) == ArenaOnline::Action::Cancel);
@@ -127,6 +175,17 @@ TEST(arena_online_ui_enables_start_after_lobby_readiness) {
     CHECK(press(nf::key::Return) == ArenaOnline::Action::Paste);
     menu.set_code("3Z00-0024-HMH6-NWTY");
     CHECK(press(nf::key::Return) == ArenaOnline::Action::Connect);
+    menu.show(ArenaOnline::Page::Joining);
+    menu.set_return({}, false);
+    CHECK(press(nf::key::Return) == ArenaOnline::Action::Cancel);
+    menu.set_return(internet, false);
+    CHECK(press(nf::key::Return) == ArenaOnline::Action::CopyReturn);
+    CHECK(menu.return_code() == internet);
+    // Once the guest connects, the button is disabled in place and Cancel does not move.
+    menu.set_return({}, false);
+    CHECK(press(nf::key::Return) == ArenaOnline::Action::None);
+    CHECK(press(nf::key::Down) == ArenaOnline::Action::None);
+    CHECK(press(nf::key::Return) == ArenaOnline::Action::Cancel);
 }
 
 TEST(arena_port_mapping_failures_keep_the_strongest_evidence) {
@@ -154,7 +213,7 @@ TEST(arena_lobby_status_names_a_cause_only_with_evidence) {
     for (const auto failure : {None, Disabled, Cancelled, Error, NoAnswer, LocalNetworkUnreachable, Unsupported, Unusable, Refused}) {
         for (const bool mac : {false, true}) {
             const auto text = unmapped_lobby_status(failure, mac);
-            CHECK(has(text, "The code may still work."));
+            CHECK(has(text, "The code may still work.") && has(text, "return code"));
             CHECK(has(text, "Privacy & Security > Local Network") == (mac && failure == LocalNetworkUnreachable));
             CHECK(has(text, "did not answer") == (failure == NoAnswer));
             CHECK(has(text, "refused") == (failure == Refused));

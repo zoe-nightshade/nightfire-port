@@ -7,7 +7,7 @@ namespace nf::ui {
 class ArenaOnline {
 public:
     enum class Page { Closed, Entry, Join, Hosting, Joining, Error };
-    enum class Action { None, Back, Local, Host, Join, Paste, Connect, Copy, CopySameComputer, Start, Cancel, Character };
+    enum class Action { None, Back, Local, Host, Join, Paste, Connect, Copy, CopySameComputer, CopyReturn, PasteReturn, Start, Cancel, Character };
 
     void show(Page page);
     bool active() const { return page_ != Page::Closed; }
@@ -18,7 +18,10 @@ public:
     void set_code(std::string code);
     void update(std::string status, std::string invitation, std::string same_computer_invitation,
                 std::wstring details, bool ready);
+    // Guest: the code to send back to the host. Host: whether it can take one.
+    void set_return(std::string code, bool accepts);
     const std::string& code() const { return code_; }
+    const std::string& return_code() const { return return_code_; }
     const std::string& invitation() const { return invitation_; }
     const std::string& same_computer_invitation() const { return same_computer_invitation_; }
 
@@ -35,7 +38,9 @@ private:
     int focus_ = 0;
     bool paste_down_ = false;
     bool ready_ = false;
-    std::string code_, status_, invitation_, same_computer_invitation_;
+    bool accepts_return_ = false;
+    bool returning_ = false;
+    std::string code_, status_, invitation_, same_computer_invitation_, return_code_;
     std::wstring details_;
 };
 
