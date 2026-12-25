@@ -48,7 +48,7 @@ using Handle = int;
 constexpr Handle kInvalid = -1;
 using SockLen = socklen_t;
 int socket_error() { return errno; }
-bool disconnected(int error) { return error == ECONNRESET || error == EPIPE; }
+bool disconnected(int error) { return error == ECONNRESET || error == ECONNABORTED || error == EPIPE; }
 bool waitable(int error) { return error == EAGAIN || error == EWOULDBLOCK || error == EINPROGRESS || error == EINTR; }
 void close_socket(Handle s) { close(s); }
 void nonblocking(Handle s) {
@@ -169,24 +169,22 @@ TcpSocket::TcpSocket(std::unique_ptr<State> state) : state_(std::move(state)) {
 TcpSocket::~TcpSocket() = default;
 
 struct TcpListener::State {
-    TcpEndpoint endpoint;
     Socket listener;
-    explicit State(TcpEndpoint address) : endpoint(address), listener(listen_for_peers(address)) {}
+    explicit State(TcpEndpoint endpoint) : listener(listen_for_peers(endpoint)) {}
 };
 
 TcpListener::TcpListener(TcpEndpoint endpoint) : state_(std::make_unique<State>(endpoint)) {}
 TcpListener::~TcpListener() = default;
 
-std::unique_ptr<TcpSocket> TcpListener::accept(Clock::time_point deadline) {
-    const Handle listener = state_->listener.get();
-    while (socket_wait(listener, false, deadline)) {
-        const Handle peer = ::accept(listener, nullptr, nullptr);
-        if (peer != kInvalid) {
-            return std::unique_ptr<TcpSocket>(new TcpSocket(std::make_unique<TcpSocket::State>(Socket(peer))));
-        }
-        if (!waitable(socket_error())) throw std::runtime_error("Cannot accept Arena peer.");
+std::unique_ptr<TcpSocket> TcpListener::try_accept() {
+    const Handle peer = ::accept(state_->listener.get(), nullptr, nullptr);
+    if (peer != kInvalid) {
+        return std::unique_ptr<TcpSocket>(new TcpSocket(std::make_unique<TcpSocket::State>(Socket(peer))));
     }
-    throw std::runtime_error("Timed out waiting for Arena players on " + state_->endpoint.text() + ".");
+    // A client can give up while it is still in the queue.
+    const int error = socket_error();
+    if (waitable(error) || disconnected(error)) return nullptr;
+    throw std::runtime_error("Cannot accept Arena peer.");
 }
 
 bool TcpSocket::wait_for(bool write, Clock::time_point deadline) {

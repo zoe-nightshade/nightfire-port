@@ -30,7 +30,8 @@ class TcpListener {
 public:
     explicit TcpListener(TcpEndpoint endpoint);
     ~TcpListener();
-    std::unique_ptr<TcpSocket> accept(std::chrono::steady_clock::time_point deadline);
+    // Null if no connection is waiting.
+    std::unique_ptr<TcpSocket> try_accept();
 
 private:
     struct State;
