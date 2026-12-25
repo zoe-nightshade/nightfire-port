@@ -44,6 +44,7 @@
 #include "engine/gamestate.h"
 #include "engine/hashtable.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/npc.h"
 #include "engine/parsemap.h"
 #include "engine/player.h"
@@ -64,14 +65,8 @@ namespace {
 constexpr float kPi = 3.1415927f;
 constexpr float kRadToDeg = 57.29578f;
 
-uint32_t mp_word(uint32_t offset) {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + offset, 4);
-    return v;
-}
-bool bots_on() { return mp_word(0x184) != 0; }
 // Modos de objetivo do multijogador (proteção e demolição): o alvo fica 1,75 m acima do objeto.
-bool objective_mode() { return mp_word(0x1a4) == 0x20000080u || mp_word(0x1a4) == 0x20000040u; }
+bool objective_mode() { return mp_u32(kMpScenario) == 0x20000080u || mp_u32(kMpScenario) == 0x20000040u; }
 
 Drone_tag* drone_of(obj_tag* obj) { return static_cast<Drone_tag*>(obj->data); }
 
@@ -1211,7 +1206,7 @@ uint32_t find_opponent_bots(Drone_tag* drone) {
         }
     }
     obj_tag* goal = nullptr;
-    const uint32_t mode = mp_word(0x1a4);
+    const uint32_t mode = mp_u32(kMpScenario);
     obj_tag* ext = nullptr;
     bool has_ext = false;
     if (mode == 0x20000080u && team == 0) {

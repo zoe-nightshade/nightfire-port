@@ -15,6 +15,7 @@
 #include "engine/menu_dossier.h"
 #include "engine/menu_frontend.h"
 #include "engine/mission.h"
+#include "engine/mp_settings.h"
 #include "engine/player_stats.h"
 #include "engine/raw_access.h"
 #include "engine/resetmap.h"
@@ -107,8 +108,6 @@ std::vector<MmItem> rows_of(M_LISTBOX* l, bool collapse) {
 }
 
 int selected_index(M_LISTBOX* l) { return l != nullptr ? List_SendMessage(l, 0x34, 0, 0) : 0; }
-
-bool multiplayer() { return rd32(MPSettings + 0x180) != 0; }
 
 int16_t player_of(const M_MANAGER* m) { return m->player < 0 || m->player > 3 ? 0 : m->player; }
 

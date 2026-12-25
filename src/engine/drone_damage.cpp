@@ -36,6 +36,7 @@
 #include "engine/door.h"
 #include "engine/drone.h"
 #include "engine/fptoui.h"
+#include "engine/mp_settings.h"
 #include "engine/solo_arena.h"
 #include "engine/arena_bots.h"
 #include "engine/drone_stubs.h"
@@ -65,18 +66,6 @@ float DroneArmour_Jacket = 1.0f;
 float DroneArmour_Vest = 1.0f;
 
 namespace {
-
-bool bots_on() {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + 0x184, 4);
-    return v != 0;
-}
-
-uint32_t mp_word(uint32_t offset) {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + offset, 4);
-    return v;
-}
 
 const uint8_t* bot_of(const Drone_tag* d) { return static_cast<const uint8_t*>(d->bot); }
 
@@ -304,7 +293,7 @@ void NDrone2_DealWithObjHit(obj_tag* obj, Drone_tag* d, HITDATA_tag* hit) {
             hurt = shooter != d->obj;
         } else if (bots_on()) {
             if (static_cast<uint8_t>(shooter->type - 2) < 2) {
-                if (mp_word(0x198) != 0 || !MP_areObjectsOnSameTeam(shooter, d->obj)) hurt = true;
+                if (mp_u32(kMpFriendlyFire) != 0 || !MP_areObjectsOnSameTeam(shooter, d->obj)) hurt = true;
             } else {
                 hurt = true;
             }
@@ -480,7 +469,7 @@ void NDrone2_DoHitEffects(DCVars_tag* dcv, HITDATA_tag* hit, float mul) {
                 set_hit_damage(hit, hit_damage(hit) * 1.25f);
             }
         }
-        if (mp_word(0x1a4) == 0x400 && MP_IsAssasin(b->from) && MP_IsTarget(obj)) {
+        if (mp_u32(kMpScenario) == 0x400 && MP_IsAssasin(b->from) && MP_IsTarget(obj)) {
             const uint16_t joint = hit->unknown_52;
             if (joint != 0 && joint < 5) {
                 const float a = ATAN2_APPROX(hit->dir.x, hit->dir.z);

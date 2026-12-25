@@ -27,6 +27,7 @@
 #include "engine/hashtable.h"
 #include "engine/memory.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/player.h"
 #include "engine/resetmap.h"
 #include "engine/solo_arena.h"
@@ -1704,8 +1705,7 @@ void AnimFrameResolve(obj_tag* obj, void* state) {
     overlay(0x4000, false);
     if (resolved) {
         anim->root_height = root.y + anim->root_offset;
-        uint32_t mp;
-        std::memcpy(&mp, MPSettings + 0x180, 4);
+        const uint32_t mp = mp_u32(kMpMultiplayer);
         if ((anim->anim_flags & 0x400) == 0 && mp != 0) anim->root_height = (root.y + anim->root_offset) * 0.8627321f;
         AnimListBuild(obj, 1, 0, nullptr, 1);
         int32_t rot = -1;
@@ -2216,8 +2216,7 @@ void AnimObjectAimAt(obj_tag* obj, void* state, quaternion_tag* world, MATRIX* b
     if ((flags & 0x100u) != 0) mode |= 2u;
     const int32_t datum = AnimDatumGetWeaponInfo(obj, nullptr, nullptr, nullptr);
     if (datum < 0) return;
-    uint32_t mp;
-    std::memcpy(&mp, MPSettings + 0x180, 4);
+    const uint32_t mp = mp_u32(kMpMultiplayer);
     if (mp != 0 && weapon_data[int32_t(anim_of(obj)->weapon) * 0x10c + 0x84] == 0) return;
     uint32_t base = uint32_t(datum);
     int32_t flag = 3;
@@ -2664,8 +2663,7 @@ const uint32_t AnimSet_SMGCrouch[] = {0x60009ad, 0x60009aa, 0x60009aa, 0, 0x6000
 // Tipo de arma para os conjuntos: no modo história sempre 999 (rifle do Bond); no multijogador o
 // byte 0x84 da arma.
 uint32_t player_set_kind(obj_tag* obj) {
-    uint32_t mp;
-    std::memcpy(&mp, MPSettings + 0x180, 4);
+    const uint32_t mp = mp_u32(kMpMultiplayer);
     if (mp == 0) return 999;
     return weapon_data[int32_t(anim_of(obj)->weapon) * 0x10c + 0x84];
 }
@@ -2902,8 +2900,7 @@ void AnimSetUpdate(obj_tag* obj, ANIMSET_tag* set, float speed, float forward, f
             set->idle_time = uint16_t((Rand_Random() & 0x3ff) + 0xff);
         }
     }
-    uint32_t mp;
-    std::memcpy(&mp, MPSettings + 0x180, 4);
+    const uint32_t mp = mp_u32(kMpMultiplayer);
     if (mp == 0) return;
     const float ratio = side / side_max;
     const float angle = nf::fm::atan2(ratio, std::fabs(forward / max_speed));
@@ -2970,8 +2967,7 @@ namespace {
 // As transições de agachar: o script da arma (3 no modo história) a 4 quadros por tick.
 void player_transition(obj_tag* obj, const uint32_t scripts[7]) {
     uint32_t kind = 3;
-    uint32_t mp;
-    std::memcpy(&mp, MPSettings + 0x180, 4);
+    const uint32_t mp = mp_u32(kMpMultiplayer);
     if (mp != 0) kind = weapon_data[int32_t(anim_of(obj)->weapon) * 0x10c + 0x84];
     const uint32_t script = (1 <= kind && kind <= 6) ? scripts[kind] : scripts[0];
     ANIMSCRIPT_tag* s = AnimScriptAdd(obj, script);

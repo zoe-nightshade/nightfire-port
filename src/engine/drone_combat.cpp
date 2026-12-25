@@ -67,6 +67,7 @@
 #include "engine/gameflow.h"
 #include "engine/gamestate.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/npc.h"
 #include "engine/parsemap.h"
 #include "engine/player.h"
@@ -82,12 +83,6 @@ namespace {
 
 constexpr float kHalfPi = 1.5707964f;
 constexpr float kPi = 3.1415927f;
-
-bool bots_on() {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + 0x184, 4);
-    return v != 0;
-}
 
 uint32_t set_state(DCVars_tag* dcv, uint32_t state) { return Drone_SM_SetState(dcv->sm, state, 0); }
 

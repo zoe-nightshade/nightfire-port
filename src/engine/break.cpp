@@ -18,6 +18,7 @@
 #include "engine/lights.h"
 #include "engine/memory.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/npc.h"
 #include "engine/parsemap.h"
 #include "engine/player.h"
@@ -36,12 +37,6 @@ BreakGuards g_break_guards;
 BreakStats g_break_stats;
 
 namespace {
-
-uint32_t mp_word(uint32_t offset) {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + offset, 4);
-    return v;
-}
 
 // Divisão do FPU do EE: por zero dá +-FLT_MAX (sinal de a xor b), não infinito.
 float ps2_div(float a, float b) {
@@ -361,7 +356,7 @@ void Drone_BrokenObject(obj_tag*, HITDATA_tag* hit) {
 obj_tag* Destroy_Create(_VECTOR* pos, _VECTOR* rot, level_tag* level, celglist_tag* glist, celglist_tag* next_glist) {
     if (ResetMap_IsSoloArena()) {
         if (!nf::solo_arena::rules().explosive_scenery) return nullptr;
-    } else if (mp_word(0x180) != 0 && mp_word(0x1d4) == 0) {
+    } else if (multiplayer() && mp_u32(kMpExplosiveScenery) == 0) {
         return nullptr;
     }
     obj_tag* obj = control_create_object(0x18, pos, rot, nullptr);

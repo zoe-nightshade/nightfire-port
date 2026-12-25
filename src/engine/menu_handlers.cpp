@@ -33,6 +33,7 @@
 #include "engine/menu_value.h"
 #include "engine/mission.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/player.h"
 #include "engine/player_weapon.h"
 #include "engine/raw_access.h"
@@ -56,8 +57,6 @@ namespace {
 M_MANAGER* mgr(uint8_t index) { return &menu_manager[index]; }
 
 uint64_t* bonus_of(uint8_t player) { return reinterpret_cast<uint64_t*>(menu_bonus) + player; }
-
-uint32_t mp_on() { return rd32(MPSettings + 0x180); }
 
 // Rótulo de texto como ponteiro (Txt_BindLabel) para as mensagens.
 int32_t txt(uint32_t label) { return val(Txt_BindLabel(label, 0)); }
@@ -126,7 +125,7 @@ int32_t P_PAUSE_Handler(uint8_t index, M_CONTROL*, uint32_t, uint32_t message, i
     if (message == 0x50) {
         if (Menu_UpdateOptionBox(nullptr) != 0) __Menu_SendEx(index, 0x10000028, 8, 0x2b, 0, 0);
     } else if (message == 0x4c) {
-        if (mp_on() != 0) {
+        if (multiplayer()) {
             __Menu_SendEx(index, 0x10000028, 1, 0x2b, 1, 0);
             M_CONTROL* b0 = ptr<M_CONTROL>(__Menu_SendEx(index, 0x10000028, 0, 0x39, 0, 0));
             M_CONTROL* b3 = ptr<M_CONTROL>(__Menu_SendEx(index, 0x10000028, 3, 0x39, 0, 0));
@@ -218,7 +217,7 @@ int32_t C_GCPAUSE_Handler(uint8_t index, M_CONTROL* c, uint32_t, uint32_t messag
                     const uint32_t level = ResetMap_IsSoloArena() ? GameState.level_file : Mission_BaseMapHCode();
                     ResetMap_LevelToLoad(level, 0, 1);
                 } else {
-                    GameState.menu_page = ResetMap_IsSoloArena() ? 0x40000002 : (mp_on() == 0 ? 0x4000001c : 0x40000033);
+                    GameState.menu_page = ResetMap_IsSoloArena() ? 0x40000002 : (!multiplayer() ? 0x4000001c : 0x40000033);
                     ResetMap_LevelToLoad(0x7000048, 0, 0);
                 }
                 SFXFadeDown(1);
@@ -317,7 +316,7 @@ int32_t C_GCPAUSE_Handler(uint8_t index, M_CONTROL* c, uint32_t, uint32_t messag
             tail_value = txt(inverted ? 0x206 : 0x3bd);
         } else if (tag == 4) {
             __Menu_Send(index, 0x1000006f, 0x18, txt(0x205), 0);
-            if (mp_on() != 0) {
+            if (multiplayer()) {
                 // Placar do multijogador (Menu_GetMPScore é um stub: o multijogador não foi portado).
                 __Menu_SendEx(index, 0x10000028, 8, 0x75, 100, 0);
                 __Menu_SendEx(index, 0x10000028, 8, 0x2b, 2, 0);

@@ -9,6 +9,7 @@
 #include "engine/break.h"
 #include "engine/memory.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/parsemap.h"
 #include "engine/resetmap.h"
 #include "engine/solo_arena.h"
@@ -50,12 +51,6 @@ namespace {
 
 int16_t p16(const level_tag* level, int k) { return static_cast<int16_t>(level->params[k]); }
 uint8_t p8(const level_tag* level, int k) { return static_cast<uint8_t>(level->params[k]); }
-
-bool multiplayer() {
-    uint32_t mp;
-    std::memcpy(&mp, MPSettings + 0x180, 4);
-    return mp != 0;
-}
 
 }  // namespace
 

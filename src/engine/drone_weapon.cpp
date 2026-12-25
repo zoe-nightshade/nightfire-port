@@ -59,6 +59,7 @@
 #include "engine/door.h"
 #include "engine/drone.h"
 #include "engine/fptoui.h"
+#include "engine/mp_settings.h"
 #include "engine/solo_arena.h"
 #include "engine/arena_bots.h"
 #include "engine/drone_stubs.h"
@@ -84,13 +85,6 @@ uint32_t g_drone_weapon_guards = 0;
 namespace {
 
 constexpr float kHalfPi = 1.5707964f;
-
-uint32_t mp_word(uint32_t offset) {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + offset, 4);
-    return v;
-}
-bool bots_on() { return mp_word(0x184) != 0; }
 
 template <class T>
 T rd(const void* base, uint32_t offset) {

@@ -20,6 +20,7 @@
 #include "engine/gamestate.h"
 #include "engine/menu.h"
 #include "engine/mission.h"
+#include "engine/mp_settings.h"
 #include "engine/player.h"
 #include "engine/resetmap.h"
 #include "platform/compiler.h"
@@ -38,12 +39,6 @@ PlayerStatsGuards g_player_stats_guards;
 NF_FENV_ACCESS_ON
 
 namespace {
-
-uint32_t mp_on() {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + 0x180, 4);
-    return v;
-}
 
 // Os pontos de uma linha: trunca e soma 1 se sobrou 1e-5 ou mais (um "teto" com tolerância).
 float ceil_points(float f) {
@@ -101,7 +96,7 @@ void PlrStat_ResetForMission() {
 // [decomp] 0x001993e0 PlrStat_OkToUpdate
 // As estatísticas (e a vida) só mudam com a missão em andamento ou no multijogador.
 bool PlrStat_OkToUpdate() {
-    if (mp_on() != 0) return true;
+    if (multiplayer()) return true;
     const int32_t status = Mission_Status();
     return status < 2 && 0 <= status;
 }

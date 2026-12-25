@@ -46,6 +46,7 @@
 #include "engine/game.h"
 #include "engine/gameflow.h"
 #include "engine/gamestate.h"
+#include "engine/mp_settings.h"
 #include "engine/npc.h"
 #include "engine/object.h"
 #include "engine/parsemap.h"
@@ -61,18 +62,6 @@ _VECTOR DroneReachCheckPos;
 namespace {
 
 constexpr float kHalfPi = 1.5707964f;
-
-bool bots_on() {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + 0x184, 4);
-    return v != 0;
-}
-
-uint32_t mp_word(uint32_t offset) {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + offset, 4);
-    return v;
-}
 
 uint32_t bot_word(const Drone_tag* d, uint32_t offset) {
     uint32_t v;
@@ -303,7 +292,7 @@ void NDrone2_Steer(DCVars_tag* dcv, float angle) {
         if (pl != nullptr) avoid_player(pl);
     } else {
         NDrone2_Player();  // (o resultado não é usado)
-        for (uint32_t i = 0; i < mp_word(0x1ac); ++i) {
+        for (uint32_t i = 0; i < mp_u32(kMpPlayers); ++i) {
             obj_tag* pl;
             pl = nf::p32_load<obj_tag>(MPGame + 0x1c + i * 0x30);
             if (pl != nullptr) avoid_player(pl);

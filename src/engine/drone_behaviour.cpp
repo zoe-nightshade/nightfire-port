@@ -20,6 +20,7 @@
 #include "engine/gameflow.h"
 #include "engine/gamestate.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/npc.h"
 #include "engine/pickup.h"
 #include "engine/player_weapon.h"
@@ -28,12 +29,6 @@
 #include "engine/view.h"
 
 namespace {
-
-bool bots_on() {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + 0x184, 4);
-    return v != 0;
-}
 
 template <class T>
 T& music(uint32_t offset) {

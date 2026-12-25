@@ -44,6 +44,7 @@
 #include "engine/input.h"
 #include "engine/modules.h"
 #include "engine/mini_vehicle.h"
+#include "engine/mp_settings.h"
 #include "engine/object.h"
 #include "engine/parsemap.h"
 #include "engine/pickup.h"
@@ -121,11 +122,6 @@ float weapon_float(int8_t weapon, uint32_t offset) {
 uint32_t weapon_u32(int8_t weapon, uint32_t offset) {
     uint32_t v;
     std::memcpy(&v, weapon_data + int32_t(weapon) * 0x10c + int32_t(offset), 4);
-    return v;
-}
-uint32_t mp_flag(uint32_t offset) {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + offset, 4);
     return v;
 }
 // Os subestados em que Player_Move anda e vira (o mesmo teste do começo dela).
@@ -263,7 +259,7 @@ obj_tag* Player_Init(int16_t index, _VECTOR* pos, _VECTOR* rot, level_tag* level
     build_LinkToRoom(obj, 0, glb_world);
     int32_t punch = 0;
     uint32_t skin = 0x5000007;
-    if (mp_flag(0x180) == 0) {
+    if (!multiplayer()) {
         switch (GameState.level_file) {
             case 0x7000001:
             case 0x7000002:
@@ -314,7 +310,7 @@ obj_tag* Player_Init(int16_t index, _VECTOR* pos, _VECTOR* rot, level_tag* level
     b->unknown_8bc = 1.0f;
     if (ResetMap_IsSoloArena()) {
         health = float(nf::solo_arena::rules().roster[index].health);
-    } else if (mp_flag(0x180) != 0) {
+    } else if (multiplayer()) {
         int32_t bonus;
         std::memcpy(&bonus, MPSettings + b->player * 0x30 + 0x2c, 4);
         health = float(bonus) + 100.0f;
@@ -345,7 +341,7 @@ obj_tag* Player_Init(int16_t index, _VECTOR* pos, _VECTOR* rot, level_tag* level
     WldGravity.x = 0.0f;
     WldGravity.y = -9.8f;
     WldGravity.z = 0.0f;
-    if (mp_flag(0x180) != 0) {
+    if (multiplayer()) {
         Player_StandAtNewPosition(obj, &obj->pos, &obj->rot, 0);
         AnimScriptAdd(obj, 0x60001d4);
     } else {
@@ -434,7 +430,7 @@ void Player_StandAtNewPosition(obj_tag* obj, _VECTOR* pos, _VECTOR* rot, uint16_
     viewer_tag* v = glb_viewer[b->player];
     v->cel = nullptr;
     Camera_Set(v, &v->pos, &v->rot);
-    if (mp_flag(0x180) != 0) AnimObjectSetAiming(obj, &b->muzzle, 1000.0f, 0.2f, 0, 5);
+    if (multiplayer()) AnimObjectSetAiming(obj, &b->muzzle, 1000.0f, 0.2f, 0, 5);
     obj->mode |= 0x20;
 }
 
@@ -603,7 +599,7 @@ bool death_panel_on(const BLData* b) {
 // ignora o fogo amigo quando ele está desligado, avisando os dois uma vez a cada 3 s.
 bool MP_RegisterBulletHit(int16_t player, obj_tag* shooter, float health) {
     (void)health;
-    if (mp_flag(0x180) == 0) return true;
+    if (!multiplayer()) return true;
     if (shooter == nullptr) return false;
     const uint8_t type = shooter->type;
     int32_t who = -1;
@@ -615,10 +611,10 @@ bool MP_RegisterBulletHit(int16_t player, obj_tag* shooter, float health) {
     if (who < 0) return false;
     const int32_t me = int32_t(uint16_t(player));
     set_mp_game_i16(me, 0x20, int16_t(who));
-    if (mp_flag(0x18c) == 0) return true;
-    if (mp_flag(0x20 + uint32_t(me) * 0x30) != mp_flag(0x20 + uint32_t(who) * 0x30)) return true;
+    if (mp_u32(kMpTeams) == 0) return true;
+    if (mp_u32(0x20 + uint32_t(me) * 0x30) != mp_u32(0x20 + uint32_t(who) * 0x30)) return true;
     if (who == me) return true;
-    if (mp_flag(0x198) == 0) return false;
+    if (mp_u32(kMpFriendlyFire) == 0) return false;
     if (mp_game_i16(me, 0x22) != 0) return true;
     char* text = Txt_GetStringFromHeap(0);
     const char* format = Txt_BindLabel(0x2000029, 0);
@@ -637,7 +633,7 @@ bool MP_RegisterBulletHit(int16_t player, obj_tag* shooter, float health) {
 
 float Player_MultiplayerDamage(float damage, int16_t location) {
     if (location != -1) damage = damage * Plr_DMod_Multi;
-    if (ResetMap_IsSoloArena() ? nf::solo_arena::rules().location_damage : mp_flag(0x1c8) != 0) {
+    if (ResetMap_IsSoloArena() ? nf::solo_arena::rules().location_damage : mp_u32(kMpLocationDamage) != 0) {
         switch (int16_t(location - 5)) {
             case 0:
                 damage = damage * Plr_DMod_Head;
@@ -662,7 +658,7 @@ float Player_MultiplayerDamage(float damage, int16_t location) {
                 break;
         }
     }
-    if (ResetMap_IsSoloArena() ? nf::solo_arena::rules().professional : mp_flag(0x1bc) != 0) damage *= 3.0f;
+    if (ResetMap_IsSoloArena() ? nf::solo_arena::rules().professional : mp_u32(kMpProfessional) != 0) damage *= 3.0f;
     return damage;
 }
 
@@ -675,9 +671,9 @@ void Player_HandlePain(obj_tag* obj, BLData* b, float damage, uint16_t type, int
     if (switch_channels[0x5f] != 0 || nf::solo_arena::finished()) return;
     if (b->health <= 0.0f) return;
     if (damage <= 0.0f) return;
-    if (mp_flag(0x184) != 0 && GameFlow_GetState() != GF_WAIT_START) return;
+    if (mp_u32(kMpUnknown184) != 0 && GameFlow_GetState() != GF_WAIT_START) return;
     b->unknown_8bc = 1.0f;
-    if (mp_flag(0x180) == 0) {
+    if (!multiplayer()) {
         const uint32_t difficulty = GameState.difficulty;
         if (difficulty == 2) {
             damage = damage * Plr_DMod_Normal;
@@ -698,7 +694,7 @@ void Player_HandlePain(obj_tag* obj, BLData* b, float damage, uint16_t type, int
         case 5:
         case 6:
         case 7:
-            if (mp_flag(0x184) != 0) set_mp_game_i16(b->player, 0x20, -2);
+            if (mp_u32(kMpUnknown184) != 0) set_mp_game_i16(b->player, 0x20, -2);
             [[fallthrough]];
         case 1:
         case 2:
@@ -754,7 +750,7 @@ uint32_t Player_CheckForDeath(obj_tag* obj, uint32_t type) {
     Car_PlayerHasDied(obj);
     GunImp_PlayerHasDied(obj);
     GT_PlayerHasDied(obj);
-    if (mp_flag(0x180) == 0) {
+    if (!multiplayer()) {
         switch_channels[0x5e] = 1;
         Music_Event(6, 1);
     } else if (weapon_u32(int8_t(weapon), 0x80) != 0 && b->gun != nullptr) {
@@ -774,7 +770,7 @@ uint32_t Player_CheckForDeath(obj_tag* obj, uint32_t type) {
     Player_SetCamMode(b, 0);
     Player_SetHealth(b, 0.0f);
     obj->state = 2;
-    if (mp_flag(0x180) != 0) {
+    if (multiplayer()) {
         char* text = Txt_GetStringFromHeap(0);
         const int32_t me = b->player;
         const int by = ResetMap_IsSoloArena() ? nf::solo_arena::lethal_attacker(me) : mp_game_i16(me, 0x20);
@@ -809,7 +805,7 @@ void Player_HandleDeath(obj_tag* obj) {
         obj->rot.y = obj->rot.y + 0.001f;
         obj->rot.z = obj->rot.z + 0.001f;
     }
-    if (mp_flag(0x180) == 0) {
+    if (!multiplayer()) {
         if (!PlrStat_OkToUpdate()) return;
         if (!death_panel_on(b)) {
             HUD_DisableAll(b);
@@ -823,10 +819,10 @@ void Player_HandleDeath(obj_tag* obj) {
     if (!death_panel_on(b)) HUD_Enable(b->hud, 0xc, 1, 0);
     if (ResetMap_IsSoloArena()) return;
     if (uint32_t(FRAME_RATE_INT * 5) <= GameState.frame - obj->created) {
-        if (mp_flag(0x1a4) == 0x10) {
+        if (mp_u32(kMpScenario) == 0x10) {
             int32_t lives_used;
             std::memcpy(&lives_used, MPGame + Control_Plr2Ind(obj) * 0x30 + 8, 4);
-            if (int32_t(mp_flag(0x19c)) <= lives_used) return;
+            if (int32_t(mp_u32(0x19c)) <= lives_used) return;
         }
         if (int16_t(obj->state) != 3) MP_ReSpawn(obj, int16_t(b->player));
     }
@@ -882,7 +878,7 @@ void Player_Update(obj_tag* obj) {
         Vec_Zero(&b->rot_vel);
         if (b->traverse_wait != 0) --b->traverse_wait;
         if (b->unknown_953 != 0) --b->unknown_953;
-        if (mp_flag(0x180) == 0 && Input_Action(3, kActScanMode, kActionPressed) != 0) {
+        if (!multiplayer() && Input_Action(3, kActScanMode, kActionPressed) != 0) {
             debug_scanmode ^= 1;
             if (debug_scanmode == 0) {
                 _VECTOR dir;
@@ -1047,7 +1043,7 @@ void Player_Update(obj_tag* obj) {
     Player_InShadow(b, obj);
     if (b->fade_left != 0.0f) b->fade_left -= 1.0f;
     if (b->fade_time != 0.0f) {
-        if (mp_flag(0x180) == 0) GlobalBlur = b->blur;
+        if (!multiplayer()) GlobalBlur = b->blur;
         if (b->fade_time * 0.5f < b->fade_left) {
             Camera_SetFade(uint16_t(b->player), -100000.0f, 0xffffff00u | b->blur, 0);
         } else {
@@ -1541,7 +1537,7 @@ bool Player_InWater(BLData* b, obj_tag* obj) {
     ANIMOBJ_tag* anim = anim_of(obj);
     if (obj->pos.y - 0.3f < obj->cel->water_y) {
         anim->flags |= 0x100;
-        if (mp_flag(0x180) != 0) return obj->unknown_f6 == kPlrSwim;
+        if (multiplayer()) return obj->unknown_f6 == kPlrSwim;
         if (obj->state != 2) {
             Player_ChangeSubState(obj, kPlrSwim);
             b->jump = 0;
@@ -2076,7 +2072,7 @@ uint32_t Player_DealWithObjHit(obj_tag* obj, BLData* b, HITDATA_tag* hit) {
         hit_damage *= k;
         std::memcpy(&hit->unknown_08, &hit_damage, 4);
     };
-    if (mp_flag(0x184) != 0) {
+    if (mp_u32(kMpUnknown184) != 0) {
         if (3 < Control_Plr2Ind(shooter) && shooter != nullptr) {
             const int16_t weapon = read16(info);
             uint8_t* drone;
@@ -2088,7 +2084,7 @@ uint32_t Player_DealWithObjHit(obj_tag* obj, BLData* b, HITDATA_tag* hit) {
                 scale_damage(1.25f);
             }
         }
-        if (mp_flag(0x1a4) == 0x400 && MP_IsAssasin(shooter) && MP_IsTarget(obj)) {
+        if (mp_u32(kMpScenario) == 0x400 && MP_IsAssasin(shooter) && MP_IsTarget(obj)) {
             if (kind != 0 && kind < 5) {
                 const float a = ATAN2_APPROX(hit->dir.x, hit->dir.z);
                 const float diff = Vec_AngleDifference(a, obj->rot.y);
@@ -2129,7 +2125,7 @@ uint32_t Player_DealWithObjHit(obj_tag* obj, BLData* b, HITDATA_tag* hit) {
     if ((info_flags & 0x180) == 0) Sound_Play(special ? 0x600 : 0x412, 100.0f, 0, 0);
     uint16_t push;
     std::memcpy(&push, info + 0x10, 2);
-    if (mp_flag(0x180) == 0 && (push & 1) != 0) {
+    if (!multiplayer() && (push & 1) != 0) {
         const int16_t weapon = read16(info + 2);
         if (weapon == 0x65) b->turn_kick = -0.1f;
         if (weapon == 0x66) b->turn_kick = 0.1f;

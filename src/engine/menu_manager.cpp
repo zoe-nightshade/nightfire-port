@@ -27,6 +27,7 @@
 #include "engine/memory.h"
 #include "engine/menu_value.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/resetmap.h"
 #include "engine/script.h"
 #include "engine/solo_arena.h"
@@ -70,12 +71,6 @@ uint16_t get_word(uint8_t** p) {
     return v;
 }
 uint8_t get_byte(uint8_t** p) { return *(*p)++; }
-
-uint32_t mp_word(uint32_t offset) {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + offset, 4);
-    return v;
-}
 
 M_PAGE* first_page(M_MANAGER* m) { return static_cast<M_PAGE*>(ll_first(m->pages)); }
 M_PAGE* next_page(M_PAGE* p) {
@@ -950,7 +945,7 @@ void MenuManager_Monitor() {
         return;
     }
     if (0 < --counter_152) return;
-    const uint32_t players = mp_word(0x1ac);
+    const uint32_t players = mp_u32(kMpPlayers);
     // Na arena o controle físico 0 pertence ao participante apresentado, que pode estar em outro slot.
     const auto connected = [](uint32_t i) {
         const int player = ResetMap_IsSoloArena() && i == 0 ? nf::solo_arena::local_human() : int(i);

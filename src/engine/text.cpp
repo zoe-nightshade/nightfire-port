@@ -25,6 +25,7 @@
 #include "engine/gameflow.h"
 #include "engine/memory.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/player.h"
 #include "engine/resetmap.h"
 #include "engine/script.h"
@@ -231,9 +232,7 @@ void Text_AddMsg(int8_t player, uint8_t priority, int32_t type, char* text, uint
         const viewer_tag* scene = glb_viewer[4];
         if ((scene == nullptr || scene->active == 0) && psiMovieFinished()) type = 5;
     }
-    uint32_t multiplayer;
-    std::memcpy(&multiplayer, MPSettings + 0x180, 4);
-    if (multiplayer != 0) {
+    if (multiplayer()) {
         if (type == 6) type = 1;
         if (player != -1 && player < 4 && type == 1) {
             int32_t n = 0;

@@ -19,17 +19,12 @@
 #include "engine/drone_stubs.h"
 #include "engine/gameflow.h"
 #include "engine/gamestate.h"
+#include "engine/mp_settings.h"
 #include "engine/resetmap.h"
 #include "engine/vecmath.h"
 #include "engine/view.h"
 
 namespace {
-
-bool bots_on() {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + 0x184, 4);
-    return v != 0;
-}
 
 }  // namespace
 
