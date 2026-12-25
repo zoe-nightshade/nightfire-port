@@ -16,6 +16,7 @@
 #include "engine/bullet.h"
 #include "engine/drone.h"
 #include "engine/drone_stubs.h"
+#include "engine/fptoui.h"
 #include "engine/gameflow.h"
 #include "engine/gamestate.h"
 #include "engine/modules.h"
@@ -241,13 +242,6 @@ void NDrone2_HandleTalking(DCVars_tag* dcv) {
 
 namespace {
 
-// fptoui do libgcc (fp-bit.c): negativo, zero e NaN viram 0; acima de 2^32 - 1, o máximo.
-uint32_t fptoui(float f) {
-    if (!(f > 0.0f)) return 0;
-    if (f >= 4294967296.0f) return 0xffffffffu;
-    return static_cast<uint32_t>(f);
-}
-
 // O começo de cada ramo de NDrone2_BondTalk e de DroneFunc_DoBondTalk: a fala anterior ainda toca? (Uma que acabou
 // solta o nó: Drone_tag::sound = 0.)
 bool still_talking(Drone_tag* d) {
@@ -258,7 +252,7 @@ bool still_talking(Drone_tag* d) {
 }
 
 // GameState.frame mais "ticks" quadros a 60 Hz, em float e fptoui como no original.
-uint32_t frame_after(float ticks) { return fptoui(float(GameState.frame) + FRAME_RATE_DIV * ticks); }
+uint32_t frame_after(float ticks) { return fptoui_saturate(float(GameState.frame) + FRAME_RATE_DIV * ticks); }
 
 }  // namespace
 
@@ -288,7 +282,7 @@ uint32_t DroneFunc_DoBondTalk(DCVars_tag* dcv, uint32_t sfx, uint32_t track, uin
     NDrone2_HeadTrackObj(player, track, 0.0f, dcv);
     if (NDrone2_SpeechSFX(dcv, sfx, 0, 1, 1) == 0 && d->face_script == nullptr) return 1;
     ++d->state_a;
-    d->state_b = fptoui(float(GameState.frame) + float(wait) * FRAME_RATE_DIV);
+    d->state_b = fptoui_saturate(float(GameState.frame) + float(wait) * FRAME_RATE_DIV);
     ++d->state_c;
     return 1;
 }
@@ -415,7 +409,7 @@ uint32_t NDrone2_BondTalk(DCVars_tag* dcv) {
             }
             const Line& l = kLines[step];
             if (step == 0) {
-                NDrone2_HeadTrackObj(player, fptoui(FRAME_RATE_DIV * 180.0f), 0.0f, dcv);
+                NDrone2_HeadTrackObj(player, fptoui_saturate(FRAME_RATE_DIV * 180.0f), 0.0f, dcv);
             } else if (l.track != 0) {
                 NDrone2_HeadTrackObj(player, l.track, 0.0f, dcv);
             }

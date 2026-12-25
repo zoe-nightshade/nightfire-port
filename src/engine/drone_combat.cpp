@@ -63,6 +63,7 @@
 #include "engine/door.h"
 #include "engine/drone.h"
 #include "engine/drone_stubs.h"
+#include "engine/fptoui.h"
 #include "engine/gameflow.h"
 #include "engine/gamestate.h"
 #include "engine/modules.h"
@@ -111,15 +112,8 @@ void set_timer1(Drone_tag* d, uint32_t at) {
     d->timer1_on = 1;
 }
 
-// fptoui do libgcc (fp-bit.c): negativo, zero e NaN viram 0; acima de 2^32 - 1, o máximo.
-uint32_t fptoui(float f) {
-    if (!(f > 0.0f)) return 0;
-    if (f >= 4294967296.0f) return 0xffffffffu;
-    return static_cast<uint32_t>(f);
-}
-
 // GameState.frame mais "ticks" quadros a 60 Hz (como o original: em float e fptoui).
-uint32_t frame_plus(float ticks) { return fptoui(float(GameState.frame) + FRAME_RATE_DIV * ticks); }
+uint32_t frame_plus(float ticks) { return fptoui_saturate(float(GameState.frame) + FRAME_RATE_DIV * ticks); }
 
 bool sees(Drone_tag* d) { return (d->sight_flags & 4) != 0; }
 
@@ -2855,7 +2849,7 @@ uint32_t NDrone2_DSTATE_UnderCoverIdle(DCVars_tag* dcv, Drone_tag* drone, obj_ta
     if (impact_messages(dcv, msg, 0x9c, 0, &ret)) return ret;
     const auto rearm = [&] {
         const float r = Rand_FRand(150.0f);
-        set_timer1(dcv->drone, fptoui(float(GameState.frame) + r * FRAME_RATE_DIV));
+        set_timer1(dcv->drone, fptoui_saturate(float(GameState.frame) + r * FRAME_RATE_DIV));
     };
     switch (msg->msg) {
         case 0:
@@ -4883,7 +4877,7 @@ uint32_t NDrone2_DSTATE_NinjaAttackShortRange(DCVars_tag* dcv, Drone_tag* drone,
             DroneAnim_CallAnim(0.0f, 0x6b, 0, 0, 0, 0, dcv);
             const float span = float(static_cast<int32_t>(FRAME_RATE_INT << 1));
             const float r = Rand_FRand(span);
-            set_timer1(dcv->drone, fptoui(float(GameState.frame + FRAME_RATE_INT * 2) + r));
+            set_timer1(dcv->drone, fptoui_saturate(float(GameState.frame + FRAME_RATE_INT * 2) + r));
             DroneWeap_Fire(1, dcv);
             if (Rand_Rand(3) != 0) return 1;
             return set_state(dcv, 0xab);
@@ -5392,7 +5386,7 @@ uint32_t DroneFunc_RecoverTime(DCVars_tag* dcv, HITDATA_tag* hit) {
         }
         if (k >= 0) t = float(FRAME_RATE_INT * static_cast<uint32_t>(k));
     }
-    return fptoui(t * 0.01f * float(static_cast<int32_t>(200 - d->stats[5])));
+    return fptoui_saturate(t * 0.01f * float(static_cast<int32_t>(200 - d->stats[5])));
 }
 
 // [decomp] 0x0014a718 DroneFunc_AnyoneNear
@@ -6712,7 +6706,7 @@ uint32_t NDrone2_DSTATE_InterogateAssist(DCVars_tag* dcv, Drone_tag* drone, obj_
             if (drone->opponent == nullptr) return set_state(dcv, 0x60);
             DroneVision_SetInterogateAssist(dcv->drone);
             const uint32_t r = Rand_Rand(0x78);
-            set_timer1(dcv->drone, fptoui(float(GameState.frame) + float(r) * FRAME_RATE_DIV));
+            set_timer1(dcv->drone, fptoui_saturate(float(GameState.frame) + float(r) * FRAME_RATE_DIV));
             return 1;
         }
         case 0xc:
@@ -6889,7 +6883,7 @@ uint32_t NDrone2_DSTATE_Interogate(DCVars_tag* dcv, Drone_tag* drone, obj_tag*, 
                         return 1;
                 }
             }
-            set_timer1(dcv->drone, fptoui(float(GameState.frame) + FRAME_RATE_DIV * wait));
+            set_timer1(dcv->drone, fptoui_saturate(float(GameState.frame) + FRAME_RATE_DIV * wait));
             return 1;
         }
         default:

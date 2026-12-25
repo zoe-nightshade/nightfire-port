@@ -38,6 +38,7 @@
 #include "engine/door.h"
 #include "engine/drone.h"
 #include "engine/drone_stubs.h"
+#include "engine/fptoui.h"
 #include "engine/game.h"
 #include "engine/gameflow.h"
 #include "engine/gamestate.h"
@@ -91,13 +92,6 @@ bool out_of_action(obj_tag* obj, bool with_type_11 = true) {
     if ((d->flags & 0x600) != 0 || (d->flags & 0x100) == 0 || d->health <= 0.0f) return true;
     if (with_type_11 && obj->type == 0x11) return true;
     return (obj->life & 1) != 0;
-}
-
-// fptoui do libgcc (fp-bit.c): negativo, zero e NaN viram 0; acima de 2^32 - 1, o máximo.
-uint32_t fptoui(float f) {
-    if (!(f > 0.0f)) return 0;
-    if (f >= 4294967296.0f) return 0xffffffffu;
-    return static_cast<uint32_t>(f);
 }
 
 _VECTOR sub(const _VECTOR& a, const _VECTOR& b) { return {a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w}; }
@@ -379,7 +373,7 @@ uint32_t DroneFunc_ReactionTime(Drone_tag* drone) {
             t = FRAME_RATE_DIV * 10.0f;
             break;
     }
-    return fptoui(t);
+    return fptoui_saturate(t);
 }
 
 // [decomp] 0x001780a8 DroneVision_LogSeenOpponent
@@ -1120,7 +1114,7 @@ uint32_t find_opponent_bots(Drone_tag* drone) {
         bool clear = opp->type == 1 || (opp->type == 2 && out_of_action(opp, false));
         if (!clear) {
             const float mul = BOT_getAggressionMul(drone);
-            clear = fptoui(FRAME_RATE * (mul * 20.0f)) < drone->lost_ticks;
+            clear = fptoui_saturate(FRAME_RATE * (mul * 20.0f)) < drone->lost_ticks;
         }
         if (clear && (!objective_mode() || static_cast<uint8_t>(drone->opponent->type - 2) < 2)) {
             NDrone2_SetOpponent(drone, nullptr);
@@ -1508,7 +1502,7 @@ uint32_t NDrone2_PlaySFX(DCVars_tag* dcv, uint32_t sfx, _VECTOR* pos, int8_t che
     if (info.sfx == 0) return 0;
     const uint32_t now = GameState.frame;
     if (float(now) < float(NPCGlobals.postload_frame) + FRAME_RATE_DIV * 30.0f) return 0;
-    if (check != 0 && now < fptoui(float(info.last) + float(info.interval) * FRAME_RATE_DIV)) return 0;
+    if (check != 0 && now < fptoui_saturate(float(info.last) + float(info.interval) * FRAME_RATE_DIV)) return 0;
     int16_t pitch = 0;
     if (info.pitch_min != 0 || info.pitch_max != 0) {
         pitch = static_cast<int16_t>(info.pitch_min + static_cast<int32_t>(Rand_Rand(info.pitch_max - info.pitch_min)));
@@ -1556,7 +1550,7 @@ uint32_t NDrone2_SpeechSFX(DCVars_tag* dcv, uint32_t sfx, int8_t force, int8_t f
     }
     DroneSfxInfo& info = Drone_SfxInfo[sfx];
     const uint32_t now = GameState.frame;
-    if (now < fptoui(float(info.last) + float(info.interval) * FRAME_RATE_DIV)) return 0;
+    if (now < fptoui_saturate(float(info.last) + float(info.interval) * FRAME_RATE_DIV)) return 0;
     bool plain = face == 0;
     if (!plain) {
         uint32_t script = info.script;

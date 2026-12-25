@@ -15,6 +15,7 @@
 #include "engine/door.h"
 #include "engine/effect.h"
 #include "engine/emitter.h"
+#include "engine/fptoui.h"
 #include "engine/game.h"
 #include "engine/gameflow.h"
 #include "engine/hashtable.h"
@@ -68,12 +69,6 @@ uint32_t handle_of(const SSTREAM* st) { return nf::p32_u(st->obj); }
 void set_handle(SSTREAM* st, uint32_t h) { st->obj = nf::p32_ptr<void>(h); }
 obj_tag* obj_of(const SSTREAM* st) { return static_cast<obj_tag*>(st->obj); }
 _VECTOR* row3(MATRIX* m) { return reinterpret_cast<_VECTOR*>(&m->m[3][0]); }
-
-// __fixunssfsi (fptoui na libgcc do PS2): float para inteiro sem sinal, truncando.
-uint32_t fptoui(float a) {
-    if (a >= 2147483648.0f) return uint32_t(int32_t(a - 2147483648.0f)) + 0x80000000u;
-    return uint32_t(int32_t(a));
-}
 
 // Busca binária dos quadros-chave (o mesmo laço em GetSplineWeights e no modo linear de
 // Script_GetInterp): o índice do quadro igual a t ou, sem igual, o último abaixo dele.
@@ -904,7 +899,7 @@ void Script_GetInterp(SCRIPTINFO* si, SSTREAM* st, uint16_t first, uint16_t last
             write_alpha = false;
             break;
     }
-    if (write_alpha && colour != nullptr) *colour = fptoui(Res_237.alpha * 255.0f + 0.5f);
+    if (write_alpha && colour != nullptr) *colour = fptoui_wrap(Res_237.alpha * 255.0f + 0.5f);
     if (pos_scale != 1.0f) Vec_MulR32(row3(out), row3(out), pos_scale, pos_scale, pos_scale);
     if (concat != 0) Concat(&si->base, out);
 }

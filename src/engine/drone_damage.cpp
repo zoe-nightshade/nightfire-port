@@ -35,6 +35,7 @@
 #include "engine/bullet.h"
 #include "engine/door.h"
 #include "engine/drone.h"
+#include "engine/fptoui.h"
 #include "engine/solo_arena.h"
 #include "engine/arena_bots.h"
 #include "engine/drone_stubs.h"
@@ -99,13 +100,6 @@ HITDATA_tag* msg_hit(const MsgObject* msg) { return nf::p32_ptr<HITDATA_tag>(msg
 
 // Um estado de retorno válido: não nulo e fora dos estados de impacto 0x53 a 0x55.
 bool impact_state_ok(uint32_t s) { return s != 0 && (s < 0x53 || 0x56 <= s); }
-
-// __fixunssfsi do GCC 2 (fptoui): acima de 2^31 subtrai e soma; abaixo, a conversão com sinal
-// (negativos dão inteiros enormes).
-uint32_t fptoui(float a) {
-    if (2147483648.0f <= a) return uint32_t(int32_t(a - 2147483648.0f)) + 0x80000000u;
-    return uint32_t(int32_t(a));
-}
 
 // Fases 07000009 e 0700000a: um impacto tira o personagem do ataque (tipo 9, ataque 7, estado inicial
 // 0x14) e ele volta ao estado 0x15; sem ataque, ao 0x14.
@@ -700,7 +694,7 @@ uint32_t DroneFunc_HandleImpact(DCVars_tag* dcv, MsgObject* msg, uint32_t state,
             x->stun_time = static_cast<uint16_t>(static_cast<int32_t>(float(x->stun_time) + FRAME_RATE_MUL));
             x = dcv->drone;
             const uint32_t stun = x->stun_time;
-            if (stun <= fptoui(x->health) * 2) {
+            if (stun <= fptoui_wrap(x->health) * 2) {
                 if (stun != 1) return 1;
                 if ((x->flags & 0x4000000) == 0 && next != 0) Drone_SM_SetState(dcv->sm, next, 0);
                 return 1;
