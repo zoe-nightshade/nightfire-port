@@ -767,6 +767,9 @@ target_link_libraries(nf_tests PRIVATE nf_data nf_ui_hd nf_ui_modern nf_frame_in
 target_compile_definitions(nf_tests PRIVATE NF_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(nf_tests PRIVATE ${NF_OPTIONS})
 add_test(NAME nf_tests COMMAND nf_tests)
+# The same tests backwards: a test that depends on what an earlier one left behind fails here (tests/test_reset.cpp).
+add_test(NAME nf_tests_reverse COMMAND nf_tests --reverse)
+set_tests_properties(nf_tests nf_tests_reverse PROPERTIES RUN_SERIAL TRUE)  # the disc tests share temp folder names
 
 # A comparação do desenho vetorial (docs/port.md, "macOS: o desenho vetorial"; tests/vector_cases.h): no Windows grava as
 # referências com o Direct2D (tests/data/vector); no macOS desenha os mesmos casos com o CoreGraphics e compara (a CI).

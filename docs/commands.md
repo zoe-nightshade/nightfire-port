@@ -16,6 +16,7 @@ powershell.exe -NoProfile -Command "& cmd.exe /c '\"C:\Projects\Nightifire Port\
 ./build/x64/Release/nf_tests.exe          # x86's tests plus arena_* (window, allocator, game stack)
 ./build/x64/Release/nf_loader_check.exe . # must match x86's output (addresses masked); see docs/port.md "64 bits"
 ./build/Release/nf_tests.exe              # unit tests; optional name filter as first argument
+./build/Release/nf_tests.exe --shuffle    # any order must pass: random order (prints the seed; --shuffle=SEED repeats it), --reverse, --list (names only); all combine with a filter
 python tools/check_platform.py            # no system header, API or MSVC-only construct outside the backend files (also nf_tests "platform")
 powershell.exe -NoProfile -Command "& cmd.exe /c '\"C:\Projects\Nightifire Port\build.bat\" Release headless'"   # the neutral code + nf_tests with the null backends, no Windows API (build/headless/Release)
 # Linux (GCC/clang): 64-bit headless with the POSIX backends (+ nf_app_check: the nightfire loop compiled, not linked); the CI does it:
