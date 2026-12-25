@@ -176,6 +176,62 @@ private:
     std::wstring out_;
 };
 
+// A procura dos plugins numa thread, uma por vez. Se a pasta muda no meio, o resultado velho é descartado e a procura
+// recomeça. Tudo menos o corpo da thread roda no laço.
+class PluginScan {
+public:
+    using Scan = std::function<ui::PluginsView(const std::wstring&)>;
+    explicit PluginScan(Scan scan) : scan_(std::move(scan)) {}
+    ~PluginScan() {
+        if (thread_.joinable()) thread_.join();
+    }
+    bool available() const { return bool(scan_); }
+    bool scanning() const { return pending_ || running_; }
+    // A pasta que a tela mostra agora (a cada quadro): começa uma procura na primeira vez e quando ela muda.
+    void update(const std::wstring& folder) {
+        if (!scan_) return;
+        if (!asked_ || folder != folder_) {
+            asked_ = true;
+            folder_ = folder;
+            pending_ = true;
+        }
+        if (running_ && done_) {
+            thread_.join();
+            running_ = false;
+            if (!pending_) view_ = std::move(result_);
+        }
+        if (pending_ && !running_) {
+            pending_ = false;
+            running_ = true;
+            done_ = false;
+            thread_ = std::thread([this, folder] {
+                try {
+                    result_ = scan_(folder);
+                } catch (...) {
+                    result_ = ui::PluginsView{folder, 0, {}, {T(PcText::LnPluginsScanFailed)}};
+                }
+                done_ = true;
+            });
+        }
+    }
+    // Durante a procura, só a pasta escolhida (a padrão só se sabe no fim).
+    ui::PluginsView view() const {
+        if (!scanning()) return view_;
+        ui::PluginsView v;
+        v.folder = folder_;
+        return v;
+    }
+
+private:
+    Scan scan_;
+    std::thread thread_;
+    std::atomic<bool> done_{false};
+    ui::PluginsView result_;  // da thread até done_
+    ui::PluginsView view_;
+    std::wstring folder_;
+    bool asked_ = false, pending_ = false, running_ = false;
+};
+
 std::wstring pack_error_text(PackError e, const std::string& detail) {
     const std::wstring d = short_path(ui::widen(detail));
     switch (e) {
@@ -244,6 +300,9 @@ SetupResult run_setup(const SetupOptions& o) {
         last_kind = r.origin == DiscOrigin::Command || r.origin == DiscOrigin::Settings ? DiscKind::Image : DiscKind::Folder;
     }
     FilePicker picker;
+    FilePicker folder_picker;
+    PluginScan plugins(o.scan_plugins);
+    plugins.update(o.settings.plugins_folder);
     PackJob pack;
     const auto view = [&] {
         ui::SetupView v;
@@ -275,7 +334,10 @@ SetupResult run_setup(const SetupOptions& o) {
         v.can_pack = v.ready && !pack_size.empty();
         v.pack_size = pack_size;
         v.pack_path = pack_out;
-        v.picking = picker.busy();
+        v.picking = picker.busy() || folder_picker.busy();
+        v.plugins_available = plugins.available();
+        v.plugins_scanning = plugins.scanning();
+        v.plugins = plugins.view();
         return v;
     };
     // Um caminho escolhido (a janela de escolha, um leitor): confere, guarda no .ini e leva o foco para PLAY; senão, a
@@ -320,8 +382,9 @@ SetupResult run_setup(const SetupOptions& o) {
             dt = std::clamp(std::chrono::duration<float>(now - last).count(), 0.0f, 0.1f);
             last = now;
         }
-        // Nas capturas, o relógio do roteiro para enquanto a cópia anda (ela é de tempo real): a imagem mostra o fim dela.
-        if (o.capture && pack.running()) {
+        // Nas capturas, o relógio do roteiro para enquanto a cópia ou a procura dos plugins anda (elas são de tempo real):
+        // a imagem mostra o fim delas.
+        if (o.capture && (pack.running() || plugins.scanning())) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         } else {
             t += dt;
@@ -375,6 +438,11 @@ SetupResult run_setup(const SetupOptions& o) {
             std::wstring path;
             if (picker.take(&path) && !path.empty()) choose(path, DiscOrigin::Picked);
         }
+        {
+            std::wstring path;
+            if (folder_picker.take(&path) && !path.empty()) screen.set_plugins_folder(path);
+        }
+        plugins.update(screen.settings().plugins_folder);
         // A cópia: o andamento e o fim.
         if (pack.running()) {
             wchar_t pct[64];
@@ -407,6 +475,13 @@ SetupResult run_setup(const SetupOptions& o) {
                 else if (!o.capture) {
                     picker.start(window.native_handle(),
                                  FilePickerText{T(PcText::SuPickerTitle), T(PcText::SuPickerImages), T(PcText::SuPickerAll)});
+                }
+                break;
+            case ui::SetupAction::BrowsePlugins:
+                if (!o.pick.empty()) screen.set_plugins_folder(o.pick);
+                else if (!o.capture) {
+                    folder_picker.start(window.native_handle(), FilePickerText{T(PcText::LnPluginsPicker), {}, {}},
+                                        FilePickerMode::Folder);
                 }
                 break;
             case ui::SetupAction::Drive:

@@ -110,18 +110,18 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   `[ui] launcher` ("Show at startup", default on) shows it, and when it is off Shift held at start does (`os::key_held`,
   `platform/os.h`: `GetAsyncKeyState` in `os_win32.cpp`, false in `os_null.cpp`; read only when it decides). Content: left
   the port title, the disc in use and the `BigMenu` PLAY (focused at open when the disc is ready, so Enter, pad A/Start or
-  a click start at once) / QUIT; middle rows in four sections: DISC (the disc in use, which opens the file picker; one row
+  a click start at once) / QUIT; middle rows in five sections: DISC (the disc in use, which opens the file picker; one row
   per DVD drive with a PS2 disc; the single-file copy), DISPLAY (Resolution and Display mode dropdowns, VSync toggle, with
   `resolution_choices`/`fit_resolution_to_mode` and the monitor's modes from the renderer, the same lists as the VIDEO
   page), INTERFACE (Menu style Modern/Original, HD 2D layer: its description says it changes the HUD and the Original
-  menus, the Modern menus being always native), STARTUP (Show at startup); right the description panel. No graphics
+  menus, the Modern menus being always native), PLUGINS (next paragraph), STARTUP (Show at startup, Skip intro videos); right the description panel. No graphics
   presets, adapter or port-label language (declined by the user). Rows use launcher tokens (`launch_row_h` 70,
-  `launch_section_h` 56, `launch_option_h` 60, `launch_menu_y` 760) so everything fits without scrolling (drives or an
-  open list scroll). Input: `NavState`; right enters the rows, left/right change values, Enter opens/toggles, Esc goes
+  `launch_section_h` 56, `launch_option_h` 60, `launch_menu_y` 760) so most of it fits; the list scrolls (STARTUP is
+  below the fold with the PLUGINS section, drives or an open list). Input: `NavState`; right enters the rows, left/right change values, Enter opens/toggles, Esc goes
   back to PLAY, pad Start plays from anywhere; mouse hover/click/wheel/right-click. PLAY returns `LauncherSettings`
-  (`VideoSettings` + `show_at_startup`); `app_main.cpp` stores the changed ones with `store_launcher_settings` (the keys
+  (`VideoSettings` + `show_at_startup`, `skip_intro_videos`, `plugins_folder`); `app_main.cpp` stores the changed ones with `store_launcher_settings` (the keys
   and writing of `store_video_settings`: `[video] width/height`, `window_mode` (drops the old `fullscreen`), `vsync`,
-  `[ui] menu_style`, `hd`, plus `[ui] launcher`; only the changed keys, only when the ini may be written) and continues
+  `[ui] menu_style`, `hd`, plus `[ui] launcher`, `skip_intro_videos` and `[plugins] folder`; only the changed keys, only when the ini may be written) and continues
   as if the ini had them: `Options` updated, the window resized or switched (`set_fullscreen`/`set_client_size`,
   `renderer.resize`, `set_vsync`) before the game's first frame, exclusive fullscreen set where it always was. If
   exclusive fullscreen fails at any start the game falls back to a window that fits the monitor (the ini untouched); the
@@ -130,6 +130,15 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   launcher (the Modern fonts). Report lines `configuracao zona foco linhas ... | opcoes resolucao modo vsync estilo hd
   mostrar mudou | disco` and `tela_entrada motivo monitor modos`. Tests: `tests/test_launcher.cpp`, the disc rows in
   `tests/test_disc.cpp`.
+  The PLUGINS section (docs/plugins.md) exists only when the host gives `SetupOptions::scan_plugins`. Its row shows the
+  number of maps, in gold with the number of problems when there are any; the description names the folder, then lists
+  problems and plugins, each list cut with "and N more" to fit the panel. Selecting the row opens the system folder picker
+  (`FilePicker` with `FilePickerMode::Folder`); it works without a disc. While a folder is chosen, a "Use the default
+  folder" row below it clears the choice. The scan runs on a worker thread at open and after each folder change
+  ("Scanning…"); a result for a folder that is no longer the chosen one is dropped, and `run_setup` returns only after the
+  running scan ends. The choice is in `LauncherSettings::plugins_folder` (empty: the default), so only PLAY stores it, as
+  `[plugins] folder`; empty removes the key. Captures: `--setup-pick` also answers the folder picker, the script's clock
+  waits for the scan, and the `configuracao` line ends with `| plugins mapas problemas procurando pasta escolhida`.
 - Release zip (`tools/make_release.py`): x86 `nightfire.exe` + `nightfire.pdb` (the default), x64 as `nightfire64.exe` +
   `nightfire64.pdb` (CMake names the x64 PDB so; experimental in the readme), `msvcp140.dll` + `vcruntime140.dll` (x86 is
   `/MD`; x64 is `/MT`), the tracked `hd_ui` files, `tools/release/README.txt` and `LICENSES.txt`; it refuses game files

@@ -51,7 +51,7 @@ struct FilePicker::Impl {};
 FilePicker::FilePicker() = default;
 FilePicker::~FilePicker() = default;
 bool FilePicker::busy() const { return false; }
-void FilePicker::start(void*, const FilePickerText&) {}
+void FilePicker::start(void*, const FilePickerText&, FilePickerMode) {}
 bool FilePicker::take(std::wstring*) { return false; }
 
 }  // namespace nf

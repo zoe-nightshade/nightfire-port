@@ -12,15 +12,17 @@
 //    --level, o --disc...: launcher_reason).
 //
 // No estilo Modern (o kit de modern_kit.h), sem nada do jogo (antes do disco não há texturas nem textos do jogo, só os do
-// port). Três colunas: à esquerda o título, o disco em uso e a lista grande PLAY / QUIT; no meio as linhas, em quatro
+// port). Três colunas: à esquerda o título, o disco em uso e a lista grande PLAY / QUIT; no meio as linhas, em cinco
 // seções: DISC (o disco em uso, que escolhe outra imagem pela janela de escolha de arquivo; USE THE DISC IN DRIVE X: um por
 // leitor com um disco de PS2; a cópia em arquivo único), DISPLAY (a resolução, o modo de tela e o VSync: as mesmas listas
 // de valores da página VIDEO do jogo, platform/video_settings.h), INTERFACE (o estilo dos menus, Modern ou Original, e a
-// camada 2D em HD) e STARTUP ("Show at startup" e "Skip intro videos"). À direita fica a descrição da linha com o foco. As caixas do kit: o problema
-// de um disco, o andamento da cópia (a barra e Cancelar) e o fim dela.
+// camada 2D em HD), PLUGINS (só quando o anfitrião os procura: os mapas instalados, a linha escolhe outra pasta na janela
+// do sistema; com uma pasta escolhida, USE THE DEFAULT FOLDER logo abaixo volta à padrão) e STARTUP ("Show at
+// startup" e "Skip intro videos"). À direita fica a descrição da linha com o foco. As caixas do kit: o problema de um
+// disco, o andamento da cópia (a barra e Cancelar) e o fim dela.
 //
 // PLAY devolve as opções (settings()): o anfitrião (render/setup_app.h e o laço do nightfire.exe) as grava no
-// nightfire.ini (store_video_settings, [ui] launcher e skip_intro_videos) e o jogo abre com elas.
+// nightfire.ini (store_video_settings, [ui] launcher e skip_intro_videos, [plugins] folder) e o jogo abre com elas.
 // QUIT sai sem gravar nada.
 //
 // Sem GPU e sem disco: a tela recebe o que mostrar (SetupView, montada pelo anfitrião), as opções e os modos do monitor, e
@@ -66,7 +68,15 @@ bool launcher_enabled(const Settings& ini);
 
 // ---------------------------------------------------------------- o que mostra
 
-// O disco (o anfitrião monta; já no idioma dos textos do port).
+// Os plugins achados numa pasta (docs/plugins.md; quem procura é o anfitrião: SetupOptions::scan_plugins).
+struct PluginsView {
+    std::wstring folder;                 // a pasta em uso (a escolhida ou a padrão)
+    int maps = 0;
+    std::vector<std::wstring> names;     // "Lisbon 1.0.0"
+    std::vector<std::wstring> problems;  // frases prontas para mostrar
+};
+
+// O disco e os plugins (o anfitrião monta; já no idioma dos textos do port).
 struct SetupView {
     struct Drive {
         std::wstring root;     // "D:\"
@@ -86,7 +96,10 @@ struct SetupView {
     bool can_pack = false;       // a cópia pessoal dá para fazer (um disco que serve, com SYSTEM.CNF)
     std::wstring pack_size;      // "1.9 GB"
     std::wstring pack_path;      // onde ela vai
-    bool picking = false;        // a janela de escolha do Windows está aberta
+    bool picking = false;        // uma janela de escolha do sistema está aberta
+    bool plugins_available = false;  // o anfitrião procura plugins (sem isso a seção não aparece)
+    bool plugins_scanning = false;   // a procura está andando (de `plugins` só vale a pasta)
+    PluginsView plugins;
 };
 
 // As opções da tela (o que PLAY grava e o jogo usa). Das de vídeo ela muda a resolução, o modo de tela, o VSync, o estilo
@@ -95,11 +108,12 @@ struct LauncherSettings {
     VideoSettings video;
     bool show_at_startup = true;  // [ui] launcher
     bool skip_intro_videos = false;  // [ui] skip_intro_videos
+    std::wstring plugins_folder;  // [plugins] folder (vazia: a pasta padrão)
     bool operator==(const LauncherSettings&) const = default;
 };
 // Grava no nightfire.ini (não salva o arquivo) as opções que mudaram desde `before`, com as chaves e a escrita das opções
-// do jogo (store_video_settings: [video] width/height, window_mode, vsync; [ui] menu_style, hd) e [ui] launcher e skip_intro_videos. Só as
-// que mudaram: um valor padrão não vai para o arquivo por causa de outra opção. Devolve se gravou alguma.
+// do jogo (store_video_settings: [video] width/height, window_mode, vsync; [ui] menu_style, hd), [ui] launcher e skip_intro_videos e
+// [plugins] folder (em UTF-8; vazia, a chave sai). Só as que mudaram: um valor padrão não vai para o arquivo por causa de outra opção. Devolve se gravou alguma.
 bool store_launcher_settings(const LauncherSettings& now, const LauncherSettings& before, Settings& ini);
 
 // O que o monitor oferece (do renderizador; os testes passam uma lista).
@@ -108,7 +122,7 @@ struct LauncherHardware {
     DisplayMode desktop;             // o tamanho dele (0 x 0: não se sabe)
 };
 
-enum class SetupAction : uint8_t { None, Browse, Drive, Play, Pack, CancelPack, Quit };
+enum class SetupAction : uint8_t { None, Browse, Drive, Play, Pack, CancelPack, BrowsePlugins, Quit };
 struct SetupRequest {
     SetupAction action = SetupAction::None;
     int drive = -1;  // Drive: o índice em SetupView::drives
@@ -118,7 +132,8 @@ class SetupScreen {
 public:
     // As linhas do meio (e a coluna da esquerda: Play, Quit).
     enum class Row : uint8_t {
-        Section, Disc, Drive, Pack, Resolution, WindowMode, VSync, MenuStyle, HdUi, ShowAtStartup, SkipIntroVideos, Play, Quit
+        Section, Disc, Drive, Pack, Resolution, WindowMode, VSync, MenuStyle, HdUi, Plugins, PluginsDefault,
+        ShowAtStartup, SkipIntroVideos, Play, Quit
     };
     enum class Zone : uint8_t { Menu, Rows };
 
@@ -134,6 +149,9 @@ public:
     // As opções como estão agora (o que PLAY grava) e se mudaram desde open().
     const LauncherSettings& settings() const { return settings_; }
     bool settings_changed() const { return !(settings_ == opened_); }
+    // A pasta de plugins escolhida (vazia: a padrão). A linha de voltar à padrão só existe com uma escolhida; o anfitrião
+    // vê a mudança em settings() e procura de novo.
+    void set_plugins_folder(const std::wstring& folder);
     void frame(float dt, const UiInput& in, const Canvas& cv, const Measure& m);
     void build(DrawList& dl, const Canvas& cv, const Measure& m) const;
     SetupRequest take_request() {
@@ -223,7 +241,8 @@ private:
     int hit_row(float x, float y) const;
     int hit_option(float x, float y) const;
     // O desenho.
-    Description description() const;
+    Description description(const Frame& f) const;
+    void describe_plugins(const Frame& f, Description& d) const;
     void prompts(PromptBar& bar, bool pad) const;
     void draw_left(DrawList& dl, const Frame& f, float k, float dx) const;
     void draw_rows(DrawList& dl, const Frame& f, float alpha, float dx) const;
