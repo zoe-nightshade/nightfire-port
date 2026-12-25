@@ -4,7 +4,7 @@
 #include <cctype>
 
 #include "data/elf.h"
-#include "data/extra_map.h"
+#include "data/plugin_map.h"
 
 namespace nf {
 
@@ -41,14 +41,14 @@ FilesBin::FilesBin(std::shared_ptr<const DiscSource> disc) : disc_(std::move(dis
 }
 
 bool FilesBin::has(const std::string& name) const {
-    // Só no port: a arena extra existe se a fase de onde ela é montada existir.
-    const std::string source = extra_source(name);
+    // Só no port: a arena de um plugin existe se a fase de onde ela é montada existir.
+    const std::string source = plugin_map_source(name);
     const std::string want = lower(source.empty() ? name : source);
     return std::any_of(entries_.begin(), entries_.end(), [&](const FileEntry& e) { return lower(e.name) == want; });
 }
 
 Bytes FilesBin::load(const std::string& name) const {
-    if (const std::string source = extra_source(name); !source.empty()) return build_extra_file(name, load(source));
+    if (const std::string source = plugin_map_source(name); !source.empty()) return build_plugin_map_file(name, load(source));
     const std::string want = lower(name);
     for (const FileEntry& e : entries_) {
         if (lower(e.name) != want) continue;

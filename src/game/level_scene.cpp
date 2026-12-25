@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include "data/level_pak.h"
+#include "data/plugin_map.h"
 #include "engine/hashtable.h"
 
 namespace nf {
@@ -309,8 +311,12 @@ std::vector<std::string> list_levels(const FilesBin& files) {
     for (const FileEntry& e : files.entries()) {
         if (e.name.size() == 12 && e.name.rfind("070", 0) == 0) out.push_back(e.name.substr(0, 8));
     }
-    // Só do port: a arena extra, montada na memória (data/extra_map.h).
-    if (files.has("0700002a.bin")) out.push_back("0700002a");
+    // Só do port: as arenas dos plugins, montadas na memória (data/plugin_map.h).
+    for (const PluginMap& map : plugin_maps()) {
+        char name[9];
+        std::snprintf(name, sizeof(name), "%08x", map.level);
+        if (files.has(std::string(name) + ".bin")) out.push_back(name);
+    }
     std::sort(out.begin(), out.end());
     return out;
 }

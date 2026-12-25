@@ -16,11 +16,20 @@ namespace nf::arena_net {
 
 inline constexpr uint32_t kMaxInputDelayTicks = 15;
 
+// Identifies a map that comes from a plugin (docs/plugins.md). Empty for the disc's maps.
+struct MapPlugin {
+    std::string name;      // at most 31 bytes
+    uint32_t version = 0;  // Plugin::version_number
+    uint64_t hash = 0;     // of the map data
+    bool operator==(const MapPlugin&) const = default;
+};
+
 struct Setup {
     uint32_t level = 0;
     solo_arena::Rules rules;
     bool test_duel = false;
     uint32_t input_delay_ticks = 0;
+    MapPlugin map_plugin;
     bool operator==(const Setup&) const = default;
 };
 
@@ -62,7 +71,7 @@ inline constexpr size_t kMaxInputBatchBytes = 1100;
 
 // The TCP prototype uses fixed-size frames. The session only uses Message.
 using Packet = std::array<uint8_t, (2 + kActMenuStart + 6) * sizeof(uint32_t)>;
-using SetupPacket = std::array<uint8_t, 512>;
+using SetupPacket = std::array<uint8_t, 576>;
 using RoutedPacket = std::array<uint8_t, Packet{}.size() + 2>;
 
 struct RoutedMessage {

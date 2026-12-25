@@ -112,7 +112,8 @@ uint32_t solo_arena_level;
 }
 
 bool ResetMap_IsMultiplayerArena(uint32_t level) {
-    return (level >= 0x07000021 && level <= 0x0700002a) || level == 0x0700004b || level == 0x0700004c;
+    return (level >= 0x07000021 && level <= 0x07000029) || level == 0x0700004b || level == 0x0700004c ||
+           ResetMap_IsPluginArena(level);
 }
 
 void ResetMap_SetSoloArena(uint32_t level) { solo_arena_level = level; }
@@ -257,7 +258,7 @@ uint32_t ResetMap_LevelCode2Img(uint32_t level, char** mission, char** tip) {
         Rand_Random();
         *tip = Txt_BindLabel(label, 0);
     };
-    switch (level) {
+    switch (ResetMap_DiscLevel(level)) {
         case 0x7000001: if (tip != nullptr) set_tip(pick(kTips01)); name(0x4000006); break;
         case 0x7000002: if (tip != nullptr) set_tip(pick(kTips02)); name(0x4000008); break;
         case 0x7000003: if (tip != nullptr) set_tip(pick(kTips03)); name(0x400000a); break;
@@ -289,7 +290,7 @@ uint32_t ResetMap_LevelCode2Img(uint32_t level, char** mission, char** tip) {
             image = 0x30000d4;
             break;
         case 0x7000021: case 0x7000022: case 0x7000023: case 0x7000024: case 0x7000025: case 0x7000026:
-        case 0x7000027: case 0x7000028: case 0x7000029: case 0x700002a: case 0x700004b: case 0x700004c:
+        case 0x7000027: case 0x7000028: case 0x7000029: case 0x700004b: case 0x700004c:
             if (tip != nullptr) set_tip(Txt_BindLabel(0x100013e + Rand_Random() % 0x28, 0));
             return 0x300016e;
         case 0x700004a:
@@ -585,7 +586,7 @@ void ReadTuningVars() {
     Autoaim_HardMul = 0.0f;
 
     DroneTuning t = kStandardTuning;
-    switch (GameState.level_file) {
+    switch (ResetMap_DiscLevel(GameState.level_file)) {
         case 0x7000001: case 0x7000002: case 0x7000003: case 0x7000004:  // Henderson
             set_drone_tuning(t);
             set_player_damage(0.5f, 0.7f, 1.2f);
@@ -629,7 +630,7 @@ void ReadTuningVars() {
             set_player_damage(0.6f, 0.7f, 1.0f);
             break;
         case 0x7000021: case 0x7000022: case 0x7000023: case 0x7000024: case 0x7000025: case 0x7000026:
-        case 0x7000027: case 0x7000028: case 0x7000029: case 0x700002a: case 0x700004b: case 0x700004c:  // o multijogador
+        case 0x7000027: case 0x7000028: case 0x7000029: case 0x700004b: case 0x700004c:  // o multijogador
             t.damage_easy = 2.0f;
             t.damage_normal = 1.5f;
             t.damage_hard = 0.5f;

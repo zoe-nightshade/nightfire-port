@@ -62,6 +62,7 @@ procura acha a partir de `build\Release`; `--disc` (ou o nome antigo `--data`) i
 | `--menu-tab <aba>` | com `--open-menu-page 40000060`: a aba (`video`, `graphics`, `interface`, `audio`, `controls`, `keys`; no estilo Modern também `controller`) |
 | `--menu-style modern\|original` | o estilo dos menus do PC (padrão `modern`; ver "Menus no estilo Modern"); também `[ui] menu_style` |
 | `--at x,y,z,giro` | põe o jogador de pé nesse ponto, virado para o giro (radianos); o `nf_loader_check` mostra pontos diante de portas em `porta_usada=` |
+| `--plugins <pasta>` | a pasta dos plugins desta partida ([plugins.md](plugins.md)); as capturas e o `--bench` ignoram os plugins sem ela e sem `--config` |
 | `--textures <pasta>` | pacote de texturas HD no formato do PCSX2 (padrão: `textures\SLUS-20579\replacements` na pasta do disco (a pasta dos arquivos, a da imagem `.iso`), senão ao lado do executável ou nas pastas de cima dele, senão na pasta atual) |
 | `--no-hd` | começa com as texturas originais (tecla F5 alterna) |
 | `--no-lights` | depuração: sem as luzes da VU1 (as rotinas de luz viram as sem luz; o tweak continua) |
@@ -3275,8 +3276,8 @@ o mouse também: passar por cima e clicar nos botões e nas teclas do teclado da
 (o do meio escolhe, os outros giram até ele) e a roda do mouse para girar a roda em qualquer lugar da página.
 
 Os filmes (as aberturas, o clipe, a demonstração, o fim de jogo e os fundos animados das páginas) tocam: ver "Filmes".
-A opção Multiplayer abre a configuração de Arena para um jogador local. Oito mapas aceitam até quatro bots
-configuráveis. Os nove mapas podem ser explorados sem bots, inclusive Ravine. Consulte o
+A opção Multiplayer abre a configuração de Arena para um jogador local. Sete mapas aceitam até quatro bots
+configuráveis. Os oito mapas podem ser explorados sem bots, inclusive Ravine. Os plugins ([plugins.md](plugins.md)) acrescentam mapas. Consulte o
 [guia de Arena](solo-arena-plan.md#multiplayer-setup) para configurar a partida.
 
 Uma missão de carro (o DRIVING.ELF não foi portado) é pulada, conta como feita sem medalha, libera a seguinte e

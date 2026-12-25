@@ -35,6 +35,8 @@
 #include "data/level_pak.h"
 #include "data/map_item.h"
 #include "data/pack_images.h"
+#include "data/plugin_map.h"
+#include "platform/os.h"
 #include "data/texture_pack.h"
 #include "engine/sound.h"
 #include "engine/ainetwork.h"
@@ -2777,6 +2779,11 @@ int main_body(int argc, char** argv) {
         const std::string a = argv[i];
         if (a == "--campanha") {
             campaign_detail = true;
+        } else if (a == "--plugins") {  // as arenas dos plugins desta pasta entram na lista
+            nf::PluginScan scan = nf::scan_plugins(nf::os::from_utf8(i + 1 < argc ? argv[++i] : ""));
+            nf::install_plugin_maps(nf::read_plugin_maps(scan));
+            for (const auto& map : nf::plugin_maps()) std::printf("plugin %08x %s\n", map.level, map.plugin.name.c_str());
+            for (const auto& p : scan.problems) std::printf("plugin com problema: %s\n", p.reason.c_str());
         } else if (a == "--arena-participants") {
             arena_participants = true;
         } else if (a == "--arena-tick-trace") {

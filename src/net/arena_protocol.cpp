@@ -13,7 +13,8 @@
 namespace nf::arena_net {
 namespace {
 
-constexpr uint32_t kProtocol = 0x4e464a13;
+constexpr uint32_t kProtocol = 0x4e464a14;
+constexpr size_t kMapNameWords = 8;
 constexpr uint32_t kHello = 1;
 constexpr uint32_t kSetup = 2;
 constexpr uint32_t kSetupAck = 3;
@@ -165,6 +166,12 @@ SetupPacket encode_setup(const Setup& setup) {
               rules.mini_vehicles, rules.weapon_set, rules.spawn_mode, rules.wobbly_pelican,
               rules.dizzy_walrus, rules.fuzzy_teapot, rules.sleepy_cactus, rules.jolly_pickle);
     for (const auto weapon : rules.custom_weapons) out.write(weapon);
+    const auto& map = setup.map_plugin;
+    if (map.name.size() >= kMapNameWords * sizeof(uint32_t)) throw std::runtime_error("The Arena map's name is too long.");
+    out.write(map.version, uint32_t(map.hash), uint32_t(map.hash >> 32));
+    std::array<uint32_t, kMapNameWords> name{};
+    std::memcpy(name.data(), map.name.data(), map.name.size());
+    for (const uint32_t word : name) out.write(word);
     return out.packet;
 }
 
@@ -211,6 +218,19 @@ Setup decode_setup(const SetupPacket& packet) {
     rules.sleepy_cactus = in.flag();
     rules.jolly_pickle = in.flag();
     for (auto& weapon : rules.custom_weapons) weapon = int16_t(in.bounded(kWeaponSlots - 1));
+    auto& map = setup.map_plugin;
+    map.version = in.word();
+    map.hash = in.word();
+    map.hash |= uint64_t(in.word()) << 32;
+    std::array<uint32_t, kMapNameWords> name;
+    for (uint32_t& word : name) word = in.word();
+    std::array<char, sizeof(name)> text;
+    std::memcpy(text.data(), name.data(), sizeof(name));
+    const auto end = std::find(text.begin(), text.end(), '\0');
+    if (end == text.end() || std::any_of(text.begin(), end, [](char c) { return uint8_t(c) < 0x20 || c == 0x7f; })) {
+        throw std::runtime_error("Invalid Arena map name.");
+    }
+    map.name.assign(text.begin(), end);
     validate_rules(rules);
     return setup;
 }

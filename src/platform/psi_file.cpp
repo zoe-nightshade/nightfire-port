@@ -8,7 +8,7 @@
 #include <string>
 #include <utility>
 
-#include "data/extra_map.h"
+#include "data/plugin_map.h"
 #include "engine/memory.h"
 #include "platform/crt_compat.h"
 
@@ -25,7 +25,7 @@ int8_t bSingleFileMode = 0;
 int32_t FileIndex = 0;
 uint32_t filesize = 0;
 uint32_t offset = 0;  // setor atual dentro de FILES.BIN (no PS2, somado ao LSN de FILES.BIN)
-// Só no port: o arquivo aberto quando ele é montado na memória (data/extra_map.h); offset passa a ser o setor nele.
+// Só no port: o arquivo aberto quando ele é montado na memória (data/plugin_map.h); offset passa a ser o setor nele.
 nf::Bytes g_built;
 bool g_built_open = false;
 
@@ -42,9 +42,9 @@ bool find_file(const char* name) {
     return false;
 }
 
-// O arquivo "name" passa a ser o atual (filesize e offset). Os da arena extra são montados aqui.
+// O arquivo "name" passa a ser o atual (filesize e offset). Os das arenas de plugins são montados aqui.
 bool open_file(const char* name) {
-    const std::string source = nf::extra_source(name);
+    const std::string source = nf::plugin_map_source(name);
     if (!find_file(source.empty() ? name : source.c_str())) return false;
     filesize = FileList[FileIndex].size;
     offset = FileList[FileIndex].offset >> 11;
@@ -53,7 +53,7 @@ bool open_file(const char* name) {
     if (source.empty() || m_file < 0) return true;
     nf::Bytes data(filesize);
     if (g_files_bin.read_at(uint64_t(offset) * 0x800, data.data(), data.size()) != data.size()) return true;
-    g_built = nf::build_extra_file(name, std::move(data));
+    g_built = nf::build_plugin_map_file(name, std::move(data));
     g_built_open = true;
     filesize = uint32_t(g_built.size());
     offset = 0;

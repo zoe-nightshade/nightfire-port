@@ -380,10 +380,13 @@ endif()
 add_library(nf_data STATIC
     src/core/binary.cpp
     src/core/xxh3.cpp
+    src/core/inflate.cpp
+    src/core/png.cpp
     src/data/elf.cpp
     src/data/mips_interp.cpp
     src/data/files_bin.cpp
-    src/data/extra_map.cpp
+    src/data/plugin.cpp
+    src/data/plugin_map.cpp
     src/data/level_pak.cpp
     src/data/map_item.cpp
     src/data/pack_images.cpp
@@ -672,6 +675,7 @@ add_executable(nf_tests
     tests/test_main.cpp
     tests/test_reset.cpp
     tests/test_settings.cpp
+    tests/test_plugin.cpp
     tests/test_bench.cpp
     tests/test_vecmath.cpp
     tests/test_vecmath2.cpp

@@ -212,6 +212,7 @@
 #include <vector>
 
 #include "data/files_bin.h"
+#include "data/plugin_map.h"
 #include "app/arena_diagnostics.h"
 #include "app/arena_online_job.h"
 #include "app/arena_look_preview.h"
@@ -340,6 +341,9 @@ struct Options {
     std::wstring disc;      // --disc / --data (vazio: a procura de platform/disc_source.h)
     std::wstring disc_ini;  // [game] disc do nightfire.ini
     bool setup = false;           // --setup, --launcher
+    std::wstring plugins;         // --plugins: a pasta dos plugins (docs/plugins.md)
+    std::wstring plugins_ini;     // [plugins] folder; vazia: a pasta padrão
+    bool ignore_plugins = false;  // as capturas e o --bench sem --config nem --plugins
     bool show_launcher = true;    // [ui] launcher: a tela de entrada a cada partida ("Show at startup")
     bool weapon_set_preview = true;  // [ui] weapon_set_preview
     bool skip_intro_videos = false;  // [ui] skip_intro_videos
@@ -791,6 +795,7 @@ void apply_settings(Options& o, const nf::Settings& s) {
     }
     // O disco escolhido na tela de entrada (platform/disc_source.h; UTF-8 no arquivo) e se ela aparece a cada partida.
     o.disc_ini = from_utf8(s.get("game", "disc", ""));
+    o.plugins_ini = from_utf8(s.get("plugins", "folder", ""));
     o.show_launcher = nf::ui::launcher_enabled(s);
     o.weapon_set_preview = s.get_bool("ui", "weapon_set_preview", o.weapon_set_preview);
     o.skip_intro_videos = s.get_bool("ui", "skip_intro_videos", o.skip_intro_videos);
@@ -839,6 +844,7 @@ Options parse_args(int argc, wchar_t** argv) {
     // Os menus de controles gravam no arquivo; as capturas sem --config não mexem no do jogador.
     nf::g_controls_persist = !capture || !config.empty();
     o.can_save_settings = !capture || !config.empty();
+    o.ignore_plugins = capture && config.empty();
     for (int i = 1; i < argc; ++i) {
         const std::wstring a = argv[i];
         const auto next = [&]() -> std::wstring { return i + 1 < argc ? argv[++i] : L""; };
@@ -1016,6 +1022,7 @@ Options parse_args(int argc, wchar_t** argv) {
                 throw std::runtime_error("Use --solo-arena with a multiplayer map hash.");
             }
         }
+        else if (a == L"--plugins") o.plugins = next();
         else if (a == L"--save-dir") o.save_dir = next();
         else if (a == L"--width") o.width = std::stoi(next());
         else if (a == L"--height") o.height = std::stoi(next());
@@ -2247,8 +2254,20 @@ int nf_app_main(int argc, wchar_t** argv) {
         const nf::ui::LauncherReason launcher_reason = nf::ui::launcher_reason(launcher_start);
         const bool need_setup = launcher_reason != nf::ui::LauncherReason::None;
         std::optional<FilesBin> game_files;
+        const auto plugins_folder = [&]() -> std::wstring {
+            if (!opt.plugins.empty()) return opt.plugins;
+            if (opt.ignore_plugins) return {};
+            return opt.plugins_ini.empty() ? nf::default_plugins_folder() : opt.plugins_ini;
+        };
         const auto install_disc = [&](const std::shared_ptr<const nf::DiscSource>& disc) {
             game_files.emplace(disc);
+            // Antes das tabelas do menu: a lista das arenas inclui as dos plugins.
+            nf::PluginScan scan = nf::scan_plugins(plugins_folder());
+            nf::install_plugin_maps(nf::read_plugin_maps(scan));
+            for (const auto& map : nf::plugin_maps()) {
+                std::printf("Plugin: map %s %s (%08x).\n", map.plugin.name.c_str(), map.plugin.version.c_str(), map.level);
+            }
+            for (const auto& p : scan.problems) std::fprintf(stderr, "Plugin %s: %s.\n", to_utf8(p.path).c_str(), p.reason.c_str());
             if (!install_files(*game_files)) throw std::runtime_error("não consegui abrir o FILES.BIN");
             std::string tables_error;
             if (!install_game_tables(*disc, &tables_error)) {

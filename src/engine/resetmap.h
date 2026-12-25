@@ -28,6 +28,11 @@ uint32_t GetLevelToLoadFromMovieCode(uint32_t movie);
 void ResetMap_LevelToLoad(uint32_t level, int8_t warm, int8_t no_movie);
 
 bool ResetMap_IsMultiplayerArena(uint32_t level);
+// Só do port: as arenas dos plugins (data/plugin_map.h) usam estes números, que nenhuma fase do disco usa. Onde o jogo
+// escolhe algo pela fase (o banco de sons, os ajustes), elas valem como a fase de que são montadas.
+constexpr uint32_t kFirstPluginArena = 0x07008000, kLastPluginArena = 0x0700ffff, kPluginKitLevel = 0x07000026;
+constexpr bool ResetMap_IsPluginArena(uint32_t level) { return level >= kFirstPluginArena && level <= kLastPluginArena; }
+constexpr uint32_t ResetMap_DiscLevel(uint32_t level) { return ResetMap_IsPluginArena(level) ? kPluginKitLevel : level; }
 // O modo solo vale só para o mapa escolhido, ou zero para desligar.
 void ResetMap_SetSoloArena(uint32_t level);
 bool ResetMap_IsSoloArena();
