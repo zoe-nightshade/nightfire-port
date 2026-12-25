@@ -127,10 +127,7 @@ struct Placed {
 };
 
 bool has_file(const nf::FilesBin& files, const std::string& name) {
-    for (const nf::FileEntry& e : files.entries()) {
-        if (nf::str_icmp(e.name.c_str(), name.c_str()) == 0) return true;
-    }
-    return false;
+    return files.has(name);  // também os que os plugins montam na memória
 }
 
 // O que o carregador deve produzir, contado direto dos blocos, na ordem de carga.
