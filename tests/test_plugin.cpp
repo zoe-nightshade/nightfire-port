@@ -216,3 +216,26 @@ TEST(plugin_map_levels_and_files) {
     nf::install_plugin_maps({});
     CHECK(nf::plugin_map_source(name).empty());
 }
+
+// The list of a 0x2d box holds where each REF tag is in the chain, and the word after the tag is the texture number.
+TEST(plugin_kept_objects_keep_their_textures) {
+    nf::Bytes gfx(0xa0);
+    const auto put = [&](size_t at, uint32_t v) { std::memcpy(gfx.data() + at, &v, 4); };
+    put(0, 0x2d0000a0);
+    put(4, 0x90);           // header: one box at 0x50
+    put(0x10, 0x30000004);  // chain at 0x10: REF, texture 5
+    put(0x14, 5);
+    put(0x20, 0x10000000);  // CNT, empty
+    put(0x30, 0x30000004);  // REF, texture 2
+    put(0x34, 2);
+    put(0x40, 0x00);        // the list: offsets 0 and 0x20
+    put(0x44, 0x20);
+    put(0x48, 0xffffffff);
+    put(0x50 + 0x20, 0x10);
+    put(0x50 + 0x24, 0x40);
+    put(0x90, 1);
+    put(0x94, 0x50);
+    std::vector<bool> used(40);
+    nf::mark_textures(gfx, used);
+    for (size_t t = 0; t < used.size(); ++t) CHECK(bool(used[t]) == (t == 5 || t == 2));
+}

@@ -46,4 +46,7 @@ std::string plugin_map_source(const std::string& name);
 // The kit's level pack becomes the map's. Any other file (the animations) is returned as it is.
 Bytes build_plugin_map_file(const std::string& name, Bytes source);
 
+// Marks in used the texture numbers a 0x2d block draws with (exposed for the tests).
+void mark_textures(ByteView gfx, std::vector<bool>& used);
+
 }  // namespace nf

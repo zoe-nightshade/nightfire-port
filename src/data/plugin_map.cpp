@@ -73,20 +73,28 @@ Bytes empty_gfx() {
     return b;
 }
 
-// As texturas usadas por um bloco 0x2d: as etiquetas REF de 4 linhas da cadeia de DMA.
-void mark_textures(const Bytes& gfx, std::vector<bool>& used) {
-    const uint32_t header = rd(gfx, 4);
+}  // namespace
+
+// As texturas usadas por um bloco 0x2d. A lista de cada caixa guarda onde está cada etiqueta REF na cadeia de DMA; a
+// palavra depois da etiqueta é o número da textura (psi_gfx.cpp lê igual).
+void mark_textures(ByteView gfx, std::vector<bool>& used) {
+    const uint32_t header = u32(gfx, 4);
     if (header == 0x10) return;
-    const uint32_t count = rd(gfx, header), boxes = rd(gfx, header + 4) & ~3u;
+    const uint32_t count = u32(gfx, header), boxes = u32(gfx, header + 4) & ~3u;
     for (uint32_t i = 0; i < count; ++i) {
-        const uint32_t refs = rd(gfx, boxes + size_t(i) * 0x38 + 0x24);
-        for (size_t at = refs; at != 0; at += 4) {
-            const uint32_t t = rd(gfx, at);
-            if (t == 0xffffffff) break;
+        const size_t box = boxes + size_t(i) * 0x38;
+        const uint32_t chain = u32(gfx, box + 0x20) & ~3u, refs = u32(gfx, box + 0x24) & ~3u;
+        if (chain == 0 || refs == 0) continue;
+        for (size_t at = refs;; at += 4) {
+            const uint32_t tag = u32(gfx, at);
+            if (tag == 0xffffffff) break;
+            const uint32_t t = u32(gfx, size_t(chain) + (tag & ~3u) + 4);
             if (t < used.size()) used[t] = true;
         }
     }
 }
+
+namespace {
 
 struct MapParts {
     uint32_t textures = 0, entities = 0;
