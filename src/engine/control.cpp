@@ -5,6 +5,9 @@
 // Dependências ainda não portadas (stubs em modules_stubs.cpp): o módulo Collide (raios e células
 // atravessadas), as animações, o script player e o multijogador. Sem colisão, build_FindCel fica
 // com a primeira sala que contém o ponto quando há mais de uma.
+//
+// Port only: in an Arena obj_tag::unknown_fc (recently drawn) never counts down, so peers with different views run the
+// same simulation (control_movement_object_handler).
 
 #include <cmath>
 #include <cstring>
