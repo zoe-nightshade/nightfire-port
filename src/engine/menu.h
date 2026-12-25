@@ -416,6 +416,7 @@ extern uint8_t mf_menu;                   // 0x0030d611 menu de fim de missão (
 extern float throb;                       // 0x0030d188
 extern uint32_t frame_counter;            // 0x0030d164
 extern uint32_t menu_delay_frame;         // 0x0030d190
+extern uint32_t PS2FramesToSkip;          // 2 when the logic runs at 30 fps; the port leaves it at 0
 extern M_CONTROL* help_control;           // h (0x0030d638): o memo de ajuda da página (0x10000225)
 // help_table (0x002e4610, 130 x {id, valor, rótulo}): o texto de ajuda de cada controle. Copiada do ELF.
 constexpr int kHelpEntries = 130;

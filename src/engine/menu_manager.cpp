@@ -44,12 +44,6 @@ MenuGuards g_menu_guards;
 MenuStats g_menu_stats;
 uint32_t g_menu_file = 0;
 
-// Globais de outros módulos que o gerente usa.
-extern uint8_t menu_movie;        // 0x002e1c48 a música do menu já tocando (menu_handlers.cpp)
-extern uint8_t ls[0x44];          // 0x002e1ad0 o perfil do jogador (menu_handlers.cpp)
-extern uint32_t PS2FramesToSkip;  // menu.cpp
-extern uint8_t MPSettings[];
-
 namespace {
 
 int16_t player_index = -1;        // 0x0030d608 o controle que sumiu (&_heap_size: nenhum)

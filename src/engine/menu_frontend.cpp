@@ -31,8 +31,6 @@
 #include "platform/game_options.h"
 #include "platform/psi.h"
 
-extern uint32_t PS2FramesToSkip;  // menu.cpp
-
 char codename_buf[kCodenames][0x20];
 M_ITEM cn_options[7];
 M_ITEM difficulty[3];
