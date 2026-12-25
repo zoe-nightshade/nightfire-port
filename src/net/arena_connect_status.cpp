@@ -5,6 +5,9 @@
 
 namespace nf::arena_net {
 
+// Without an open port the invitation often gets no answer, and the guest's screen offers a return code.
+const std::string kShareAnyway = " The code may still work. If a guest's game shows a return code, paste it here.";
+
 PortMappingFailure strongest(PortMappingFailure a, PortMappingFailure b) { return std::max(a, b); }
 
 std::string_view name(PortMappingFailure failure) {
@@ -52,35 +55,35 @@ PortMappingFailure classify_upnp_command(int code) {
 }
 
 std::string unmapped_lobby_status(PortMappingFailure failure, bool permission_exists) {
-    constexpr const char* kRouterHelp = " Turn on UPnP or NAT-PMP in the router and host again, or have another player host."
-                                        " The code may still work.";
+    const std::string router_help = " Turn on UPnP or NAT-PMP in the router and host again, or have another player host." +
+                                    kShareAnyway;
     switch (failure) {
         case PortMappingFailure::LocalNetworkUnreachable:
             if (permission_exists) {
                 return "No router port is open: the game could not reach your local network. Check System Settings > "
-                       "Privacy & Security > Local Network, then host again. The code may still work.";
+                       "Privacy & Security > Local Network, then host again." + kShareAnyway;
             }
             return "No router port is open: the game could not reach your local network. Check the network connection "
-                   "and firewall, then host again. The code may still work.";
+                   "and firewall, then host again." + kShareAnyway;
         case PortMappingFailure::NoAnswer:
-            return std::string("No router port is open: the router did not answer.") + kRouterHelp;
+            return "No router port is open: the router did not answer." + router_help;
         case PortMappingFailure::Unsupported:
-            return std::string("No router port is open: the router does not offer it.") + kRouterHelp;
+            return "No router port is open: the router does not offer it." + router_help;
         case PortMappingFailure::Refused:
-            return std::string("No router port is open: the router refused.") + kRouterHelp;
+            return "No router port is open: the router refused." + router_help;
         case PortMappingFailure::Unusable:
-            return std::string("No router port is open: the router's reply was not usable.") + kRouterHelp;
+            return "No router port is open: the router's reply was not usable." + router_help;
         case PortMappingFailure::Disabled:
-            return "Router port opening is off. Others can join only if the port is already open. The code may still work.";
+            return "Router port opening is off. Others can join only if the port is already open." + kShareAnyway;
         default:
-            return "No router port is open, so others may not reach you. Host again, or have another player host. "
-                   "The code may still work.";
+            return "No router port is open, so others may not reach you. Host again, or have another player host." +
+                   kShareAnyway;
     }
 }
 
 std::string private_router_status() {
     return "The router opened a port, but it has no public address, so others may not reach you. "
-           "Have another player host if they cannot join. The code may still work.";
+           "Have another player host if they cannot join." + kShareAnyway;
 }
 
 std::string_view name(ConnectStage stage) {

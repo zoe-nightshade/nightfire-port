@@ -523,7 +523,11 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
             case Action::CopySameComputer:
                 online_request_ = {.action = Action::Copy, .code = arena_online_.same_computer_invitation()};
                 break;
+            case Action::CopyReturn:
+                online_request_ = {.action = Action::Copy, .code = arena_online_.return_code()};
+                break;
             case Action::Paste:
+            case Action::PasteReturn:
             case Action::Start:
                 online_request_ = {.action = action};
                 break;

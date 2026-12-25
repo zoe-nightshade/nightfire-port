@@ -270,7 +270,7 @@ The invitation has 16 Crockford Base32 characters, displayed in four groups of f
 
 The host checks the token before assigning a slot. Failed authentication delays the next check by at least half a second across the lobby. After 16 failed checks the lobby closes, and the host can open a new one with a fresh code. The token authorizes entry to that lobby over plain ENet. Share the invitation privately with the intended players.
 
-Internet hosting requires a directly reachable IPv4 endpoint. If a firewall, double NAT, or carrier-grade NAT blocks incoming traffic, try having the other player host. STUN can discover an address and port even when incoming connections fail. TCP direct-IP over a LAN or trusted VPN is available in the development commands.
+The one-code path requires a directly reachable IPv4 endpoint. If a firewall, double NAT, or carrier-grade NAT blocks incoming traffic, use a [return code](#return-codes) or have the other player host. STUN can discover an address and port even when incoming connections fail. TCP direct-IP over a LAN or trusted VPN is available in the development commands.
 
 For a terminal run, use an automatically assigned UDP port or specify one explicitly.
 
@@ -300,7 +300,7 @@ A guest can tell these cases apart with the current protocol.
 
 | The guest sees | Message |
 |---|---|
-| No ENet connection | The host did not respond |
+| No ENet connection | The host did not respond, or the return code expired |
 | The host closes the link before its handshake | Wrong or expired code, or a full or started lobby |
 | The host accepts the link and stays silent | The host may be busy with another player |
 | A different build or protocol version | Different versions of the game |
@@ -312,6 +312,22 @@ The host closes the link the same way for a wrong code and for a lobby that is n
 `nightfire.log` records each attempt as `Arena host +12.3s: ...` or `Arena join +12.3s: ...` lines, with the seconds since the attempt began. They cover the start, each stage, the mapping method or the reason it failed, whether STUN answered, guests connecting and being admitted, lobby expiry, cancellation, the error and stage of a failure, and the start of each round. These lines never contain invitations, tokens, or addresses. The `Arena reachability` line has the endpoints, as before.
 
 On macOS 15 and newer, sending to the router or to a multicast address needs the user's Local Network permission. `NSLocalNetworkUsageDescription` in `Info.plist` supplies the text of the request. Raw SSDP does not need `NSBonjourServices`, and macOS does not require the multicast entitlement. The system can refuse the first request while its alert is still open, so hosting again after allowing it can work. The permission follows the code signature, and an ad hoc signature has no stable identity, so a rebuilt or updated app may need the permission again. Programs started from Terminal are allowed automatically, which hides the problem in tests run there. See Apple's [TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy).
+
+### Return codes
+
+A host whose router cannot open a port can still try to connect with a second code. If the host does not answer within three seconds, the guest's screen shows a return code with **Copy Return Code**. The guest sends it to the host and keeps the screen open. The host copies it and selects **Paste Guest's Return Code** in the lobby. Each guest who needs one has their own code. Other guests can keep joining with the invitation alone.
+
+Three seconds covers the first three ENet requests (0, 0.5 and 1.5 s), so a reachable host answers before the code appears even if two packets are lost. The direct attempt continues after that, and the code disappears if it succeeds.
+
+The return code has the invitation format, with the guest's STUN endpoint and the lobby's token. The host rejects a malformed code, a code with another token, its own invitation, and an endpoint that is not public. It then sends UDP probes to that endpoint from the gameplay socket every 150 ms for up to 30 seconds. The guest sends probes to the host at the same rate for up to five minutes, the life of the lobby. When a probe is answered, the guest opens the normal ENet connection to the address the answer came from. Token check, compatibility handshake and match setup are the same as on the one-code path, and so is the gameplay protocol.
+
+Many routers forget an idle UDP mapping after about 30 seconds. While the lobby waits for players, the host repeats its STUN request every 15 seconds, which allows one lost packet. The guest's probes keep its own mapping open.
+
+A guest asks two STUN services. If they report different endpoints, the router may use another port for each destination, and the screen warns that the connection may still be blocked. If no service reports a public address, there is no return code and the direct attempt runs for its usual 30 seconds. Some routers block both methods. Then the other player should host.
+
+The attempt lines in the log report the STUN replies, each accepted or rejected return code, the probe counts and the result. They contain no address, code or token. In a terminal run, add `--arena-return-file PATH` on both sides. The guest writes its return code to that file and the host reads codes from its own file. Without the option, a terminal guest only tries the direct connection.
+
+Run `python3 tools/check_arena_punch.py "$nightfire" "$disc" --logs build/arena-punch-check` for an automated check with two and three players. It places the game processes behind a simulated NAT on loopback that drops packets from any peer the process has not sent to. The checker confirms that the one-code path connects without that filter and fails with it. It then checks an exchange longer than the mapping lifetime, rejected codes, cancellation and retry, changed peer ports, lost, duplicated and forged probes, and a match and rematch. The loopback override, `--arena-test-punch-loopback`, only works from the command line and never applies to menu lobbies. Traversal through physical routers on two networks remains unverified.
 
 ### Two-code UDP connectivity probe
 

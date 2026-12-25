@@ -14,9 +14,10 @@ Rect panel(const Canvas& canvas) {
     return {center - width, 156, center + width, 922};
 }
 
-Rect button_rect(const Rect& panel, int index) {
-    const float y = 565.0f + 74.0f * index;
-    return {panel.x0 + 38, y, panel.x1 - 38, y + 62};
+Rect button_rect(const Rect& panel, int index, size_t count) {
+    const float pitch = count > 4 ? 69.0f : 74.0f;
+    const float y = (count > 4 ? 552.0f : 565.0f) + pitch * index;
+    return {panel.x0 + 38, y, panel.x1 - 38, y + pitch - 12};
 }
 
 }  // namespace
@@ -24,7 +25,8 @@ Rect button_rect(const Rect& panel, int index) {
 void ArenaOnline::show(Page page) {
     page_ = page;
     focus_ = 0;
-    ready_ = paste_down_ = false;
+    ready_ = paste_down_ = accepts_return_ = returning_ = false;
+    return_code_.clear();
     if (page == Page::Closed || page == Page::Entry) code_.clear();
     status_.clear();
     invitation_.clear();
@@ -48,6 +50,13 @@ void ArenaOnline::update(std::string status, std::string invitation, std::string
     ready_ = ready;
 }
 
+void ArenaOnline::set_return(std::string code, bool accepts) {
+    return_code_ = std::move(code);
+    accepts_return_ = accepts;
+    // The button stays, disabled, once the guest connects: Cancel must not move under a press.
+    returning_ |= !return_code_.empty();
+}
+
 std::vector<ArenaOnline::Button> ArenaOnline::buttons() const {
     switch (page_) {
         case Page::Entry:
@@ -59,8 +68,12 @@ std::vector<ArenaOnline::Button> ArenaOnline::buttons() const {
         case Page::Hosting:
             return {{L"Copy Internet Invitation", Action::Copy, !invitation_.empty()},
                     {L"Copy Same-Computer Invitation", Action::CopySameComputer, !same_computer_invitation_.empty()},
+                    {L"Paste Guest's Return Code (optional)", Action::PasteReturn, accepts_return_},
                     {L"Start Match", Action::Start, ready_}, {L"Cancel", Action::Cancel}};
         case Page::Joining:
+            if (returning_) {
+                return {{L"Copy Return Code", Action::CopyReturn, !return_code_.empty()}, {L"Cancel", Action::Cancel}};
+            }
             return {{L"Cancel", Action::Cancel}};
         case Page::Error:
             return {{L"Back", Action::Back}};
@@ -77,16 +90,17 @@ ArenaOnline::Action ArenaOnline::frame(float dt, const UiInput& input, const Can
         return page_ == Page::Hosting || page_ == Page::Joining ? Action::Cancel : Action::Back;
     }
     const auto* keys = input.keys;
-    const bool paste = page_ == Page::Join && keys && keys['V'] &&
+    const bool host_paste = page_ == Page::Hosting && accepts_return_;
+    const bool paste = (page_ == Page::Join || host_paste) && keys && keys['V'] &&
                        (keys[key::Control] || keys[key::LWin] || keys[key::RWin]);
-    if (paste && !std::exchange(paste_down_, paste)) return Action::Paste;
+    if (paste && !std::exchange(paste_down_, paste)) return host_paste ? Action::PasteReturn : Action::Paste;
     paste_down_ = paste;
     const auto actions = buttons();
     if (nav_.fire(Nav::Up)) focus_ = std::max(0, focus_ - 1);
     if (nav_.fire(Nav::Down)) focus_ = std::min(int(actions.size()) - 1, focus_ + 1);
     const Rect box = panel(canvas);
     for (int i = 0; i < int(actions.size()); ++i) {
-        if (!nav_.inside || !button_rect(box, i).contains(nav_.mx, nav_.my)) continue;
+        if (!nav_.inside || !button_rect(box, i, actions.size()).contains(nav_.mx, nav_.my)) continue;
         if (nav_.moved || nav_.pressed) focus_ = i;
         if (nav_.pressed && actions[i].enabled) return actions[i].action;
     }
@@ -116,7 +130,7 @@ void ArenaOnline::draw(DrawList& list, const Frame& frame) const {
         list.text({left, y, right, y + 39}, lines[i], tk.type.body, tk.color.text);
     }
     const auto actions = buttons();
-    const std::string* code = &code_;
+    const std::string* code = page_ == Page::Joining && !return_code_.empty() ? &return_code_ : &code_;
     if (page_ == Page::Hosting) {
         const bool show_same_computer = invitation_.empty() ||
             (!same_computer_invitation_.empty() && actions[focus_].action == Action::CopySameComputer);
@@ -129,7 +143,7 @@ void ArenaOnline::draw(DrawList& list, const Frame& frame) const {
         list.text(field, shown, fit_style(frame, shown, tk.type.body, field.w(), 20), tk.color.accent);
     }
     for (int i = 0; i < int(actions.size()); ++i) {
-        Rect row = button_rect(box, i);
+        Rect row = button_rect(box, i, actions.size());
         if (i == focus_) list.fill(row, tk.color.hairline_2.with_alpha(.36f), 4);
         row.x0 += 16;
         list.text(row, std::wstring(actions[i].label), tk.type.body,

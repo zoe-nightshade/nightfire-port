@@ -25,6 +25,9 @@ constexpr auto kStartupTimeout = 30s;
 constexpr auto kLobbyTimeout = 120s;
 constexpr auto kInvitationFailureDelay = 500ms;
 constexpr int kMaxInvitationFailures = 16;
+// The guest is already sending probes when its code arrives, so a path that can
+// open does so within a few round trips.
+constexpr auto kReturnCodeTimeout = 30s;
 constexpr size_t kMaxQueuedPackets = kMaxHumans * ArenaTickBuffer::kCapacity;
 using Deadline = std::chrono::steady_clock::time_point;
 
@@ -124,6 +127,14 @@ void exchange_compatibility(ArenaWire& wire, WireLink& link, const Compatibility
     check_compatibility(identity, decode_compatibility(hello));
 }
 
+std::string punch_text(const PunchReport& punch) {
+    char text[128];
+    std::snprintf(text, sizeof(text), "punch result=%s sent=%u received=%u rejected=%u send_errors=%u source_changed=%d",
+                  punch.connected ? "connected" : "failed", punch.sent, punch.received, punch.rejected,
+                  punch.send_errors, int(punch.source_changed));
+    return text;
+}
+
 // Waits for the match setup and echoes the host's round-trip probes.
 void receive_setup(ArenaWire& wire, WireLink& link, SetupPacket& packet, Deadline deadline, const std::atomic<bool>* cancelled) {
     while (std::chrono::steady_clock::now() < deadline && !(cancelled && cancelled->load())) {
@@ -163,6 +174,7 @@ public:
         }
         ArenaLobbyUpdate update{.status = "Waiting for players", .connected = 1, .expected = std::popcount(slots_)};
         std::optional<InviteToken> token;
+        std::optional<Invitation> invited;
         auto report = [&] { if (online.report) online.report(update); };
         auto& log = *online.log;
         PortMappingReport mapping_report{PortMappingFailure::Disabled, "disabled"};
@@ -205,7 +217,7 @@ public:
                 const bool disagreement = observed && *mapped != *observed;
                 update.status = disagreement ? "Router and STUN disagree. Try connecting to confirm reachability" :
                                                "UDP port mapped. Waiting for players";
-            } else if (observed && public_ipv4(observed->address)) {
+            } else if (observed && (online.test_punch_loopback || public_ipv4(observed->address))) {
                 advertised = observed;
                 update.status = mapped ? private_router_status() : unmapped_lobby_status(mapping_report.failure);
             } else if (bound.port && public_ipv4(bound.address)) {
@@ -216,8 +228,35 @@ public:
             } else {
                 throw std::runtime_error("Could not find a usable public UDP endpoint. Try having the other player host.");
             }
-            if (advertised) update.invitation = encode_invitation({*advertised, *token});
+            if (advertised) {
+                invited = Invitation{*advertised, *token};
+                update.invitation = encode_invitation(*invited);
+            }
         }
+        // Runs inside every wait below, so a code can arrive while another guest is
+        // still choosing a character.
+        const auto service_return_codes = [&] {
+            for (const auto& punch : wire_->take_punch_reports()) {
+                log.note(punch_text(punch));
+                update.status = punch.connected ?
+                    "A guest connected with a return code. Waiting for players" :
+                    "Could not reach that guest. Ask for a new return code, or let the other player host.";
+                report();
+            }
+            const auto code = online.take_return_code ? online.take_return_code() : std::nullopt;
+            if (!code) return;
+            try {
+                wire_->punch_guest(decode_return_code(*code, *invited, online.test_punch_loopback),
+                                   std::chrono::steady_clock::now() + kReturnCodeTimeout);
+                log.note("return code accepted");
+                update.status = "Return code accepted. Connecting to the guest";
+            } catch (const std::runtime_error& error) {
+                log.note("return code rejected: " + std::string(error.what()));
+                update.status = error.what();
+            }
+            report();
+        };
+        if (invited) wire_->open_lobby(*token, service_return_codes);
         report();
         log.stage(ConnectStage::WaitForGuests);
         const auto lobby_deadline = std::chrono::steady_clock::now() + (token ? 5min : kLobbyTimeout);
@@ -325,8 +364,32 @@ public:
         auto& log = *online.log;
         if (online.report) online.report({.status = "Connecting to the host"});
         log.stage(ConnectStage::Connect);
-        auto socket = wire_->connect(endpoint, std::chrono::steady_clock::now() + kStartupTimeout, online.cancelled);
-        const auto deadline = std::chrono::steady_clock::now() + kStartupTimeout;
+        std::unique_ptr<WireLink> socket;
+        // Without a report there is nowhere to show a return code.
+        if (online.token && online.report && (online.test_punch_loopback || public_ipv4(endpoint.address))) {
+            GuestJoin join{.token = *online.token, .stun_services = online.stun_services};
+            join.test_loopback = online.test_punch_loopback;
+            join.punched = [&](const PunchReport& punch) { log.note(punch_text(punch)); };
+            join.no_answer = [&](const ReturnPath& path) {
+                log.note("the host has not answered, " + std::string(path.endpoint ? "return code shown" : "no return code") +
+                         " (STUN replies " + std::to_string(path.replies) +
+                         (path.endpoints_differ ? ", endpoints differ)" : ")"));
+                ArenaLobbyUpdate update;
+                if (path.endpoint) update.return_code = encode_invitation({*path.endpoint, *online.token});
+                update.status = !path.endpoint ?
+                    "The host did not answer, and your public address was not found, so there is no return code. Still trying. You can host instead." :
+                    path.endpoints_differ ?
+                    "The host did not answer. Send it this return code and keep this screen open. Your router may still block the connection. If so, host instead." :
+                    "The host did not answer. Copy this return code, send it to the host, and keep this screen open.";
+                online.report(update);
+            };
+            socket = wire_->join_lobby(endpoint, join, online.cancelled);
+        } else {
+            socket = wire_->connect(endpoint, std::chrono::steady_clock::now() + kStartupTimeout, online.cancelled);
+        }
+        // The host greets one guest at a time, and the one before may still be choosing a
+        // character or exchanging a return code. ENet reports a host that goes away.
+        const auto deadline = std::chrono::steady_clock::now() + (online.token ? 5min : kStartupTimeout);
         if (online.report) online.report({.status = "Checking build and game data"});
         log.note("connected to the host");
         log.stage(ConnectStage::Admission);
