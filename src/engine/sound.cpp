@@ -11,6 +11,7 @@
 #include "engine/game.h"
 #include "engine/gamestate.h"
 #include "engine/map_types.h"
+#include "engine/mp_settings.h"
 #include "engine/object.h"
 #include "engine/parsemap.h"
 #include "engine/resetmap.h"
@@ -49,12 +50,7 @@ float out_float(uint32_t sound, int offset, float fallback) {
     return f;
 }
 
-uint32_t mp_word(int offset) {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + offset, 4);
-    return v;
-}
-uint32_t listener_count() { return mp_word(0x180) != 0 ? mp_word(0x1ac) : 1; }
+uint32_t listener_count() { return multiplayer() ? mp_u32(kMpPlayers) : 1; }
 
 // Só para o contador do port: o som tem fala em Snd2Lbl.
 bool is_speech(uint32_t sound) {
@@ -174,7 +170,7 @@ void HandleMapSoundAllocation() {
 // (pos - prev_pos) vai zerada ao IOP (SFXSetupListener a zera).
 void Sound_UpdateListeners() {
     const bool arena = ResetMap_IsSoloArena();
-    const uint32_t n = !arena && mp_word(0x180) != 0 ? (mp_word(0x1ac) & 0xffff) : 1;
+    const uint32_t n = !arena && multiplayer() ? (mp_u32(kMpPlayers) & 0xffff) : 1;
     viewer_tag* last = glb_viewer[0];
     _VECTOR vel{};
     for (uint32_t i = 0; i < n; ++i) {

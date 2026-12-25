@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdlib>
 #include <deque>
+#include <list>
 #include <random>
 #include <stdexcept>
 #include <utility>
@@ -14,6 +15,7 @@
 #endif
 
 #include "engine/arena_tick_buffer.h"
+#include "net/arena_connect_status.h"
 #include "net/arena_stun.h"
 
 namespace nf::arena_net {
@@ -23,6 +25,9 @@ using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using Send = ArenaTransport::Send;
 constexpr size_t kPeerLimit = solo_arena::kMaxHumans;
+// A guest that redials after the probes get through can leave its earlier request
+// half open on the host until ENet times it out. Those need their own room.
+constexpr size_t kHostPeers = 2 * kPeerLimit;
 constexpr size_t kPacketLimit = kPeerLimit * solo_arena::ArenaTickBuffer::kCapacity;
 // ENet holds unreliable packets behind earlier reliable ones of the same
 // channel. Inputs have their own, so a lost checkpoint does not delay them.
@@ -32,6 +37,9 @@ constexpr size_t kChannels = 2;
 constexpr enet_uint32 kConnectTag = 0x4e46454e;
 constexpr std::array<uint8_t, 4> kPunchHeader{'N', 'F', 'P', 1};
 constexpr auto kProbeInterval = 150ms;
+// Many routers drop an idle UDP mapping after 30 s. 15 s leaves room for one lost packet.
+constexpr auto kMappingKeepalive = 15s;
+constexpr auto kRedialAfter = 10s;
 using PunchNonce = std::array<uint8_t, 8>;
 constexpr size_t kPunchNonceOffset = 6 + InviteToken{}.size();
 using PunchPacket = std::array<uint8_t, kPunchNonceOffset + PunchNonce{}.size()>;
@@ -53,11 +61,17 @@ struct StunQuery {
 struct PunchAttempt {
     TcpEndpoint target;
     InviteToken token;
-    ArenaPunchStats& stats;
+    Clock::time_point expires = Clock::time_point::max();
+    ArenaPunchStats stats{};
     PunchNonce nonce{};
     Clock::time_point next_probe{};
     Clock::time_point next_reply{};
     bool confirmed = false;
+
+    bool at(TcpEndpoint endpoint) const { return endpoint == target || stats.peer == endpoint; }
+    PunchReport report(bool connected) const {
+        return {connected, stats.sent, stats.received, stats.rejected, stats.send_errors, stats.peer && *stats.peer != target};
+    }
 };
 
 bool stopped(const std::atomic<bool>* cancelled) { return cancelled && cancelled->load(); }
@@ -149,7 +163,7 @@ public:
     EnetWire(bool hosting, std::optional<TcpEndpoint> bind) : hosting_(hosting) {
         (void)enet_runtime();
         ENetAddress address = enet_address(bind.value_or(TcpEndpoint{}));
-        host_.reset(enet_host_create(bind ? &address : nullptr, hosting_ ? kPeerLimit : 1, kChannels, 0, 0));
+        host_.reset(enet_host_create(bind ? &address : nullptr, hosting_ ? kHostPeers : 1, kChannels, 0, 0));
         if (!host_) throw std::runtime_error("Could not open the Arena UDP socket.");
         host_->maximumPacketSize = std::max(SetupPacket{}.size(), kMaxInputBatchBytes);
         host_->maximumWaitingData = kPacketLimit * host_->maximumPacketSize;
@@ -160,11 +174,10 @@ public:
             EnetWire* previous;
             ~PumpScope() { pump_owner_ = previous; }
         } scope{std::exchange(pump_owner_, this)};
-        host_->intercept = stun_ || punch_ ? &EnetWire::intercept : nullptr;
-        if (punch_ && Clock::now() >= punch_->next_probe) {
-            send_punch(punch_->stats.peer.value_or(punch_->target), false, punch_->nonce);
-            punch_->next_probe = Clock::now() + kProbeInterval;
-        }
+        if (service_) service_();
+        send_keepalive();
+        send_probes();
+        host_->intercept = stun_ || !punches_.empty() ? &EnetWire::intercept : nullptr;
         ENetEvent event{};
         int status = enet_host_service(host_.get(), &event, enet_uint32(wait.count()));
         for (size_t i = 0; status > 0 && i < kPacketLimit; ++i) {
@@ -183,7 +196,7 @@ public:
             if (auto link = take_accepted()) return link;
         }
         if (stopped(cancelled)) throw std::runtime_error("Arena hosting was cancelled.");
-        throw std::runtime_error("Timed out waiting for Arena UDP guests.");
+        throw ArenaConnectError(ConnectIssue::TimedOut, "Timed out waiting for Arena UDP guests.");
     }
 
     std::unique_ptr<WireLink> connect(TcpEndpoint endpoint, WireDeadline deadline,
@@ -197,12 +210,97 @@ public:
             if (peer->state == ENET_PEER_STATE_DISCONNECTED) break;
         }
         if (stopped(cancelled)) throw std::runtime_error("Arena joining was cancelled.");
-        if (!state.connected) throw std::runtime_error("Could not connect to the Arena UDP host.");
+        if (!state.connected) throw ArenaConnectError(ConnectIssue::TimedOut, "Could not connect to the Arena UDP host.");
         return std::make_unique<EnetLink>(*peer, state);
     }
 
+    std::unique_ptr<WireLink> join_lobby(TcpEndpoint host, const GuestJoin& join,
+                                         const std::atomic<bool>* cancelled) override {
+        ENetPeer* peer = nullptr;
+        uint64_t generation = 0;
+        Clock::time_point dialed;
+        const auto dial = [&](TcpEndpoint endpoint) {
+            if (peer) enet_peer_reset(peer);
+            const auto address = enet_address(endpoint);
+            peer = enet_host_connect(host_.get(), &address, kChannels, kConnectTag);
+            if (!peer) throw std::runtime_error("Could not start the Arena UDP connection.");
+            generation = state_for(*peer).generation;
+            dialed = Clock::now();
+        };
+        PunchAttempt* attempt = nullptr;
+        bool connected = false;
+        struct Finish {
+            std::function<void()> run;
+            ~Finish() { run(); }
+        } finish{[&] {
+            if (attempt && join.punched) join.punched(attempt->report(connected));
+            punches_.clear();
+        }};
+        const auto started = Clock::now();
+        auto deadline = started + join.direct_limit;
+        bool waiting = true;  // for a direct answer
+        bool dialed_peer = false;
+        dial(host);
+        while (!stopped(cancelled) && Clock::now() < deadline) {
+            pump(4ms);
+            // A host that refuses the guest connects and closes. The link reports that.
+            if (state_for(*peer).generation != generation) {
+                connected = state_for(*peer).connected;
+                return std::make_unique<EnetLink>(*peer, state_for(*peer));
+            }
+            const auto now = Clock::now();
+            if (waiting && now >= started + join.direct_wait) {
+                waiting = false;
+                // The request in flight goes on: this pumps the same socket.
+                auto observed = stun_observations(join.stun_services, cancelled);
+                if (join.test_loopback && observed.empty()) observed.push_back(TcpEndpoint{TcpEndpoint::kLoopback, bound_endpoint().port});
+                if (stopped(cancelled) || state_for(*peer).generation != generation) continue;
+                const auto path = choose_return_path(observed, join.test_loopback);
+                if (path.endpoint) {
+                    attempt = &add_punch(host, join.token);
+                    deadline = Clock::now() + join.return_limit;
+                }
+                if (join.no_answer) join.no_answer(path);
+                continue;
+            }
+            // Once the probes get through, dial the address they came from at once: ENet
+            // may be many seconds from resending the first request.
+            const bool confirmed = attempt && attempt->confirmed;
+            const bool gave_up = peer->state == ENET_PEER_STATE_DISCONNECTED && now >= dialed + 1s;
+            if ((confirmed && (!dialed_peer || now >= dialed + kRedialAfter)) || gave_up) {
+                dialed_peer = confirmed;
+                dial(confirmed ? *attempt->stats.peer : host);
+            }
+        }
+        if (stopped(cancelled)) throw std::runtime_error("Arena joining was cancelled.");
+        if (attempt) throw std::runtime_error("The return code expired before the host connected. Ask for a new invitation and try again.");
+        throw ArenaConnectError(ConnectIssue::TimedOut, "Could not connect to the Arena UDP host.");
+    }
+
+    void open_lobby(const InviteToken& token, std::function<void()> service) override {
+        lobby_token_ = token;
+        service_ = std::move(service);
+        next_keepalive_ = Clock::now() + kMappingKeepalive;
+    }
+
+    void punch_guest(TcpEndpoint endpoint, WireDeadline expires) override {
+        if (sealed_ || !lobby_token_) return;
+        // Pasting the same code again restarts its time.
+        std::erase_if(punches_, [&](const auto& attempt) { return attempt.target == endpoint; });
+        if (punches_.size() >= kPeerLimit) {
+            reports_.push_back(punches_.front().report(false));
+            punches_.pop_front();
+        }
+        add_punch(endpoint, *lobby_token_).expires = expires;
+    }
+
+    std::vector<PunchReport> take_punch_reports() override { return std::exchange(reports_, {}); }
+
     void seal_lobby() override {
         sealed_ = true;
+        service_ = nullptr;
+        lobby_token_.reset();
+        punches_.clear();
         for (const auto& [peer, generation] : accepted_) {
             auto& state = state_for(*peer);
             if (state.generation != generation || !state.connected) continue;
@@ -243,35 +341,37 @@ public:
 
     std::unique_ptr<WireLink> punch(TcpEndpoint endpoint, const InviteToken& token, WireDeadline deadline,
                                     const std::atomic<bool>* cancelled, ArenaPunchStats& stats) override {
-        PunchAttempt attempt{endpoint, token, stats};
-        arena_secure_random(attempt.nonce);
-        punch_ = &attempt;
+        auto& attempt = add_punch(endpoint, token);
         struct PunchScope {
-            PunchAttempt*& current;
-            ~PunchScope() { current = nullptr; }
-        } scope{punch_};
+            std::list<PunchAttempt>& attempts;
+            ArenaPunchStats& stats;
+            ~PunchScope() {
+                stats = attempts.back().stats;
+                attempts.clear();
+            }
+        } scope{punches_, stats};
         while (!stopped(cancelled) && Clock::now() < deadline) {
             pump(10ms);
             if (hosting_) {
-                if (auto link = take_accepted()) return link;
+                if (auto link = take_accepted(&attempt)) return link;
             } else if (attempt.confirmed) {
-                return connect(*stats.peer, std::min(deadline, Clock::now() + 15s), cancelled);
+                return connect(*attempt.stats.peer, std::min(deadline, Clock::now() + 15s), cancelled);
             }
         }
         if (stopped(cancelled)) throw std::runtime_error("Arena punch probe was cancelled.");
-        if (stats.peer) throw std::runtime_error("Peer probes arrived, but ENet did not connect before the deadline.");
+        if (attempt.stats.peer) throw std::runtime_error("Peer probes arrived, but ENet did not connect before the deadline.");
         throw std::runtime_error("No valid peer probes arrived. Check the return-code exchange and try separate networks.");
     }
 
 private:
-    std::unique_ptr<WireLink> take_accepted() {
+    std::unique_ptr<WireLink> take_accepted(const PunchAttempt* only = nullptr) {
         while (!accepted_.empty()) {
             const auto [peer, generation] = accepted_.front();
             accepted_.pop_front();
             auto& state = state_for(*peer);
             if (!state.connected || state.generation != generation) continue;
             auto link = std::make_unique<EnetLink>(*peer, state);
-            if (!punch_ || punch_->stats.peer == tcp_endpoint(peer->address)) return link;
+            if (!only || only->stats.peer == tcp_endpoint(peer->address)) return link;
         }
         return {};
     }
@@ -300,45 +400,89 @@ private:
             pump(10ms);
         }
         const auto result = stun_->result;
+        if (result) mapping_server_ = server;
         stun_.reset();
         return result;
     }
 
-    void send_punch(TcpEndpoint endpoint, bool reply, std::span<const uint8_t> nonce) {
+    // The answer is not needed. ENet ignores it, like any other datagram without a valid peer.
+    void send_keepalive() {
+        if (!service_ || !mapping_server_ || Clock::now() < next_keepalive_) return;
+        next_keepalive_ = Clock::now() + kMappingKeepalive;
+        StunTransaction id{};
+        arena_secure_random(id);
+        auto request = stun_binding_request(id);
+        ENetBuffer bytes{};
+        bytes.data = request.data();
+        bytes.dataLength = request.size();
+        (void)enet_socket_send(host_->socket, &*mapping_server_, &bytes, 1);
+    }
+
+    PunchAttempt& add_punch(TcpEndpoint endpoint, const InviteToken& token) {
+        auto& attempt = punches_.emplace_back(PunchAttempt{endpoint, token});
+        arena_secure_random(attempt.nonce);
+        return attempt;
+    }
+
+    void send_probes() {
+        const auto now = Clock::now();
+        std::erase_if(punches_, [&](const auto& attempt) {
+            if (now < attempt.expires) return false;
+            reports_.push_back(attempt.report(false));
+            return true;
+        });
+        for (auto& attempt : punches_) {
+            if (now < attempt.next_probe) continue;
+            send_punch(attempt, attempt.stats.peer.value_or(attempt.target), false, attempt.nonce);
+            attempt.next_probe = now + kProbeInterval;
+        }
+    }
+
+    void finish_punch(TcpEndpoint guest) {
+        const auto found = std::ranges::find_if(punches_, [&](const auto& attempt) { return attempt.at(guest); });
+        if (found == punches_.end()) return;
+        reports_.push_back(found->report(true));
+        punches_.erase(found);
+    }
+
+    void send_punch(PunchAttempt& attempt, TcpEndpoint endpoint, bool reply, std::span<const uint8_t> nonce) {
         PunchPacket packet{};
         std::ranges::copy(kPunchHeader, packet.begin());
         packet[4] = uint8_t(hosting_);
         packet[5] = uint8_t(reply);
-        std::ranges::copy(punch_->token, packet.begin() + 6);
+        std::ranges::copy(attempt.token, packet.begin() + 6);
         std::ranges::copy(nonce, packet.begin() + kPunchNonceOffset);
         const auto dest = enet_address(endpoint);
         ENetBuffer data{};
         data.data = packet.data();
         data.dataLength = packet.size();
         const int sent = enet_socket_send(host_->socket, &dest, &data, 1);
-        if (sent > 0) ++punch_->stats.sent;
-        else if (sent < 0) ++punch_->stats.send_errors;
+        if (sent > 0) ++attempt.stats.sent;
+        else if (sent < 0) ++attempt.stats.send_errors;
     }
 
     void receive_punch(TcpEndpoint from, std::span<const uint8_t> bytes) {
-        auto& attempt = *punch_;
-        if (bytes.size() != PunchPacket{}.size() || bytes[3] != kPunchHeader[3] ||
-            bytes[4] != uint8_t(!hosting_) || bytes[5] > 1 || from.address != attempt.target.address || from.port == 0 ||
-            !std::equal(attempt.token.begin(), attempt.token.end(), bytes.begin() + 6)) {
-            ++attempt.stats.rejected;
+        const bool valid = bytes.size() == PunchPacket{}.size() && bytes[3] == kPunchHeader[3] &&
+                           bytes[4] == uint8_t(!hosting_) && bytes[5] <= 1 && from.port != 0;
+        const auto nonce = valid ? bytes.subspan(kPunchNonceOffset) : bytes;
+        const bool reply = valid && bytes[5] == 1;
+        PunchAttempt* match = nullptr;
+        for (auto& attempt : punches_) {
+            if (!valid || from.address != attempt.target.address ||
+                !std::equal(attempt.token.begin(), attempt.token.end(), bytes.begin() + 6)) continue;
+            // Two guests can share an address. The nonce tells their replies apart.
+            if (reply ? std::ranges::equal(nonce, attempt.nonce) : !match || attempt.at(from)) match = &attempt;
+        }
+        if (!match) {
+            for (auto& attempt : punches_) ++attempt.stats.rejected;
             return;
         }
-        const auto nonce = bytes.subspan(kPunchNonceOffset);
-        const bool reply = bytes[5] == 1;
-        if (reply && !std::ranges::equal(nonce, attempt.nonce)) {
-            ++attempt.stats.rejected;
-            return;
-        }
+        auto& attempt = *match;
         ++attempt.stats.received;
         if (!attempt.confirmed || reply) attempt.stats.peer = from;
         if (reply) attempt.confirmed = true;
         else if (Clock::now() >= attempt.next_reply) {
-            send_punch(from, true, nonce);
+            send_punch(attempt, from, true, nonce);
             attempt.next_reply = Clock::now() + 100ms;
         }
     }
@@ -348,7 +492,7 @@ private:
         if (wire == nullptr || wire->host_.get() != host) return 0;
         const auto& source = host->receivedAddress;
         const std::span bytes(host->receivedData, host->receivedDataLength);
-        if (wire->punch_ && bytes.size() >= 3 &&
+        if (!wire->punches_.empty() && bytes.size() >= 3 &&
             std::equal(kPunchHeader.begin(), kPunchHeader.begin() + 3, bytes.begin())) {
             wire->receive_punch(tcp_endpoint(source), bytes);
             return 1;
@@ -377,6 +521,7 @@ private:
                 // deceleration it keeps sending all of them.
                 enet_peer_throttle_configure(event.peer, ENET_PEER_PACKET_THROTTLE_INTERVAL, ENET_PEER_PACKET_THROTTLE_SCALE, 0);
                 if (hosting_) accepted_.emplace_back(event.peer, state.generation);
+                if (lobby_token_) finish_punch(tcp_endpoint(event.peer->address));
                 break;
             case ENET_EVENT_TYPE_RECEIVE: {
                 EnetPacketPtr packet(event.packet);
@@ -404,11 +549,16 @@ private:
 
     inline static thread_local EnetWire* pump_owner_ = nullptr;
     std::optional<StunQuery> stun_;
-    PunchAttempt* punch_ = nullptr;
+    std::list<PunchAttempt> punches_;
+    std::vector<PunchReport> reports_;
+    std::optional<InviteToken> lobby_token_;
+    std::function<void()> service_;
+    std::optional<ENetAddress> mapping_server_;
+    Clock::time_point next_keepalive_{};
     const bool hosting_;
     bool sealed_ = false;
     std::unique_ptr<ENetHost, decltype(&enet_host_destroy)> host_{nullptr, &enet_host_destroy};
-    std::array<PeerState, kPeerLimit> peers_;
+    std::array<PeerState, kHostPeers> peers_;
     std::deque<std::pair<ENetPeer*, uint64_t>> accepted_;
 };
 

@@ -17,6 +17,7 @@
 #include "engine/door.h"
 #include "engine/gamestate.h"
 #include "engine/memory.h"
+#include "engine/mp_settings.h"
 #include "engine/npc.h"
 #include "engine/parsemap.h"
 #include "engine/resetmap.h"
@@ -28,12 +29,6 @@ namespace {
 
 _VECTOR vsub(const _VECTOR& a, const _VECTOR& b) { return {a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w}; }
 _VECTOR vadd(const _VECTOR& a, const _VECTOR& b) { return {a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w}; }
-
-bool mp_any_target() {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + 0x184, 4);
-    return v != 0;
-}
 
 NODE_tag* route_node(const AIRoute_tag* route, int32_t i) { return &route->path->nodes[route->list[i]]; }
 
@@ -1199,7 +1194,7 @@ bool route_still_valid(const AIRoute_tag* route, const obj_tag* target) {
         // Drone targets use a position-only goal. Keep the route until its opponent changes or moves two metres.
         if (target == nullptr || target != route->target_obj) return false;
         if (target != NDrone2_Player() && Vec_SqDist3D(&target->pos, &t->pos.pos) >= 4.0f) return false;
-    } else if (!mp_any_target() && target != t->obj) {
+    } else if (!bots_on() && target != t->obj) {
         return false;
     }
     if (!(t->frame <= route->frame)) return false;

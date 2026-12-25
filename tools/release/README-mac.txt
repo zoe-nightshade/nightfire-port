@@ -91,6 +91,11 @@ PLAYING ARENA
 Choose Multiplayer from the main menu. Seven maps support up to four configurable bots for one local player.
 All eight maps can be explored solo, including Ravine.
 
+Hosting an online match: macOS 15 and newer asks whether Nightfire PC may find devices on your local network. Choose
+"Allow": the game uses it to ask your router to open a port. If the lobby says it could not reach your local network,
+turn Nightfire PC on in System Settings > Privacy & Security > Local Network, then host again. A new version of the
+game may need this permission again, because the app is not signed by Apple.
+
 
 WHERE YOUR FILES ARE
 --------------------

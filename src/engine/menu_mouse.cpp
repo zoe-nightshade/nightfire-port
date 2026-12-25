@@ -10,13 +10,12 @@
 
 #include "engine/input.h"
 #include "engine/menu.h"
+#include "engine/menu_value.h"
 #include "platform/psi_input.h"
 
 MenuMouseStats g_menu_mouse_stats;
 
 namespace {
-
-int32_t val(const void* p) { return int32_t(nf::p32_u(p)); }
 
 M_CONTROL* first_control(M_PAGE* p) { return static_cast<M_CONTROL*>(ll_first(p->controls)); }
 

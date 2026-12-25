@@ -50,4 +50,15 @@ std::optional<TcpEndpoint> stun_binding_endpoint(std::span<const uint8_t> bytes,
     return endpoint;
 }
 
+ReturnPath choose_return_path(std::span<const std::optional<TcpEndpoint>> observations, bool allow_private) {
+    ReturnPath path;
+    for (const auto& observed : observations) {
+        if (!observed || (!allow_private && !public_ipv4(observed->address))) continue;
+        ++path.replies;
+        if (!path.endpoint) path.endpoint = observed;
+        else path.endpoints_differ |= *path.endpoint != *observed;
+    }
+    return path;
+}
+
 }  // namespace nf::arena_net

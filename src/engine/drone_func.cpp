@@ -15,6 +15,7 @@
 #include "engine/drone_stubs.h"
 #include "engine/gamestate.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/object.h"
 #include "engine/resetmap.h"
 #include "engine/vecmath.h"
@@ -155,8 +156,7 @@ void Drone_MessageObjVicinity(uint32_t msg, obj_tag* obj, float radius, uint32_t
 // Um personagem saiu de todas as salas (control_handle_cel_change): fora do multijogador, desligado
 // (NDrone2_Enable(0)) e marcado para remoção; com os bots, BOT_fellOutMap.
 void Drone_FellOutMap(obj_tag* obj) {
-    uint32_t bots;
-    std::memcpy(&bots, MPSettings + 0x184, 4);
+    const uint32_t bots = mp_u32(kMpUnknown184);
     if (bots != 0) {
         BOT_fellOutMap(obj);
         return;

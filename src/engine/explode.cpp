@@ -15,6 +15,7 @@
 #include "engine/gameflow.h"
 #include "engine/gamestate.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/player.h"
 #include "engine/player_weapon.h"
 #include "engine/resetmap.h"
@@ -29,12 +30,6 @@ namespace {
 // Modelos dos detritos de Explode_Update (MetalHash.132 e StoneHash.133, .data do ACTION.ELF).
 uint32_t MetalHash_132[4] = {0x02000414, 0x02000415, 0x02000416, 0x0200041b};
 uint32_t StoneHash_133[4] = {0x02000664, 0x02000665, 0x02000666, 0x02000664};
-
-uint32_t mp_word(uint32_t offset) {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + offset, 4);
-    return v;
-}
 
 EXPLODE_tag* explode_of(obj_tag* obj) { return static_cast<EXPLODE_tag*>(obj->data); }
 
@@ -216,7 +211,7 @@ void Explode_Update(obj_tag* obj) {
         obj->life |= 1;
         return;
     }
-    if (mp_word(0x180) == 1 || x->surface == 0) return;
+    if (mp_u32(kMpMultiplayer) == 1 || x->surface == 0) return;
     if (x->script != nullptr) {
         uint32_t hash;
         std::memcpy(&hash, script_bytes(x->script) + 0x98, 4);
@@ -300,11 +295,11 @@ void Explode_Propagate(_VECTOR* pos, float radius, cel_tag* cel, float damage, o
                 const bool was_alive = bloke_of(o)->health > 0.0f;
                 const float health = Player_Hurt(o, k, pos);
                 if (was_alive && health <= 0.0f) nf::solo_arena::credit_lethal_hit(o, from);
-                if (health <= 0.0f && from != nullptr && mp_word(0x180) != 0) {
+                if (health <= 0.0f && from != nullptr && multiplayer()) {
                     if (Coll_AddHitToList(&o->hits, 9999.0f, nullptr, from) == nullptr) {
                         ++g_explode_guards.hit_heap_empty;
                     }
-                    if (mp_word(0x180) != 0) {
+                    if (multiplayer()) {
                         const BLData* b = static_cast<const BLData*>(o->data);
                         MP_RegisterBulletHit(int16_t(b->player), from, b->health);
                     }

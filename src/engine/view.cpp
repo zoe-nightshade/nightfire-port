@@ -26,6 +26,7 @@
 #include "engine/gameflow.h"
 #include "engine/gamestate.h"
 #include "engine/memory.h"
+#include "engine/mp_settings.h"
 #include "engine/objects.h"
 #include "engine/parsemap.h"
 #include "engine/player.h"
@@ -171,6 +172,8 @@ void view_debug_power_on() {
     VisionRecurseCount = 0;
     SEED_X = 0x1f123bb5;
     SEED_Y = 0x159a55e5;
+    arena_draw_seed_x = SEED_X;
+    arena_draw_seed_y = SEED_Y;
     rotatosky_168 = 0;
     switch_ForceDrawAll = 0;
     GlobalBlur = 0;
@@ -400,8 +403,7 @@ void Camera_Enable(uint32_t index, int8_t active, int8_t sprites, _VECTOR* pos) 
         std::memset(v->lists, 0, 0x1c);
     } else if (v->lists[0] == nullptr) {
         std::memset(v->lists, 0, 0x1c);
-        uint32_t mp;
-        std::memcpy(&mp, MPSettings + 0x180, 4);
+        const uint32_t mp = mp_u32(kMpMultiplayer);
         uint32_t total = 0;
         for (int i = 0; i < 3; ++i) {
             v->sizes[i] = mp != 0 ? uint16_t(AllocSizes_147[i] >> 1) : AllocSizes_147[i];
@@ -479,8 +481,7 @@ void Camera_CreateCameras() {
         }
         return;
     }
-    uint32_t mp;
-    std::memcpy(&mp, MPSettings + 0x180, 4);
+    const uint32_t mp = mp_u32(kMpMultiplayer);
     if (mp != 0) {
         uint16_t n;
         std::memcpy(&n, MPSettings + 0x1ac, 2);

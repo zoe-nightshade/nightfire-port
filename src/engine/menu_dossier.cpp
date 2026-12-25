@@ -12,6 +12,7 @@
 
 #include "engine/gameflow.h"
 #include "engine/gamestate.h"
+#include "engine/menu_value.h"
 #include "engine/mission.h"
 #include "engine/player_stats.h"
 #include "engine/txt.h"
@@ -22,11 +23,6 @@ M_ITEM ds_gadgets[14];
 
 namespace {
 
-int32_t val(const void* p) { return int32_t(nf::p32_u(p)); }
-template <class T>
-T* ptr(int32_t v) {
-    return nf::p32_ptr<T>(uint32_t(v));
-}
 M_MANAGER* mgr(uint8_t index) { return &menu_manager[index]; }
 M_ITEM* sp_items() { return reinterpret_cast<M_ITEM*>(sp_level); }
 uint64_t* bonus_of(uint8_t player) { return reinterpret_cast<uint64_t*>(menu_bonus) + player; }

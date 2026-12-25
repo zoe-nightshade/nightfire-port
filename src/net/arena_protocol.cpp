@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "engine/player_weapon.h"
+#include "net/arena_connect_status.h"
 #include "platform/input_bindings.h"
 
 namespace nf::arena_net {
@@ -37,7 +38,7 @@ uint32_t get(std::span<const uint8_t> packet, size_t word) {
 }
 
 void require_header(std::span<const uint8_t> packet, uint32_t kind) {
-    if (get(packet, 0) != kProtocol) throw std::runtime_error("Incompatible Arena protocol version.");
+    if (get(packet, 0) != kProtocol) throw ArenaConnectError(ConnectIssue::DifferentBuild, "Incompatible Arena protocol version.");
     if (get(packet, 1) != kind) throw std::runtime_error("Unexpected Arena handshake message.");
 }
 
@@ -135,8 +136,10 @@ Compatibility decode_compatibility(const Packet& packet) {
 }
 
 void check_compatibility(const Compatibility& local, const Compatibility& peer) {
-    if (local.simulation != peer.simulation) throw std::runtime_error("Arena peers use different simulation builds.");
-    if (local.assets != peer.assets) throw std::runtime_error("Arena peers use different game data (ACTION.ELF or FILES.BIN).");
+    if (local.simulation != peer.simulation) throw ArenaConnectError(ConnectIssue::DifferentBuild, "Arena peers use different simulation builds.");
+    if (local.assets != peer.assets) {
+        throw ArenaConnectError(ConnectIssue::DifferentData, "Arena peers use different game data (ACTION.ELF or FILES.BIN).");
+    }
 }
 
 SetupPacket encode_setup(const Setup& setup) {

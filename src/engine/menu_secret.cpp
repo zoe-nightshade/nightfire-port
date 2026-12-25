@@ -13,14 +13,10 @@
 
 #include "engine/menu.h"
 #include "engine/mission.h"
+#include "engine/raw_access.h"
 
 namespace {
 
-uint32_t rd32(const uint8_t* p) {
-    uint32_t v;
-    std::memcpy(&v, p, 4);
-    return v;
-}
 M_ITEM* sp_items() { return reinterpret_cast<M_ITEM*>(sp_level); }
 
 // Como cada código monta a sua entrada (+0x20 as missões, +0x28 os bônus) a partir da máscara das missões

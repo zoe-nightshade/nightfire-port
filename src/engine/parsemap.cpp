@@ -20,6 +20,7 @@
 #include "engine/loader.h"
 #include "engine/memory.h"
 #include "engine/modules.h"
+#include "engine/raw_access.h"
 #include "engine/vecmath.h"
 #include "platform/psi.h"
 #include "platform/psi_file.h"
@@ -61,11 +62,6 @@ maptex_tag* pTexData = nullptr;
 uint8_t* prev_block = nullptr;
 char filename[64];
 
-uint32_t rd32(const uint8_t* p) {
-    uint32_t v;
-    std::memcpy(&v, p, 4);
-    return v;
-}
 uint16_t rd16(const uint8_t* p) {
     uint16_t v;
     std::memcpy(&v, p, 2);

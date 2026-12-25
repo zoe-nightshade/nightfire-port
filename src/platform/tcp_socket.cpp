@@ -206,4 +206,29 @@ int TcpSocket::write(std::span<const uint8_t> bytes) {
     return transferred(int(send(state_->socket.get(), reinterpret_cast<const char*>(bytes.data()), int(bytes.size()), flags)));
 }
 
+int last_socket_error() { return socket_error(); }
+
+bool host_unreachable(int error) {
+#ifdef _WIN32
+    return error == WSAEHOSTUNREACH;
+#else
+    return error == EHOSTUNREACH;
+#endif
+}
+
+int udp_send_error(uint32_t interface_address, TcpEndpoint to, std::span<const uint8_t> bytes) {
+    const auto address = socket_address(to);
+    const Handle handle = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (handle == kInvalid) return socket_error();
+    Socket sender(handle);
+    if (interface_address) {
+        const auto local = socket_address({interface_address, 0});
+        if (setsockopt(sender.get(), IPPROTO_IP, IP_MULTICAST_IF, reinterpret_cast<const char*>(&local.sin_addr),
+                       sizeof(local.sin_addr)) != 0) return socket_error();
+    }
+    const auto sent = sendto(sender.get(), reinterpret_cast<const char*>(bytes.data()), int(bytes.size()), 0,
+                             reinterpret_cast<const sockaddr*>(&address), sizeof(address));
+    return sent < 0 ? socket_error() : 0;
+}
+
 }  // namespace nf

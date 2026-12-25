@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <stdexcept>
 
+#include "net/arena_connect_status.h"
 #include "net/arena_invite.h"
 #include "net/arena_stun.h"
 #include "ui/arena_online.h"
+#include "ui/modern_kit.h"
 #include "platform/keys.h"
 
 using namespace nf::arena_net;
@@ -86,6 +88,45 @@ TEST(arena_stun_checks_response_size_transaction_and_xor_endpoint) {
     CHECK(!stun_binding_endpoint(response, transaction));
 }
 
+TEST(arena_return_codes_are_checked_against_the_lobby) {
+    const Invitation lobby{{0x01020304, 5000}, {1, 2, 3}};
+    const auto reason = [&](const std::string& code, bool allow_private = false) -> std::string {
+        try {
+            (void)decode_return_code(code, lobby, allow_private);
+            return {};
+        } catch (const std::runtime_error& error) {
+            return error.what();
+        }
+    };
+    const nf::TcpEndpoint guest{0x05060708, 6000};
+    auto code = encode_invitation({guest, lobby.token});
+    CHECK(decode_return_code(" " + code + "\n", lobby) == guest);
+    CHECK(reason(encode_invitation({guest, {1, 2, 4}})).find("different lobby") != std::string::npos);
+    CHECK(reason(encode_invitation(lobby)).find("your own invitation") != std::string::npos);
+    CHECK(reason("").find("not a complete return code") != std::string::npos);
+    code[0] = code[0] == '0' ? '1' : '0';
+    CHECK(reason(code).find("not a complete return code") != std::string::npos);
+    for (const uint32_t address : {0x7f000001u, 0x0a000001u, 0xc0a80102u, 0x64400001u}) {
+        const auto inside = encode_invitation({{address, 6000}, lobby.token});
+        CHECK(reason(inside).find("no public internet address") != std::string::npos);
+        CHECK(reason(inside, true).empty());
+    }
+}
+
+TEST(arena_return_path_reports_missing_and_disagreeing_public_endpoints) {
+    using Seen = std::vector<std::optional<nf::TcpEndpoint>>;
+    const nf::TcpEndpoint one{0x01020304, 5000}, other{0x01020304, 5001}, inside{0x0a000001, 5000};
+    CHECK(!choose_return_path(Seen{}).endpoint);
+    CHECK(!choose_return_path(Seen{std::nullopt, inside}).endpoint);
+    CHECK(choose_return_path(Seen{inside}, true).endpoint == inside);
+    const auto single = choose_return_path(Seen{std::nullopt, one});
+    CHECK(single.endpoint == one && single.replies == 1 && !single.endpoints_differ);
+    const auto same = choose_return_path(Seen{one, one});
+    CHECK(same.replies == 2 && !same.endpoints_differ);
+    const auto differ = choose_return_path(Seen{one, other});
+    CHECK(differ.endpoint == one && differ.endpoints_differ);
+}
+
 TEST(arena_online_ui_enables_start_after_lobby_readiness) {
     using namespace nf::ui;
     ArenaOnline menu;
@@ -118,6 +159,15 @@ TEST(arena_online_ui_enables_start_after_lobby_readiness) {
     CHECK(press(nf::key::Down) == ArenaOnline::Action::None);
     CHECK(press(nf::key::Down) == ArenaOnline::Action::None);
     CHECK(press(nf::key::Return) == ArenaOnline::Action::None);
+    menu.set_return({}, true);
+    CHECK(press(nf::key::Return) == ArenaOnline::Action::PasteReturn);
+    keys[nf::key::Control] = true;
+    CHECK(press('V') == ArenaOnline::Action::PasteReturn);
+    keys[nf::key::Control] = false;
+    menu.set_return({}, false);
+    CHECK(press(nf::key::Return) == ArenaOnline::Action::None);
+    CHECK(press(nf::key::Down) == ArenaOnline::Action::None);
+    CHECK(press(nf::key::Return) == ArenaOnline::Action::None);
     menu.update("All players are ready", internet, same_computer, L"2 / 2", true);
     CHECK(press(nf::key::Return) == ArenaOnline::Action::Start);
     CHECK(press(nf::key::Escape) == ArenaOnline::Action::Cancel);
@@ -125,4 +175,110 @@ TEST(arena_online_ui_enables_start_after_lobby_readiness) {
     CHECK(press(nf::key::Return) == ArenaOnline::Action::Paste);
     menu.set_code("3Z00-0024-HMH6-NWTY");
     CHECK(press(nf::key::Return) == ArenaOnline::Action::Connect);
+    menu.show(ArenaOnline::Page::Joining);
+    menu.set_return({}, false);
+    CHECK(press(nf::key::Return) == ArenaOnline::Action::Cancel);
+    menu.set_return(internet, false);
+    CHECK(press(nf::key::Return) == ArenaOnline::Action::CopyReturn);
+    CHECK(menu.return_code() == internet);
+    // Once the guest connects, the button is disabled in place and Cancel does not move.
+    menu.set_return({}, false);
+    CHECK(press(nf::key::Return) == ArenaOnline::Action::None);
+    CHECK(press(nf::key::Down) == ArenaOnline::Action::None);
+    CHECK(press(nf::key::Return) == ArenaOnline::Action::Cancel);
+}
+
+TEST(arena_port_mapping_failures_keep_the_strongest_evidence) {
+    using enum PortMappingFailure;
+    // The errors of the playtest: neither request could be sent.
+    CHECK(classify_natpmp_error(-10, true) == LocalNetworkUnreachable);
+    CHECK(classify_natpmp_error(-8, true) == LocalNetworkUnreachable);
+    CHECK(classify_natpmp_error(-10, false) == Error);
+    CHECK(classify_natpmp_error(-3, true) == Error);
+    CHECK(classify_natpmp_error(-100, false) == NoAnswer);
+    CHECK(classify_natpmp_error(-7, false) == Unsupported);
+    CHECK(classify_natpmp_error(-51, false) == Refused);
+    CHECK(classify_upnp_command(718) == Refused);
+    CHECK(classify_upnp_command(-3) == NoAnswer);
+    CHECK(classify_upnp_command(-1) == Error);
+    CHECK(strongest(LocalNetworkUnreachable, NoAnswer) == LocalNetworkUnreachable);
+    // Any reply proves that the router was reached.
+    CHECK(strongest(LocalNetworkUnreachable, Unsupported) == Unsupported);
+    CHECK(strongest(Refused, LocalNetworkUnreachable) == Refused);
+}
+
+TEST(arena_lobby_status_names_a_cause_only_with_evidence) {
+    using enum PortMappingFailure;
+    const auto has = [](const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; };
+    for (const auto failure : {None, Disabled, Cancelled, Error, NoAnswer, LocalNetworkUnreachable, Unsupported, Unusable, Refused}) {
+        for (const bool mac : {false, true}) {
+            const auto text = unmapped_lobby_status(failure, mac);
+            CHECK(has(text, "The code may still work.") && has(text, "return code"));
+            CHECK(has(text, "Privacy & Security > Local Network") == (mac && failure == LocalNetworkUnreachable));
+            CHECK(has(text, "did not answer") == (failure == NoAnswer));
+            CHECK(has(text, "refused") == (failure == Refused));
+        }
+    }
+    CHECK(has(private_router_status(), "The code may still work."));
+}
+
+TEST(arena_join_failures_tell_apart_what_the_protocol_shows) {
+    const auto text = [](ConnectStage stage, ConnectIssue issue, bool host = false) {
+        return connect_failure_text(host, stage, ArenaConnectError(issue, "detail"));
+    };
+    const auto has = [](const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; };
+    CHECK(has(text(ConnectStage::Connect, ConnectIssue::TimedOut), "did not respond"));
+    // A wrong code and a closed lobby look the same to a guest.
+    const auto rejected = text(ConnectStage::Admission, ConnectIssue::Closed);
+    CHECK(has(rejected, "wrong or expired") && has(rejected, "full"));
+    CHECK(has(text(ConnectStage::Admission, ConnectIssue::TimedOut), "busy"));
+    CHECK(has(text(ConnectStage::Admission, ConnectIssue::DifferentBuild), "different versions"));
+    CHECK(has(text(ConnectStage::Admission, ConnectIssue::DifferentData), "different game data"));
+    CHECK(has(text(ConnectStage::ReceiveSetup, ConnectIssue::Closed), "closed the lobby"));
+    CHECK(has(text(ConnectStage::WaitForGuests, ConnectIssue::TimedOut, true), "expired"));
+    CHECK(connect_failure_text(false, ConnectStage::Connect, std::runtime_error("detail")) == "detail");
+    CHECK(player_text(ArenaAttemptError("detail", "shown")) == "shown");
+    CHECK(player_text(std::runtime_error("detail")) == "detail");
+}
+
+TEST(arena_attempt_log_times_each_stage_and_ends_once) {
+    std::vector<std::string> lines;
+    const auto begin = ArenaAttemptLog::Clock::now() - std::chrono::seconds(12);
+    ArenaAttemptLog log(false, [&](const std::string& line) { lines.push_back(line); }, begin);
+    log.stage(ConnectStage::Connect);
+    log.failed(ArenaConnectError(ConnectIssue::TimedOut, "no reply"), false);
+    log.failed(std::runtime_error("again"), true);
+    CHECK(lines.size() == 3);
+    CHECK(lines[0].starts_with("Arena join +12.") && lines[0].ends_with("s: attempt started\n"));
+    CHECK(lines[1].ends_with(": connecting to the host\n"));
+    CHECK(lines[2].ends_with(": failed while connecting to the host: no reply\n"));
+    ArenaAttemptLog cancelled(true, [&](const std::string& line) { lines.push_back(line); });
+    cancelled.stage(ConnectStage::WaitForGuests);
+    cancelled.failed(std::runtime_error("stopped"), true);
+    CHECK(lines.back().starts_with("Arena host +0.") && lines.back().ends_with(": cancelled while waiting for players\n"));
+}
+
+TEST(arena_online_ui_has_room_for_every_status) {
+    using namespace nf::ui;
+    // Wider than the body font's average (measured in a screenshot), at the narrowest supported shape.
+    const Measure measure = [](const std::wstring& text, const TextStyle& style) { return float(text.size()) * style.size * .52f; };
+    std::vector<std::string> texts{private_router_status()};
+    for (int failure = 0; failure <= int(PortMappingFailure::Refused); ++failure) {
+        for (const bool mac : {false, true}) texts.push_back(unmapped_lobby_status(PortMappingFailure(failure), mac));
+    }
+    for (int stage = 0; stage <= int(ConnectStage::WaitForHost); ++stage) {
+        for (int issue = 0; issue <= int(ConnectIssue::DifferentData); ++issue) {
+            for (const bool host : {false, true}) {
+                texts.push_back(connect_failure_text(host, ConnectStage(stage), ArenaConnectError(ConnectIssue(issue), "detail")));
+            }
+        }
+    }
+    for (const auto [width, height] : {std::pair{1024, 768}, std::pair{1920, 1080}}) {
+        const Canvas canvas = make_canvas(width, height);
+        const Frame frame{default_tokens(), canvas, measure};
+        const float room = std::min(1120.0f, (canvas.right - canvas.left) * .9f) - 76.0f;
+        for (const auto& text : texts) {
+            CHECK(wrap_lines(frame, std::wstring(text.begin(), text.end()), default_tokens().type.body, room).size() <= 3);
+        }
+    }
 }

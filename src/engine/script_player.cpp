@@ -13,6 +13,7 @@
 #include "engine/loader.h"
 #include "engine/memory.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/parsemap.h"
 #include "engine/player.h"
 #include "engine/player_weapon.h"
@@ -33,12 +34,6 @@ SCRIPTPLAYER_tag* sp_of(obj_tag* obj) { return static_cast<SCRIPTPLAYER_tag*>(ob
 SCRIPTINFO* current(SCRIPTPLAYER_tag* sp) { return sp->scripts[sp->cur]; }
 // O hash do outro script (o que não está em uso).
 uint32_t other_hash(const SCRIPTPLAYER_tag* sp) { return sp->hashes[sp->cur != 0 ? 0 : 1]; }
-
-bool multiplayer() {
-    uint32_t mp;
-    std::memcpy(&mp, MPSettings + 0x180, 4);
-    return mp != 0;
-}
 
 }  // namespace
 

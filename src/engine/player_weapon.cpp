@@ -36,6 +36,7 @@
 #include "engine/hashtable.h"
 #include "engine/input.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/object.h"
 #include "engine/pickup.h"
 #include "engine/player.h"
@@ -89,11 +90,6 @@ const uint32_t kSatchelDigits[10] = {0x2000791, 0x2000792, 0x2000793, 0x2000794,
 const uint32_t kPdaDigits[10] = {0x2000a09, 0x2000a0a, 0x2000a0b, 0x2000a0c, 0x2000a0d,
                                  0x2000a0e, 0x2000a0f, 0x2000a10, 0x2000a11, 0x2000a12};
 
-uint32_t mp_flag(uint32_t offset) {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + offset, 4);
-    return v;
-}
 uint32_t cheat(uint32_t offset) {
     uint32_t v;
     std::memcpy(&v, CheatInfo + offset, 4);
@@ -244,7 +240,7 @@ uint32_t Player_EquipWeapon(BLData* b, int16_t weapon, int16_t rounds) {
     obj_tag* player = glb_players[b->player];
     weapon_definition_tag* d = weapon_def(w);
     if (d->skin == 0 || hashtable_getitem(d->skin) == nullptr) return 0;
-    if (mp_flag(0x180) == 0) {
+    if (!multiplayer()) {
         w = int16_t(Upgrade_Weapon(uint32_t(w)));
         d = weapon_def(w);
         if (d->klass == 0x33) b->weapons[17].have = 0;
@@ -405,7 +401,7 @@ void Player_ResetSoloArenaLoadout(obj_tag* obj) {
 // fase (em algumas fases, as que vieram da anterior por Player_RamLoad). A arma pedida (next_weapon)
 // entra na mão pela máquina de estados de Player_SetWeaponAnimObj.
 void Player_InitWeapon(BLData* b, obj_tag* obj, level_tag*) {
-    if (mp_flag(0x180) == 0) {
+    if (!multiplayer()) {
         if (GameState.difficulty == 2) {
             MAX_AUTO_AIM_DIST_MIDL = 14.0f;
             MAX_AUTO_AIM_DIST_NEAR = 8.0f;
@@ -501,7 +497,7 @@ void Player_InitWeapon(BLData* b, obj_tag* obj, level_tag*) {
     anim->weapon = kWeaponNone;
     b->look_state = 3;
     int16_t last = VIDEO_FRAME_RATE == 50 ? 0x59 : 0x5b;
-    if (mp_flag(0x180) != 0) {
+    if (multiplayer()) {
         if (ResetMap_IsSoloArena()) {
             Player_ResetSoloArenaLoadout(obj);
         } else {
@@ -713,7 +709,7 @@ void Player_SetWeaponAnimObj(obj_tag* obj, _VECTOR* sway) {
     weapon_definition_tag* cur = weapon_def(anim->weapon);
     const int8_t player = b->player;
     const int8_t idle_before = b->idle_state;
-    const uint32_t mp = mp_flag(0x180) != 0 ? 1u : 0u;
+    const uint32_t mp = multiplayer() ? 1u : 0u;
     const int16_t idle_delay = int16_t(int16_t(FRAME_RATE_INT) * 20);
     weapon_definition_tag* shown = cur;
     if (b->gun->state == 0) {
@@ -788,10 +784,10 @@ void Player_SetWeaponAnimObj(obj_tag* obj, _VECTOR* sway) {
         case 0xe:
             shown = prev;
             if (AnimScriptIsStopped(gun)) {
-                if (gun->state == 0xe && mp_flag(0x180) == 0) b->weapons[anim->prev_weapon].have = 0;
+                if (gun->state == 0xe && !multiplayer()) b->weapons[anim->prev_weapon].have = 0;
                 if (anim->next_weapon != anim->weapon) {
                     anim->weapon = anim->next_weapon;
-                    if (mp_flag(0x184) != 0) MP_sendTeamBotMessage(2, 0x44, anim->next_weapon, 0, obj);
+                    if (mp_u32(kMpUnknown184) != 0) MP_sendTeamBotMessage(2, 0x44, anim->next_weapon, 0, obj);
                 }
                 gun->state = 3;
             }
@@ -1531,7 +1527,7 @@ void Player_LaserPointer(obj_tag* obj) {
 void Player_SetWatch(obj_tag* obj) {
     float base = 0.0f;
     BLData* b = bloke(obj);
-    if (mp_flag(0x180) != 0) return;
+    if (multiplayer()) return;
     obj_tag* gun = b->gun;
     if (gun == nullptr || gun->sphere_src == nullptr) return;
     switch (GameState.level_file) {
@@ -1819,7 +1815,7 @@ void Player_Zoom(obj_tag* obj) {
             }
         }
     }
-    if (mp_flag(0x180) == 0 && b->zoom != before) GlobalBlur = 0x7f;
+    if (!multiplayer() && b->zoom != before) GlobalBlur = 0x7f;
 }
 
 // [decomp] 0x001a73f8 Check_AutoAim
@@ -1838,8 +1834,7 @@ void Check_AutoAim(obj_tag* obj, obj_tag* target, float* best) {
     BLData* b = bloke(obj);
     viewer_tag* v = glb_viewer[b->player];
     if (target == nullptr || target->unknown_fc == 0) return;
-    uint32_t mp_team;
-    std::memcpy(&mp_team, MPSettings + 0x184, 4);
+    const uint32_t mp_team = mp_u32(kMpUnknown184);
     const uint8_t type = target->type;
     if (type == 2) {
         Drone_tag* d = static_cast<Drone_tag*>(target->data);
@@ -1913,7 +1908,7 @@ void Player_AutoAim(obj_tag* obj) {
     ANIMOBJ_tag* anim = anim_of(obj);
     const auto* controls = nf::solo_arena::human_control_options(b->player);
     const auto& settings = PlayerSetting[b->player];
-    const bool on = controls ? controls->autoaim : (mp_flag(0x180) == 0 ? settings.autoaim : settings.autoaim_mp) != 0;
+    const bool on = controls ? controls->autoaim : (!multiplayer() ? settings.autoaim : settings.autoaim_mp) != 0;
     if ((on || uint8_t(anim->weapon - 0x50) < 2) && (anim->flags & 1) == 0) {
         float best = Autoaim_Range;
         if (uint32_t(uint8_t(anim->weapon)) - 0x50u < 2u) {
@@ -2149,7 +2144,7 @@ void Player_WeaponFiring(obj_tag* obj, int8_t force) {
         if (klass - 0x50u < 2u) {
             if (int16_t(obj->unknown_f6) == kPlrGrapple && b->unknown_15c == 1) return;
             if (b->move_locked != 0) return;
-            if (!(b->touch_type == 2 || mp_flag(0x180) != 0)) return;
+            if (!(b->touch_type == 2 || multiplayer())) return;
         }
         if (klass == 0x58) {
             obj_tag* t = b->target;
@@ -2312,7 +2307,7 @@ void Player_WeaponInitBullet(obj_tag* obj, weapon_definition_tag* def) {
             Bullet_init(player, obj, obj, def, &from, &dir, 0xffff);
         }
     }
-    if (def->skin != 0 && (def->flags2 & 0x40) != 0 && mp_flag(0x180) == 0) Bullet_init_casing(obj);
+    if (def->skin != 0 && (def->flags2 & 0x40) != 0 && !multiplayer()) Bullet_init_casing(obj);
     if (def->ammo_type == 0 && def->on_fire != nullptr) def->on_fire(obj);
 }
 
@@ -2330,7 +2325,7 @@ void Player_MuzzleFlash(obj_tag* obj, _VECTOR* target) {
         AnimGetBoneWorldTrans(b->gun, bone, 0, &at, &m);
         b->muzzle_time = d->klass == 0x33 ? 7 : 3;
         Light_Create(&at, d->light_r, d->light_g, d->light_b, d->light_range, 0, 0, 1, 2.0f, 0, 0, 0, 0xffff);
-        if (mp_flag(0x180) == 0) {
+        if (!multiplayer()) {
             smoke = (d->flags & 0x2000) == 0;
             if (smoke) {
                 _VECTOR rot{0.0f, 0.0f, Rand_FRand(6.2831855f), 0.0f};
@@ -2348,7 +2343,7 @@ void Player_MuzzleFlash(obj_tag* obj, _VECTOR* target) {
         if ((d->flags2 & 0x80) != 0 && b->taser_hit != 0) Draw_TaserBeam(b, target);
         Collide_FreeHitList(&hits);
     }
-    if (mp_flag(0x180) != 0) {
+    if (multiplayer()) {
         uint32_t flash = 0;
         const int32_t i = AnimDatumGetWeaponInfo(obj, nullptr, &flash, nullptr);
         if (-1 < i) AnimDatumSetEntity(obj, i + 1, flash, 3);

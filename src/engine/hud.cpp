@@ -32,6 +32,7 @@
 #include "engine/hashtable.h"
 #include "engine/input.h"
 #include "engine/lights.h"
+#include "engine/mp_settings.h"
 #include "engine/player_ads.h"
 #include "engine/memory.h"
 #include "engine/mission.h"
@@ -108,9 +109,6 @@ template <class T>
 T rd(const void* base, uint32_t offset) {
     return rd<T>(static_cast<const uint8_t*>(base), offset);
 }
-
-uint32_t mp_on() { return rd<uint32_t>(MPSettings, 0x180); }
-uint32_t mp_u32(uint32_t offset) { return rd<uint32_t>(MPSettings, offset); }
 
 void set_alpha(sprite* s, uint32_t a) { s->colour = (s->colour & 0xffffff00u) | (a & 0xffu); }
 
@@ -250,7 +248,7 @@ void HUD_Init(BLData* b, obj_tag* obj) {
     ctimer = 0;
     hud->crosshair = Sprite_Create2(&CrossHair);
     if (hud->crosshair != nullptr) Sprite_Link2Viewer(hud->crosshair, uint16_t(int16_t(b->player)));
-    HUDPANECREATE_tag** list = mp_on() == 0 ? PaneList : MPPaneList;
+    HUDPANECREATE_tag** list = !multiplayer() ? PaneList : MPPaneList;
     for (uint32_t i = 0; i < kHudPanes; i = uint16_t(i + 1)) {
         HUDPANECREATE_tag* create = list[i];
         HUDPANE_tag* pane = &hud_of(b)->panes[i];
@@ -302,7 +300,7 @@ void HUD_ValidateXY(int16_t* x, int16_t* y, uint16_t w, uint16_t h, uint16_t pla
     const float height = v->height;
     const float x0 = v->viewport[0];
     uint16_t players = 1;
-    if (mp_on() != 0) players = rd<uint16_t>(MPSettings, 0x1ac);
+    if (multiplayer()) players = rd<uint16_t>(MPSettings, kMpPlayers);
     uint16_t min_y = uint16_t(int32_t(y0 + 16.0f));
     uint16_t min_x = uint16_t(int32_t(x0 + 16.0f));
     uint16_t max_x = uint16_t(int32_t(float(uint16_t(int32_t(width - 16.0f))) + x0));
@@ -393,7 +391,7 @@ void HUD_UpdateBloodPane(BLData* b, HUDPANE_tag* pane, obj_tag* obj) {
     const int16_t next = int16_t(int32_t(done + FRAME_RATE_MUL));
     drip->y = int16_t(int32_t(float(drip->y) + FRAME_RATE_MUL));
     back->h = next;
-    if (mp_on() != 0) {
+    if (multiplayer()) {
         const float room = v->height - float(int32_t(next));
         const float grown = float(drip->h) + mul;
         drip->h = int16_t(int32_t(room < grown ? room : grown));
@@ -494,7 +492,7 @@ void HUD_UpdateAmmoPane(BLData* b, HUDPANE_tag* pane, obj_tag* obj) {
             name_spr->priority = 0x1c;
         }
         mode_spr->priority = mode_mode;
-        const uint32_t label = rd<uint32_t>(weapon_def(next), mp_on() == 0 ? 0x38 : 0x3c);
+        const uint32_t label = rd<uint32_t>(weapon_def(next), !multiplayer() ? 0x38 : 0x3c);
         if (label == 0xffffffffu) {
             if (name_spr->text != nullptr) name_spr->text[0] = 0;
         } else {
@@ -570,7 +568,7 @@ void HUD_UpdateAmmoPane(BLData* b, HUDPANE_tag* pane, obj_tag* obj) {
 // Multijogador: prende o sprite dentro da área da câmera do jogador, 16 pixels para dentro das
 // bordas externas da tela.
 void HUD_FixMP(sprite* sp, int16_t player) {
-    if (mp_on() == 0) return;
+    if (!multiplayer()) return;
     sprite* s = sp;
     const viewer_tag* v = glb_viewer[player];
     const int16_t y1 = int16_t(int32_t(v->viewport[3]));
@@ -578,7 +576,7 @@ void HUD_FixMP(sprite* sp, int16_t player) {
     const int16_t x1 = int16_t(int32_t(v->viewport[1]));
     const int16_t y0 = int16_t(int32_t(v->viewport[2]));
     int16_t lo_x = x0, hi_x = x1, lo_y = y0, hi_y = y1;
-    const uint32_t players = mp_u32(0x1ac);
+    const uint32_t players = mp_u32(kMpPlayers);
     const auto in = [](int16_t v) { return int16_t(v + 0x10); };
     const auto out = [](int16_t v) { return int16_t(v - 0x10); };
     if (players == 1) {
@@ -1079,7 +1077,7 @@ void HUD_CreateOICWPane(BLData* b, HUDPANE_tag* pane, HUDPANECREATE_tag* create,
     HUD_CalcWidthHeight(create, reinterpret_cast<int16_t*>(&create->w), reinterpret_cast<int16_t*>(&create->h));
     HUD_CreateDefault(b, pane, create, obj);
     shrink_sprites(b, pane, create);
-    if (mp_on() != 0) {
+    if (multiplayer()) {
         OICW_timer = -555;  // 0xfdd5
         OICW_mode = 2;
         return;
@@ -1099,7 +1097,7 @@ void HUD_CreateOICWPane(BLData* b, HUDPANE_tag* pane, HUDPANECREATE_tag* create,
 // o pisca-pisca do fim (modo 1, meio segundo) e a mira pronta (modo 2, linhas escondidas). Desligada
 // volta ao começo. Mira ligada desliga a visão especial da câmera.
 void HUD_UpdateOICWPane(BLData* b, HUDPANE_tag* pane, obj_tag*) {
-    if (mp_on() != 0) return;
+    if (multiplayer()) return;
     if (pane->enabled == 0) {
         if (OICW_mode != 2) {
             OICW_mode = 0;
@@ -1159,7 +1157,7 @@ void HUD_UpdateNightSightPane(BLData* b, HUDPANE_tag* pane, obj_tag*) {
     const uint8_t scroll = Scrl_247;
     ++Scrl_247;
     if ((scroll & 1) != 0) noise->v = int16_t(Rand_Rand(uint32_t(int32_t(uint16_t(noise->tex_h)) - 1)));
-    if (mp_on() == 0) Light_Create(&v->pos, 0xff, 0xff, 0xff, 32.0f, 0, 0, 1, 2.5f, 0, 0, 0, 0xffff);
+    if (!multiplayer()) Light_Create(&v->pos, 0xff, 0xff, 0xff, 32.0f, 0, 0, 1, 2.5f, 0, 0, 0, 0xffff);
     set_bar(pane->sprites[4], b->unknown_920 * 0.00055555557f);
 }
 
@@ -1281,7 +1279,7 @@ void HUD_CreateRedeemer(BLData* b, HUDPANE_tag* pane, HUDPANECREATE_tag* create,
     shrink_sprites(b, pane, create);
     auto* models = reinterpret_cast<P32<obj_tag>*>(nf::raw(pane->extra));
     for (uint32_t i = 0; i < create->extra; i = uint16_t(i + 1)) {
-        if (mp_on() != 0) {
+        if (multiplayer()) {
             models[i] = nullptr;
             continue;
         }
@@ -1457,7 +1455,7 @@ void HUD_UpdateCrossHair(BLData* b, sprite* sp) {
 void HUD_MonitorNightSight(BLData* b) {
     obj_tag* p = glb_players[b->player];
     if (b == nullptr || b->active == 0) return;
-    if (p->state != 1 || mp_on() != 0 || p->type == 0x12) return;
+    if (p->state != 1 || multiplayer() || p->type == 0x12) return;
     const int16_t sub = int16_t(p->unknown_f6);
     if (sub != 0 && (sub < 3 || 5 < sub)) return;
     viewer_tag* v = viewer_of(b);
@@ -1515,7 +1513,7 @@ void HUD_CreateMPScorePane(BLData* b, HUDPANE_tag* pane, HUDPANECREATE_tag* crea
     shift_sprites(b, pane, create);
     P32<sprite>* s = pane->sprites;
     for (int32_t i = 0; i < 7; ++i) HUD_FixMP(s[i], int16_t(b->player));
-    const uint32_t game = ResetMap_IsSoloArena() ? nf::solo_arena::rules().scenario : mp_u32(0x1a4);
+    const uint32_t game = ResetMap_IsSoloArena() ? nf::solo_arena::rules().scenario : mp_u32(kMpScenario);
     if (game == 0x400) {
         s[1]->y = int16_t(s[1]->y - 0x10);
         s[2]->y = int16_t(s[2]->y - 0x20);
@@ -1535,7 +1533,7 @@ void HUD_CreateMPScorePane(BLData* b, HUDPANE_tag* pane, HUDPANECREATE_tag* crea
     FuckOffSprite3 = 0;
     s[0]->x = int16_t(s[0]->x + 0x18);
     s[0]->y = int16_t(s[0]->y - 3);
-    const bool teams = ResetMap_IsSoloArena() ? nf::solo_arena::round().team_game() : mp_u32(0x18c) != 0;
+    const bool teams = ResetMap_IsSoloArena() ? nf::solo_arena::round().team_game() : mp_u32(kMpTeams) != 0;
     const bool hill_score = ResetMap_IsSoloArena() && nf::solo_arena::rules().hill_game();
     if (!teams && !hill_score && mp_u32(0x190) == 0 && game != 0x400) {
         s[3]->priority = -1;
@@ -1585,7 +1583,7 @@ void HUD_MPUpdatePane(BLData* b, HUDPANE_tag* pane, obj_tag* obj) {
     icon_b->priority = -1;
     icon_c->priority = -1;
     const bool solo = ResetMap_IsSoloArena();
-    const uint32_t game = solo ? nf::solo_arena::rules().scenario : mp_u32(0x1a4);
+    const uint32_t game = solo ? nf::solo_arena::rules().scenario : mp_u32(kMpScenario);
     const auto assassin_icons = [&]() {
         if (MP_IsAssasin(me)) {
             icon_a->priority = 0x1e;
@@ -1719,7 +1717,7 @@ void HUD_RadarUpdate(BLData* b, HUDPANE_tag* pane, obj_tag* obj) {
     }
     sprite* assassin = nullptr;
     sprite* target_mark = nullptr;
-    const uint32_t game = mp_u32(0x1a4);
+    const uint32_t game = mp_u32(kMpScenario);
     if (game == 0x400) {
         assassin = rd<P32<sprite>>(MPGame, uint32_t(b->player) * 8 + 0x1b4);
         target_mark = rd<P32<sprite>>(MPGame, uint32_t(b->player) * 8 + 0x1b0);
@@ -1767,7 +1765,7 @@ void HUD_RadarUpdate(BLData* b, HUDPANE_tag* pane, obj_tag* obj) {
             name->x = int16_t(int32_t((screen.x - half) + v->viewport[0]));
             name->y = int16_t(int32_t((v->height - y) + v->viewport[2]));
             name->priority = 0x1e;
-            if (mp_u32(0x18c) == 0) {
+            if (mp_u32(kMpTeams) == 0) {
                 name->colour = 0x1e504bffu;
             } else {
                 name->colour = rd<int32_t>(MPSettings, uint32_t(i) * 0x30 + 0x20) == 0 ? 0x5a1414ffu : 0x14145affu;
@@ -1884,7 +1882,7 @@ void HUD_CreateObjectiveStatusPane(BLData* b, HUDPANE_tag* pane, HUDPANECREATE_t
 // [decomp] 0x001a10b8 HUD_CreateInfoStatusPane
 void HUD_CreateInfoStatusPane(BLData* b, HUDPANE_tag* pane, HUDPANECREATE_tag* create, obj_tag* obj) {
     create_status(b, pane, create, obj, 1, 0x10);
-    if (mp_on() == 0) return;
+    if (!multiplayer()) return;
     HUD_FixMP(pane->sprites[0], int16_t(b->player));
     pane->sprites[0]->y = int16_t(pane->sprites[0]->y + 0x48);
 }
@@ -1892,7 +1890,7 @@ void HUD_CreateInfoStatusPane(BLData* b, HUDPANE_tag* pane, HUDPANECREATE_tag* c
 // [decomp] 0x001a1140 HUD_CreatePickupStatusPane
 void HUD_CreatePickupStatusPane(BLData* b, HUDPANE_tag* pane, HUDPANECREATE_tag* create, obj_tag* obj) {
     create_status(b, pane, create, obj, 6, 0x10);
-    if (mp_on() == 0) return;
+    if (!multiplayer()) return;
     HUD_FixMP(pane->sprites[0], int16_t(b->player));
     pane->sprites[0]->y = int16_t(pane->sprites[0]->y + 0x48);
 }

@@ -52,6 +52,8 @@ struct InputWorld {
         std::memset(&g_psi_keyboard_mouse, 0, sizeof(g_psi_keyboard_mouse));
         g_psi_keyboard_mouse.active = true;
         std::memset(&GameState, 0, sizeof(GameState));
+        const uint32_t one_player = 1;  // sem jogadores, psiInput_MapInputs não lê nenhum dispositivo
+        std::memcpy(MPSettings + 0x1ac, &one_player, 4);
         Input_Init();
         Input_Update();  // a primeira atualização só libera as travas
     }

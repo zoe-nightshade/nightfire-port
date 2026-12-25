@@ -30,10 +30,13 @@
 #include "engine/gamestate.h"
 #include "engine/input.h"
 #include "engine/loadsave.h"
+#include "engine/menu_value.h"
 #include "engine/mission.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/player.h"
 #include "engine/player_weapon.h"
+#include "engine/raw_access.h"
 #include "engine/resetmap.h"
 #include "engine/txt.h"
 #include "platform/pending.h"
@@ -51,23 +54,9 @@ uint8_t DoneBetter = 0;          // 0x0030cc70 (PlrStat: o jogador fez melhor qu
 
 namespace {
 
-int32_t val(const void* p) { return int32_t(nf::p32_u(p)); }
-template <class T>
-T* ptr(int32_t v) {
-    return nf::p32_ptr<T>(uint32_t(v));
-}
-
 M_MANAGER* mgr(uint8_t index) { return &menu_manager[index]; }
 
-uint32_t rd32(const uint8_t* p) {
-    uint32_t v;
-    std::memcpy(&v, p, 4);
-    return v;
-}
-void wr32(uint8_t* p, uint32_t v) { std::memcpy(p, &v, 4); }
 uint64_t* bonus_of(uint8_t player) { return reinterpret_cast<uint64_t*>(menu_bonus) + player; }
-
-uint32_t mp_on() { return rd32(MPSettings + 0x180); }
 
 // Rótulo de texto como ponteiro (Txt_BindLabel) para as mensagens.
 int32_t txt(uint32_t label) { return val(Txt_BindLabel(label, 0)); }
@@ -136,7 +125,7 @@ int32_t P_PAUSE_Handler(uint8_t index, M_CONTROL*, uint32_t, uint32_t message, i
     if (message == 0x50) {
         if (Menu_UpdateOptionBox(nullptr) != 0) __Menu_SendEx(index, 0x10000028, 8, 0x2b, 0, 0);
     } else if (message == 0x4c) {
-        if (mp_on() != 0) {
+        if (multiplayer()) {
             __Menu_SendEx(index, 0x10000028, 1, 0x2b, 1, 0);
             M_CONTROL* b0 = ptr<M_CONTROL>(__Menu_SendEx(index, 0x10000028, 0, 0x39, 0, 0));
             M_CONTROL* b3 = ptr<M_CONTROL>(__Menu_SendEx(index, 0x10000028, 3, 0x39, 0, 0));
@@ -228,7 +217,7 @@ int32_t C_GCPAUSE_Handler(uint8_t index, M_CONTROL* c, uint32_t, uint32_t messag
                     const uint32_t level = ResetMap_IsSoloArena() ? GameState.level_file : Mission_BaseMapHCode();
                     ResetMap_LevelToLoad(level, 0, 1);
                 } else {
-                    GameState.menu_page = ResetMap_IsSoloArena() ? 0x40000002 : (mp_on() == 0 ? 0x4000001c : 0x40000033);
+                    GameState.menu_page = ResetMap_IsSoloArena() ? 0x40000002 : (!multiplayer() ? 0x4000001c : 0x40000033);
                     ResetMap_LevelToLoad(0x7000048, 0, 0);
                 }
                 SFXFadeDown(1);
@@ -327,7 +316,7 @@ int32_t C_GCPAUSE_Handler(uint8_t index, M_CONTROL* c, uint32_t, uint32_t messag
             tail_value = txt(inverted ? 0x206 : 0x3bd);
         } else if (tag == 4) {
             __Menu_Send(index, 0x1000006f, 0x18, txt(0x205), 0);
-            if (mp_on() != 0) {
+            if (multiplayer()) {
                 // Placar do multijogador (Menu_GetMPScore é um stub: o multijogador não foi portado).
                 __Menu_SendEx(index, 0x10000028, 8, 0x75, 100, 0);
                 __Menu_SendEx(index, 0x10000028, 8, 0x2b, 2, 0);

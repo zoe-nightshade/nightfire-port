@@ -20,6 +20,7 @@
 #include "engine/gamestate.h"
 #include "engine/memory.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/parsemap.h"
 #include "engine/resetmap.h"
 #include "engine/sort.h"
@@ -675,9 +676,7 @@ uint32_t Collide_Jointy(HITTEST_tag* test, HITDATA_tag* hit) {
         if (mine < theirs) return 0;
     }
     float share = 0.5f;
-    uint32_t multiplayer;
-    std::memcpy(&multiplayer, MPSettings + 0x180, 4);
-    if (multiplayer == 0) {
+    if (!multiplayer()) {
         share = 1.0f;
         if (other->type == 3) return 0;
     }

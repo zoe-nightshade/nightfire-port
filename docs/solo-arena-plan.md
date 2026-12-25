@@ -270,7 +270,7 @@ The invitation has 16 Crockford Base32 characters, displayed in four groups of f
 
 The host checks the token before assigning a slot. Failed authentication delays the next check by at least half a second across the lobby. After 16 failed checks the lobby closes, and the host can open a new one with a fresh code. The token authorizes entry to that lobby over plain ENet. Share the invitation privately with the intended players.
 
-Internet hosting requires a directly reachable IPv4 endpoint. If a firewall, double NAT, or carrier-grade NAT blocks incoming traffic, try having the other player host. STUN can discover an address and port even when incoming connections fail. TCP direct-IP over a LAN or trusted VPN is available in the development commands.
+The one-code path requires a directly reachable IPv4 endpoint. If a firewall, double NAT, or carrier-grade NAT blocks incoming traffic, use a [return code](#return-codes) or have the other player host. STUN can discover an address and port even when incoming connections fail. TCP direct-IP over a LAN or trusted VPN is available in the development commands.
 
 For a terminal run, use an automatically assigned UDP port or specify one explicitly.
 
@@ -286,6 +286,48 @@ To test over a simulated internet link, add `--link RTT_MS JITTER_MS LOSS_PERCEN
 For an automated localhost check, run `python3 tools/check_localhost_arena.py "$nightfire" "$disc" --transport enet --invite --fake-natpmp --input-delay-ticks 3 --fps 30 45 --logs build/arena-online-check`. The checker runs local NAT-PMP and STUN fixtures, verifies that the same-computer code uses the bound gameplay port and that the internet code uses the mapping's alternate port, checks mapping renewal and removal, rejects a different token, then joins with the same-computer code and checks a match and rematch. Omit `--fake-natpmp` to exercise hosting without a usable internet endpoint. The pinned dependency archives are fetched by CMake for desktop builds. Their licenses ship in the release notices.
 
 For a public internet playtest, use the same build and equivalent disc data on two physical computers on different networks. Run a match and rematch, switch hosts, and compare the `Arena reachability`, `arena_stats`, `arena_peer_stats`, and checkpoint logs from both computers. Remove any invitation lines before sharing CLI logs. Public internet reachability and behavior with physical routers remain to be verified.
+
+#### Connection messages and the log
+
+When no router port is open, the lobby still offers the public endpoint found by STUN and says why reaching it is uncertain. `src/net/arena_connect_status.*` picks the text from the errors of both mapping methods. UPnP and NAT-PMP can fail differently, so the result that proves most about the router wins.
+
+- **The game could not reach the local network.** The system refused to send with "no route to host" (`EHOSTUNREACH`) and the router gave no reply at all. miniupnpc prints a send error but returns only a generic socket error, so the port repeats the search once from its own socket to read the reason. On macOS the text points to **System Settings > Privacy & Security > Local Network**. A missing permission is the likely cause, but macOS has no general call to confirm it.
+- **The router did not answer.** The requests were sent and nothing came back, or only devices that are not routers replied.
+- **The router does not offer it, refused, or gave an unusable reply.** The router replied. The log has the code.
+- **The router has no public address.** A port was opened, but another router or the provider's network is in front of it.
+
+A guest can tell these cases apart with the current protocol.
+
+| The guest sees | Message |
+|---|---|
+| No ENet connection | The host did not respond, or the return code expired |
+| The host closes the link before its handshake | Wrong or expired code, or a full or started lobby |
+| The host accepts the link and stays silent | The host may be busy with another player |
+| A different build or protocol version | Different versions of the game |
+| Different `ACTION.ELF` or `FILES.BIN` | Different game data |
+| The link closes after the guest is admitted | The host closed the lobby or the connection was lost |
+
+The host closes the link the same way for a wrong code and for a lobby that is no longer open. Telling them apart would need a reason in the disconnect message, so the guest's text names both.
+
+`nightfire.log` records each attempt as `Arena host +12.3s: ...` or `Arena join +12.3s: ...` lines, with the seconds since the attempt began. They cover the start, each stage, the mapping method or the reason it failed, whether STUN answered, guests connecting and being admitted, lobby expiry, cancellation, the error and stage of a failure, and the start of each round. These lines never contain invitations, tokens, or addresses. The `Arena reachability` line has the endpoints, as before.
+
+On macOS 15 and newer, sending to the router or to a multicast address needs the user's Local Network permission. `NSLocalNetworkUsageDescription` in `Info.plist` supplies the text of the request. Raw SSDP does not need `NSBonjourServices`, and macOS does not require the multicast entitlement. The system can refuse the first request while its alert is still open, so hosting again after allowing it can work. The permission follows the code signature, and an ad hoc signature has no stable identity, so a rebuilt or updated app may need the permission again. Programs started from Terminal are allowed automatically, which hides the problem in tests run there. See Apple's [TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy).
+
+### Return codes
+
+A host whose router cannot open a port can still try to connect with a second code. If the host does not answer within three seconds, the guest's screen shows a return code with **Copy Return Code**. The guest sends it to the host and keeps the screen open. The host copies it and selects **Paste Guest's Return Code** in the lobby. Each guest who needs one has their own code. Other guests can keep joining with the invitation alone.
+
+Three seconds covers the first three ENet requests (0, 0.5 and 1.5 s), so a reachable host answers before the code appears even if two packets are lost. The direct attempt continues after that, and the code disappears if it succeeds.
+
+The return code has the invitation format, with the guest's STUN endpoint and the lobby's token. The host rejects a malformed code, a code with another token, its own invitation, and an endpoint that is not public. It then sends UDP probes to that endpoint from the gameplay socket every 150 ms for up to 30 seconds. The guest sends probes to the host at the same rate for up to five minutes, the life of the lobby. When a probe is answered, the guest opens the normal ENet connection to the address the answer came from. Token check, compatibility handshake and match setup are the same as on the one-code path, and so is the gameplay protocol.
+
+Many routers forget an idle UDP mapping after about 30 seconds. While the lobby waits for players, the host repeats its STUN request every 15 seconds, which allows one lost packet. The guest's probes keep its own mapping open.
+
+A guest asks two STUN services. If they report different endpoints, the router may use another port for each destination, and the screen warns that the connection may still be blocked. If no service reports a public address, there is no return code and the direct attempt runs for its usual 30 seconds. Some routers block both methods. Then the other player should host.
+
+The attempt lines in the log report the STUN replies, each accepted or rejected return code, the probe counts and the result. They contain no address, code or token. In a terminal run, add `--arena-return-file PATH` on both sides. The guest writes its return code to that file and the host reads codes from its own file. Without the option, a terminal guest only tries the direct connection.
+
+Run `python3 tools/check_arena_punch.py "$nightfire" "$disc" --logs build/arena-punch-check` for an automated check with two and three players. It places the game processes behind a simulated NAT on loopback that drops packets from any peer the process has not sent to. The checker confirms that the one-code path connects without that filter and fails with it. It then checks an exchange longer than the mapping lifetime, rejected codes, cancellation and retry, changed peer ports, lost, duplicated and forged probes, and a match and rematch. The loopback override, `--arena-test-punch-loopback`, only works from the command line and never applies to menu lobbies. Traversal through physical routers on two networks remains unverified.
 
 ### Two-code UDP connectivity probe
 

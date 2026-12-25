@@ -92,6 +92,7 @@ public:
     void paste_arena_invitation(std::string code) { arena_online_.set_code(std::move(code)); }
     void update_arena_online(std::string status, std::string invitation, std::string same_computer_invitation,
                              int connected, int expected, bool ready, const solo_arena::Launch& preview);
+    void update_arena_return(std::string code, bool accepts) { arena_online_.set_return(std::move(code), accepts); }
     bool choose_arena_online_character();
     void finish_arena_online(std::string error = {});
     bool arena_results_active() const { return arena_results_.active(); }

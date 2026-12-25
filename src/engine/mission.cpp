@@ -15,6 +15,7 @@
 #include "engine/gameflow.h"
 #include "engine/gamestate.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/object.h"
 #include "engine/parsemap.h"
 #include "engine/player.h"
@@ -39,12 +40,6 @@ constexpr uint32_t kFrontEnd = 0x7000048;  // pacote do menu principal
 
 uint32_t FadeClr_147 = 0xff;   // cor do fade do fim da missão
 float TimeOut_148 = 0.0f;      // espera antes do menu
-
-uint32_t mp_on() {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + 0x180, 4);
-    return v;
-}
 
 // A fase da missão anterior à atual (1), a atual (2) ou uma seguinte (0).
 uint32_t relation(const MISSIONDATA_tag& m) {
@@ -249,7 +244,7 @@ void Mission_MonitorObjectives() {
 // LevelToEndTo com um fade; fracassada, o menu de fim de missão; 5 nada.
 void Mission_Update() {
     if (GameState.level_file == kFrontEnd) return;
-    if (mp_on() != 0) return;
+    if (multiplayer()) return;
     switch (InternalState) {
         case 1:
             if (switch_channels[0x62] != 0) {
@@ -292,7 +287,7 @@ void Mission_Update() {
                 const uint32_t best = Menu_GetLevelIndex(GameState.unknown_44[1]);
                 if (int32_t(best) < int32_t(done)) {
                     GameState.unknown_44[1] = BaseMap;
-                    if (mp_on() != 0) GameState.unknown_44[1] = GameState.level_file;
+                    if (multiplayer()) GameState.unknown_44[1] = GameState.level_file;
                 }
                 GameState.menu_page = 0x40000036;
                 ResetMap_LevelToLoad(LevelToEndTo, 0, 0);
@@ -344,7 +339,7 @@ void Mission_Update() {
 void Mission_SetFailLabel(uint32_t label) { FailLabel = label; }
 
 // [decomp] 0x001830a0 Mission_BaseMapHCode
-uint32_t Mission_BaseMapHCode() { return mp_on() == 0 ? BaseMap : GameState.level_file; }
+uint32_t Mission_BaseMapHCode() { return !multiplayer() ? BaseMap : GameState.level_file; }
 
 // [decomp] 0x001830c0 Mission_SetMapHCode
 void Mission_SetMapHCode(uint32_t hash) { BaseMap = hash; }

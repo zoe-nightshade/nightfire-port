@@ -23,6 +23,7 @@
 #include "engine/hashtable.h"
 #include "engine/input.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/parsemap.h"
 #include "engine/player.h"
 #include "engine/player_weapon.h"
@@ -43,12 +44,6 @@ namespace {
 
 constexpr float kPi = 3.1415927f;
 constexpr float kHalfPi = 1.5707964f;
-
-bool multiplayer() {
-    uint32_t mp;
-    std::memcpy(&mp, MPSettings + 0x180, 4);
-    return mp != 0;
-}
 
 uint32_t glist_flags(const celglist_tag* glist) { return glist != nullptr ? glist->flags : 0; }
 

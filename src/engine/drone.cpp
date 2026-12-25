@@ -22,6 +22,7 @@
 #include "engine/anim.h"
 #include "engine/build.h"
 #include "engine/bullet.h"
+#include "engine/mp_settings.h"
 #include "engine/npc.h"
 #include "engine/drone_stubs.h"
 #include "engine/gameflow.h"
@@ -39,12 +40,6 @@ uint8_t Drone_DummyPlayer = 0;
 uint8_t Drone_DebugSpr = 0;
 
 namespace {
-
-bool bots_on() {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + 0x184, 4);
-    return v != 0;
-}
 
 template <class T>
 T& at(void* base, uint32_t offset) {

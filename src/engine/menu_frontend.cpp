@@ -20,6 +20,7 @@
 #include "engine/gameflow.h"
 #include "engine/gamestate.h"
 #include "engine/input.h"
+#include "engine/menu_value.h"
 #include "engine/mission.h"
 #include "engine/modules.h"
 #include "engine/object.h"
@@ -30,8 +31,6 @@
 #include "engine/txt.h"
 #include "platform/game_options.h"
 #include "platform/psi.h"
-
-extern uint32_t PS2FramesToSkip;  // menu.cpp
 
 char codename_buf[kCodenames][0x20];
 M_ITEM cn_options[7];
@@ -51,11 +50,6 @@ uint32_t movie_hashcode = 0;
 
 namespace {
 
-int32_t val(const void* p) { return int32_t(nf::p32_u(p)); }
-template <class T>
-T* ptr(int32_t v) {
-    return nf::p32_ptr<T>(uint32_t(v));
-}
 M_MANAGER* mgr(uint8_t index) { return &menu_manager[index]; }
 int32_t txt(uint32_t label) { return val(Txt_BindLabel(label, 0)); }
 M_ITEM* sp_items() { return reinterpret_cast<M_ITEM*>(sp_level); }

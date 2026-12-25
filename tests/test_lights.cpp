@@ -7,6 +7,7 @@
 #include "engine/build.h"
 #include "engine/gameflow.h"
 #include "engine/gamestate.h"
+#include "engine/hashtable.h"
 #include "engine/lights.h"
 #include "engine/memory.h"
 #include "engine/object.h"
@@ -134,6 +135,7 @@ TEST(psi_lights_load_the_two_first) {
 }
 
 TEST(psi_pregame_sets_fog_and_far_per_level) {
+    hashtable_initialise();  // psiPreGameRun procura as texturas do fundo da pausa e das fontes
     std::memset(&GameState, 0, sizeof(GameState));
     GameState.level_file = 0x7000002;
     psiPreGameRun();

@@ -28,6 +28,7 @@
 #include "engine/hashtable.h"
 #include "engine/input.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/parsemap.h"
 #include "engine/pickup.h"
 #include "engine/player.h"
@@ -57,12 +58,6 @@ static_assert(sizeof(TargetEntry) == 8);
 TargetEntry TargetList[64];
 
 GUNTURRET* gt_of(obj_tag* obj) { return static_cast<GUNTURRET*>(obj->data); }
-
-bool multiplayer() {
-    uint32_t mp;
-    std::memcpy(&mp, MPSettings + 0x180, 4);
-    return mp != 0;
-}
 
 _VECTOR row3(const MATRIX& m) { return {m.m[3][0], m.m[3][1], m.m[3][2], m.m[3][3]}; }
 _VECTOR sub4_vec(const _VECTOR& a, const _VECTOR& b) { return {a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w}; }
