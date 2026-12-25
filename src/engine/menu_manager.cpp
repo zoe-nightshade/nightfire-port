@@ -1497,3 +1497,14 @@ void Process_RunFrame(M_CONTROL* c) {
         p = next;
     }
 }
+
+// ---- port only ----
+
+void menu_manager_debug_power_on() {
+    player_index = -1;
+    controller_state = 0;
+    counter_152 = 10;
+    was_multitap_inserted_150 = 0;
+    frames_156 = 0;
+    std::memset(buf_155, 0, sizeof(buf_155));
+}
