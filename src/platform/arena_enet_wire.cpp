@@ -14,6 +14,7 @@
 #endif
 
 #include "engine/arena_tick_buffer.h"
+#include "net/arena_connect_status.h"
 #include "net/arena_stun.h"
 
 namespace nf::arena_net {
@@ -183,7 +184,7 @@ public:
             if (auto link = take_accepted()) return link;
         }
         if (stopped(cancelled)) throw std::runtime_error("Arena hosting was cancelled.");
-        throw std::runtime_error("Timed out waiting for Arena UDP guests.");
+        throw ArenaConnectError(ConnectIssue::TimedOut, "Timed out waiting for Arena UDP guests.");
     }
 
     std::unique_ptr<WireLink> connect(TcpEndpoint endpoint, WireDeadline deadline,
@@ -197,7 +198,7 @@ public:
             if (peer->state == ENET_PEER_STATE_DISCONNECTED) break;
         }
         if (stopped(cancelled)) throw std::runtime_error("Arena joining was cancelled.");
-        if (!state.connected) throw std::runtime_error("Could not connect to the Arena UDP host.");
+        if (!state.connected) throw ArenaConnectError(ConnectIssue::TimedOut, "Could not connect to the Arena UDP host.");
         return std::make_unique<EnetLink>(*peer, state);
     }
 

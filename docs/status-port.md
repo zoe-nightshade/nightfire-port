@@ -837,3 +837,8 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   explosion shake uses the presentation's random sequence. In an Arena every object now counts as drawn and the target is
   projected from the player's eyes (`View_3DPoint2PlayerScreen`); the campaign is unchanged. Tests `arena_grapple_aim_*`.
   One player's log of three online desyncs points here; the other player's log and a new online match have yet to confirm it.
+- Arena connection failures (2026-12-24): the lobby says when no router port is open and what the errors show
+  (`src/net/arena_connect_status.h`), a failed join names its likely causes, and `nightfire.log` times every stage of a
+  hosting or joining attempt. The macOS app declares its local network use. Still open: whether the missing Local Network
+  permission explains the "No route to host" errors of the 2026-12 playtest. See
+  [Connection messages and the log](solo-arena-plan.md#connection-messages-and-the-log).

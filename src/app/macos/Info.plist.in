@@ -36,6 +36,10 @@
 	<string>public.app-category.action-games</string>
 	<key>LSSupportsGameMode</key>
 	<true/>
+	<!-- Shown by macOS 15 and newer when hosting first contacts the router. No Bonjour service is used, so
+	     NSBonjourServices is not needed, and macOS does not require the multicast entitlement. -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Nightfire PC asks your router to open a port so other players can join the online matches you host. It also connects to players on your own network.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>

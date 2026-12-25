@@ -485,7 +485,7 @@ set(NF_APP_SOURCES
     src/render/setup_app.cpp
 )
 add_library(nf_arena_net STATIC src/net/arena_assets.cpp src/net/arena_protocol.cpp src/net/arena_session.cpp
-    src/net/arena_invite.cpp src/net/arena_stun.cpp)
+    src/net/arena_invite.cpp src/net/arena_stun.cpp src/net/arena_connect_status.cpp)
 target_include_directories(nf_arena_net PUBLIC src)
 target_link_libraries(nf_arena_net PRIVATE nf_platform)
 target_compile_options(nf_arena_net PRIVATE ${NF_OPTIONS})
