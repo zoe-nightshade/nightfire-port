@@ -35,6 +35,8 @@
 #include "engine/bullet.h"
 #include "engine/door.h"
 #include "engine/drone.h"
+#include "engine/fptoui.h"
+#include "engine/mp_settings.h"
 #include "engine/solo_arena.h"
 #include "engine/arena_bots.h"
 #include "engine/drone_stubs.h"
@@ -65,18 +67,6 @@ float DroneArmour_Vest = 1.0f;
 
 namespace {
 
-bool bots_on() {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + 0x184, 4);
-    return v != 0;
-}
-
-uint32_t mp_word(uint32_t offset) {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + offset, 4);
-    return v;
-}
-
 const uint8_t* bot_of(const Drone_tag* d) { return static_cast<const uint8_t*>(d->bot); }
 
 uint16_t bot_player(const Drone_tag* d) {
@@ -99,13 +89,6 @@ HITDATA_tag* msg_hit(const MsgObject* msg) { return nf::p32_ptr<HITDATA_tag>(msg
 
 // Um estado de retorno válido: não nulo e fora dos estados de impacto 0x53 a 0x55.
 bool impact_state_ok(uint32_t s) { return s != 0 && (s < 0x53 || 0x56 <= s); }
-
-// __fixunssfsi do GCC 2 (fptoui): acima de 2^31 subtrai e soma; abaixo, a conversão com sinal
-// (negativos dão inteiros enormes).
-uint32_t fptoui(float a) {
-    if (2147483648.0f <= a) return uint32_t(int32_t(a - 2147483648.0f)) + 0x80000000u;
-    return uint32_t(int32_t(a));
-}
 
 // Fases 07000009 e 0700000a: um impacto tira o personagem do ataque (tipo 9, ataque 7, estado inicial
 // 0x14) e ele volta ao estado 0x15; sem ataque, ao 0x14.
@@ -310,7 +293,7 @@ void NDrone2_DealWithObjHit(obj_tag* obj, Drone_tag* d, HITDATA_tag* hit) {
             hurt = shooter != d->obj;
         } else if (bots_on()) {
             if (static_cast<uint8_t>(shooter->type - 2) < 2) {
-                if (mp_word(0x198) != 0 || !MP_areObjectsOnSameTeam(shooter, d->obj)) hurt = true;
+                if (mp_u32(kMpFriendlyFire) != 0 || !MP_areObjectsOnSameTeam(shooter, d->obj)) hurt = true;
             } else {
                 hurt = true;
             }
@@ -486,7 +469,7 @@ void NDrone2_DoHitEffects(DCVars_tag* dcv, HITDATA_tag* hit, float mul) {
                 set_hit_damage(hit, hit_damage(hit) * 1.25f);
             }
         }
-        if (mp_word(0x1a4) == 0x400 && MP_IsAssasin(b->from) && MP_IsTarget(obj)) {
+        if (mp_u32(kMpScenario) == 0x400 && MP_IsAssasin(b->from) && MP_IsTarget(obj)) {
             const uint16_t joint = hit->unknown_52;
             if (joint != 0 && joint < 5) {
                 const float a = ATAN2_APPROX(hit->dir.x, hit->dir.z);
@@ -700,7 +683,7 @@ uint32_t DroneFunc_HandleImpact(DCVars_tag* dcv, MsgObject* msg, uint32_t state,
             x->stun_time = static_cast<uint16_t>(static_cast<int32_t>(float(x->stun_time) + FRAME_RATE_MUL));
             x = dcv->drone;
             const uint32_t stun = x->stun_time;
-            if (stun <= fptoui(x->health) * 2) {
+            if (stun <= fptoui_wrap(x->health) * 2) {
                 if (stun != 1) return 1;
                 if ((x->flags & 0x4000000) == 0 && next != 0) Drone_SM_SetState(dcv->sm, next, 0);
                 return 1;

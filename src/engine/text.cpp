@@ -21,9 +21,11 @@
 #include <cstring>
 
 #include "engine/font.h"
+#include "engine/fptoui.h"
 #include "engine/gameflow.h"
 #include "engine/memory.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/player.h"
 #include "engine/resetmap.h"
 #include "engine/script.h"
@@ -88,12 +90,6 @@ void __static_initialization_and_destruction_0(int32_t initialize, int32_t prior
     SubtitlesInfo = info;
 }
 const bool kSubtitlesInfoBuilt = (__static_initialization_and_destruction_0(1, 0xffff), true);
-
-// __fixunssfsi (fptoui na libgcc do PS2): float para inteiro sem sinal, truncando.
-uint32_t fptoui(float a) {
-    if (a >= 2147483648.0f) return uint32_t(int32_t(a - 2147483648.0f)) + 0x80000000u;
-    return uint32_t(int32_t(a));
-}
 
 // (float) de um inteiro sem sinal como o GCC do PS2 faz (cvt.s.w com o bit alto dividido).
 float u32_to_float(uint32_t v) {
@@ -191,7 +187,7 @@ void Text_Update2Line() {
         SubTitleSpr2 != nullptr) {
         char* cursor = SubTitleMsg->text;
         SubTitleStr = Font_WordWrapString(&cursor, uint16_t(std::strlen(cursor)), kFmtSerpCentre,
-                                          fptoui(float(TextMsgFormats[5].width) * 0.6f), nullptr);
+                                          fptoui_wrap(float(TextMsgFormats[5].width) * 0.6f), nullptr);
         Txt_LockString(SubTitleStr);
         Sprite_SetParams(SubTitleSpr1, 0, 0x100, 0x192, 0, 0x7d6d59ffu);
         Sprite_SetTextNFmt(SubTitleSpr1, SubTitleStr, kFmtSerpCentre, 0);
@@ -236,9 +232,7 @@ void Text_AddMsg(int8_t player, uint8_t priority, int32_t type, char* text, uint
         const viewer_tag* scene = glb_viewer[4];
         if ((scene == nullptr || scene->active == 0) && psiMovieFinished()) type = 5;
     }
-    uint32_t multiplayer;
-    std::memcpy(&multiplayer, MPSettings + 0x180, 4);
-    if (multiplayer != 0) {
+    if (multiplayer()) {
         if (type == 6) type = 1;
         if (player != -1 && player < 4 && type == 1) {
             int32_t n = 0;
@@ -294,11 +288,11 @@ void Text_AddMsg(int8_t player, uint8_t priority, int32_t type, char* text, uint
         char* line;
         if (type == 5) {
             line = Font_WordWrapString(&cursor, uint16_t(std::strlen(cursor)), TextMsgFormats[5].format,
-                                       fptoui(float(TextMsgFormats[5].width) * 0.6f), nullptr);
+                                       fptoui_wrap(float(TextMsgFormats[5].width) * 0.6f), nullptr);
             if (line == nullptr) return;
             if (cursor != nullptr) {
                 char* second = Font_WordWrapString(&cursor, uint16_t(std::strlen(cursor)), TextMsgFormats[5].format,
-                                                   fptoui(float(TextMsgFormats[5].width) * 0.4f), nullptr);
+                                                   fptoui_wrap(float(TextMsgFormats[5].width) * 0.4f), nullptr);
                 if (second != nullptr) {
                     const size_t room = size_t(kStringHeapSize) - 1 - std::strlen(line);
                     std::strncat(line, second, room);
@@ -320,7 +314,7 @@ void Text_AddMsg(int8_t player, uint8_t priority, int32_t type, char* text, uint
             const float share = float(time) * (float(m->length) / float(total)) + 0.5f;
             m->time = float(int16_t(int32_t(share)));
             if (!subtitle) {
-                const uint32_t ticks = fptoui(m->time);
+                const uint32_t ticks = fptoui_wrap(m->time);
                 m->time = u32_to_float(0x3b < ticks ? ticks : 0x3c);
             }
         } else {
@@ -448,7 +442,7 @@ void Sound_DoSubtitle(uint32_t sound) {
     char* text = Txt_BindLabel(e->label & 0x7fffffffu, 0);
     float seconds = 3.0f;
     if (sound < 0x60d) std::memcpy(&seconds, SFXOutputData + sound * 0x18 + 0x10, 4);
-    const uint32_t ticks = fptoui(g_fSubtitleDurationModification * seconds * 60.0f);
+    const uint32_t ticks = fptoui_wrap(g_fSubtitleDurationModification * seconds * 60.0f);
     Text_AddMsg(-1, 0xff, 4, text, 0, int16_t(ticks));
 }
 

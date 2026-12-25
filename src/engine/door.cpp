@@ -13,6 +13,7 @@
 #include "engine/collide.h"
 #include "engine/gameflow.h"
 #include "engine/gamestate.h"
+#include "engine/mp_settings.h"
 #include "engine/parsemap.h"
 #include "engine/resetmap.h"
 #include "engine/spline.h"
@@ -347,8 +348,7 @@ uint32_t Door_Activate(obj_tag* door, obj_tag* by, uint8_t touch) {
 // trancada nem aberta.
 char* Door_DoMsg(obj_tag* door) {
     if (door == nullptr) return nullptr;
-    uint32_t mp_flag;
-    std::memcpy(&mp_flag, MPSettings + 0x184, 4);
+    const uint32_t mp_flag = mp_u32(kMpUnknown184);
     if (mp_flag != 0) return nullptr;
     DOORINFO* d = info(door);
     if (d->msg_shown != 0) return nullptr;

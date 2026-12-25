@@ -16,9 +16,11 @@
 #include <cstdio>
 #include <cstring>
 
+#include "engine/fptoui.h"
 #include "engine/gamestate.h"
 #include "engine/menu.h"
 #include "engine/mission.h"
+#include "engine/mp_settings.h"
 #include "engine/player.h"
 #include "engine/resetmap.h"
 #include "platform/compiler.h"
@@ -37,18 +39,6 @@ PlayerStatsGuards g_player_stats_guards;
 NF_FENV_ACCESS_ON
 
 namespace {
-
-uint32_t mp_on() {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + 0x180, 4);
-    return v;
-}
-
-// fptoui (0x00224608, o __fixunssfsi da libgcc): trunca; de 2^31 para cima, subtrai 2^31 antes.
-uint32_t fptoui(float a) {
-    if (2147483648.0f <= a) return uint32_t(int32_t(a - 2147483648.0f)) + 0x80000000u;
-    return uint32_t(int32_t(a));
-}
 
 // Os pontos de uma linha: trunca e soma 1 se sobrou 1e-5 ou mais (um "teto" com tolerância).
 float ceil_points(float f) {
@@ -106,7 +96,7 @@ void PlrStat_ResetForMission() {
 // [decomp] 0x001993e0 PlrStat_OkToUpdate
 // As estatísticas (e a vida) só mudam com a missão em andamento ou no multijogador.
 bool PlrStat_OkToUpdate() {
-    if (mp_on() != 0) return true;
+    if (multiplayer()) return true;
     const int32_t status = Mission_Status();
     return status < 2 && 0 <= status;
 }
@@ -170,7 +160,7 @@ uint8_t* PlrStat_GetScore(uint8_t peek) {
         r[kScoreAccuracy].actual = r[kScoreAccuracy].target;
         const uint32_t fired = uint32_t(st.shots_fired);
         if (fired != 0) r[kScoreAccuracy].actual = uint32_t(st.shots_hit) * r[kScoreAccuracy].target / fired;
-        r[kScoreHealth].actual = fptoui(st.health);
+        r[kScoreHealth].actual = fptoui_wrap(st.health);
         r[kScoreTime].actual = uint32_t(st.elapsed);
         r[kScoreBonus].actual = st.bonus;
     }
@@ -219,7 +209,7 @@ uint8_t* PlrStat_GetScore(uint8_t peek) {
         if (fraction_from_points && float(row.points) != 0.0f) {
             row.fraction = percent(row.earned / float(row.points) * 100.0f);
         }
-        e->score = fptoui(float(e->score) + row.earned);
+        e->score = fptoui_wrap(float(e->score) + row.earned);
     }
     float mul = ScoringTableDifMul[2];
     if (GameState.difficulty == 1) {
@@ -227,7 +217,7 @@ uint8_t* PlrStat_GetScore(uint8_t peek) {
     } else if (GameState.difficulty == 2) {
         mul = ScoringTableDifMul[1];
     }
-    e->difficulty_mul = fptoui(mul);
+    e->difficulty_mul = fptoui_wrap(mul);
     e->bonus = e->score * e->difficulty_mul;
     if (peek == 0) {
         DoneBetter = 0;

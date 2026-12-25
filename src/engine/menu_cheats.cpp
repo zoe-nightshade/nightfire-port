@@ -20,11 +20,13 @@
 #include "engine/hud.h"
 #include "engine/input.h"
 #include "engine/menu_frontend.h"
+#include "engine/menu_value.h"
 #include "engine/mission.h"
 #include "engine/modules.h"
 #include "engine/pc_text.h"
 #include "engine/player.h"
 #include "engine/player_weapon.h"
+#include "engine/raw_access.h"
 #include "engine/resetmap.h"
 #include "engine/view.h"
 
@@ -39,17 +41,6 @@ namespace {
 
 uint8_t set_214 = 0;  // Set.214 (0x0030d2fd): a gravidade zero ligada pela caixa
 
-int32_t val(const void* p) { return int32_t(nf::p32_u(p)); }
-template <class T>
-T* ptr(int32_t v) {
-    return nf::p32_ptr<T>(uint32_t(v));
-}
-uint32_t rd32(const uint8_t* p) {
-    uint32_t v;
-    std::memcpy(&v, p, 4);
-    return v;
-}
-void wr32(uint8_t* p, uint32_t v) { std::memcpy(p, &v, 4); }
 int32_t checked(M_CONTROL* c) { return __Menu_SendMessage(c, 0x40, 0, 0); }
 void show(M_CONTROL* c, int32_t v) { __Menu_SendMessage(c, 0x2e, v, 0); }
 

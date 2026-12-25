@@ -21,6 +21,7 @@
 
 #include "engine/font.h"
 #include "engine/memory.h"
+#include "engine/menu_value.h"
 #include "engine/txt.h"
 #include "platform/psi.h"
 
@@ -39,12 +40,6 @@ char kListFormat2[] = "\xff\x01\xfc\x64\xfb\x64";     // 0x0030d5f8
 char kMemoFormat[] = "\xff\x02";                      // 0x0030d628
 char kMemoEmpty[] = "";                               // 0x0030d630
 char kAlphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-
-int32_t val(const void* p) { return int32_t(nf::p32_u(p)); }
-template <class T>
-T* ptr(int32_t v) {
-    return nf::p32_ptr<T>(uint32_t(v));
-}
 
 M_MANAGER* manager_of(M_PAGE* page) { return reinterpret_cast<M_MANAGER*>(nf::raw(page->base.owner)); }
 

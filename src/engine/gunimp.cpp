@@ -22,6 +22,7 @@
 #include "engine/input.h"
 #include "engine/lights.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/player.h"
 #include "engine/pickup.h"
 #include "engine/player_weapon.h"
@@ -38,12 +39,6 @@ GunImpStats g_gunimp_stats;
 namespace {
 
 GUNIMP_tag* gi_of(obj_tag* obj) { return static_cast<GUNIMP_tag*>(obj->data); }
-
-bool multiplayer() {
-    uint32_t mp;
-    std::memcpy(&mp, MPSettings + 0x180, 4);
-    return mp != 0;
-}
 
 _VECTOR row3(const MATRIX& m) { return {m.m[3][0], m.m[3][1], m.m[3][2], m.m[3][3]}; }
 
@@ -80,8 +75,7 @@ obj_tag* flash(_VECTOR* at, uint32_t entity, uint16_t life, bool sized, cel_tag*
 // os dois sem colisão de esfera (flag 0x1000). No multijogador sem canhões (MPSettings +0x1b8) devolve nulo.
 obj_tag* GunImp_Create(_VECTOR* pos, quaternion_tag* quat, celglist_tag* glist, level_tag*) {
     int32_t kind;
-    uint32_t mp;
-    std::memcpy(&mp, MPSettings + 0x180, 4);
+    const uint32_t mp = mp_u32(kMpMultiplayer);
     if (ResetMap_IsSoloArena()) {
         const auto& rules = nf::solo_arena::rules();
         if (!rules.fixed_gun_emplacements) return nullptr;
@@ -90,8 +84,7 @@ obj_tag* GunImp_Create(_VECTOR* pos, quaternion_tag* quat, celglist_tag* glist, 
     } else if (mp == 0) {
         kind = 0xb;
     } else {
-        uint32_t allowed;
-        std::memcpy(&allowed, MPSettings + 0x1b8, 4);
+        const uint32_t allowed = mp_u32(kMpFixedGuns);
         if (allowed == 0) return nullptr;
         int16_t pick;
         std::memcpy(&pick, MPSettings + 0x1b4, 2);

@@ -34,6 +34,7 @@
 #include "engine/gamestate.h"
 #include "engine/hashtable.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/parsemap.h"
 #include "engine/player.h"
 #include "engine/player_weapon.h"
@@ -51,17 +52,11 @@ uint32_t g_pickup_guards = 0;
 
 namespace {
 
-uint32_t mp_u32(uint32_t offset) {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + offset, 4);
-    return v;
-}
 int16_t mp_i16(uint32_t offset) {
     int16_t v;
     std::memcpy(&v, MPSettings + offset, 2);
     return v;
 }
-bool multiplayer() { return mp_u32(0x180) != 0; }
 uint32_t weapon_u32(int32_t weapon, uint32_t offset) {
     uint32_t v;
     std::memcpy(&v, weapon_data + weapon * kWeaponStride + offset, 4);
@@ -112,11 +107,11 @@ bool bot_takes(PICKUPINFO* info, obj_tag* by) {
         case kPickupWeapon:
             if (bot_has(bot, w) == 0) {
                 int16_t drop = 0;
-                if (mp_u32(0x184) != 0 && mp_u32(0x1bc) != 0) {
-                    const uint32_t mode = mp_u32(0x1a4);
+                if (mp_u32(kMpUnknown184) != 0 && mp_u32(kMpProfessional) != 0) {
+                    const uint32_t mode = mp_u32(kMpScenario);
                     const bool team_rule = (mode == 0x20000080 && bot_team(bot) == 0) ||
                                            (mode == 0x20000040 && bot_team(bot) == 1);
-                    const int16_t klass = weapon_def(PickupMatrix[mp_u32(0x1b4) * 5])->klass;
+                    const int16_t klass = weapon_def(PickupMatrix[mp_u32(kMpWeaponSet) * 5])->klass;
                     for (int16_t k = 2; k < 0x53; ++k) {
                         if (k == klass || bot_has(bot, k) == 0) continue;
                         if (k == 0x3b && team_rule) continue;
@@ -330,7 +325,7 @@ void Pickup_Update(obj_tag* obj) {
             return;
         }
     }
-    if (mp_u32(0x184) != 0) {
+    if (mp_u32(kMpUnknown184) != 0) {
         for (uint16_t i = 0; i < 4; ++i) {
             obj_tag* bot;
             bot = nf::p32_load<obj_tag>(MPGame + (i + 4) * 0x30 + 0x1c);
@@ -394,8 +389,8 @@ void Pickup_Handler(obj_tag* obj, PICKUPINFO* info, obj_tag* by) {
             case kPickupWeapon:
                 if (b->weapons[w].have == 0) {
                     int16_t replace = 0;
-                    if (mp_u32(0x184) != 0 && mp_u32(0x1bc) != 0) {
-                        const int16_t klass = weapon_def(PickupMatrix[mp_u32(0x1b4) * 5])->klass;
+                    if (mp_u32(kMpUnknown184) != 0 && mp_u32(kMpProfessional) != 0) {
+                        const int16_t klass = weapon_def(PickupMatrix[mp_u32(kMpWeaponSet) * 5])->klass;
                         if (klass == 2 || b->weapons[2].have == 0) {
                             for (int16_t k = 3; k < 0x48; ++k) {
                                 if (k == klass || b->weapons[k].have == 0) continue;
@@ -565,7 +560,7 @@ int16_t Pickup_WeaponForSet(int set, int slot) {
 // dela, com dois pentes, parada e reaparecendo em 30 s; a 0x1a traz também a munição 0x1b (um pente,
 // modelo 0x020007c4 em meia escala) 10 cm ao lado, e devolve esta.
 obj_tag* Pickup_CreateFromSet(_VECTOR* pos, _VECTOR* rot, uint16_t kind) {
-    const int set = ResetMap_IsSoloArena() ? nf::solo_arena::rules().weapon_set : mp_i16(0x1b4);
+    const int set = ResetMap_IsSoloArena() ? nf::solo_arena::rules().weapon_set : mp_i16(kMpWeaponSet);
     const int16_t gun = Pickup_WeaponForSet(set, kind - kPickupSetFirst);
     if (gun == 0) return nullptr;
     const int16_t klass = weapon_def(gun)->klass;
@@ -609,7 +604,7 @@ obj_tag* Pickup_CreateSimple(MATRIX* m, int16_t weapon, int16_t count, int16_t k
     }
     if (0x70 < uint32_t(w - 1)) return nullptr;
     celglist_tag* glist = hashtable_hashcode_to_celglist(weapon_u32(w, 0x80));
-    const uint16_t lifetime = uint16_t(FRAME_RATE_INT * (mp_u32(0x184) != 0 ? 0x1e : 0x78));
+    const uint16_t lifetime = uint16_t(FRAME_RATE_INT * (mp_u32(kMpUnknown184) != 0 ? 0x1e : 0x78));
     return Pickup_Create(nullptr, nullptr, m, glist, uint16_t(kind), uint16_t(weapon_def(w)->id), uint32_t(int32_t(count)),
                          0, 0xf5, 0, 0, lifetime, 0);
 }
@@ -667,7 +662,7 @@ void Check_Target(obj_tag* obj) {
     if (GameState.frame % 6 != 0) return;
     BLData* b = bloke_of(obj);
     uint32_t team = 2;
-    if (mp_u32(0x184) != 0) team = MP_getObjectTeam(obj);
+    if (mp_u32(kMpUnknown184) != 0) team = MP_getObjectTeam(obj);
     b->unknown_132 = 0;
     b->target = nullptr;
     b->unknown_133[0] = 2;
@@ -688,15 +683,15 @@ void Check_Target(obj_tag* obj) {
         b->target = t;
         switch (t->type) {
             case 3:
-                if (mp_u32(0x184) != 0 && mp_u32(0x198) != 0 && MP_isObjectOnTeam(t, team) != 0) mark();
+                if (mp_u32(kMpUnknown184) != 0 && mp_u32(kMpFriendlyFire) != 0 && MP_isObjectOnTeam(t, team) != 0) mark();
                 break;
             case 2: {
                 Drone_tag* d = static_cast<Drone_tag*>(t->data);
                 bool enemy;
-                if (mp_u32(0x184) == 0) {
+                if (mp_u32(kMpUnknown184) == 0) {
                     enemy = d->side == 1;
                 } else {
-                    enemy = mp_u32(0x198) == 0 || MP_isObjectOnTeam(d->obj, team) == 0;
+                    enemy = mp_u32(kMpFriendlyFire) == 0 || MP_isObjectOnTeam(d->obj, team) == 0;
                 }
                 d->in_sights = 1;
                 d->unknown_2c4 = GameState.frame;

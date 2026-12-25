@@ -10,12 +10,11 @@
 #include "engine/hashtable.h"
 #include "engine/map_types.h"
 #include "engine/memory.h"
+#include "engine/menu.h"
 #include "platform/psi.h"
 #include "platform/psi_gfx.h"
 #include "platform/psi_woman.h"
 #include "test_framework.h"
-
-extern uint32_t PS2FramesToSkip;  // engine/menu.cpp
 
 namespace {
 

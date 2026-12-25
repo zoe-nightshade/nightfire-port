@@ -58,6 +58,8 @@
 #include "engine/collide.h"
 #include "engine/door.h"
 #include "engine/drone.h"
+#include "engine/fptoui.h"
+#include "engine/mp_settings.h"
 #include "engine/solo_arena.h"
 #include "engine/arena_bots.h"
 #include "engine/drone_stubs.h"
@@ -84,13 +86,6 @@ namespace {
 
 constexpr float kHalfPi = 1.5707964f;
 
-uint32_t mp_word(uint32_t offset) {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + offset, 4);
-    return v;
-}
-bool bots_on() { return mp_word(0x184) != 0; }
-
 template <class T>
 T rd(const void* base, uint32_t offset) {
     static_assert(!nf::is_native_ptr_v<T>, "ponteiro de 4 bytes: use P32<...>");
@@ -103,13 +98,6 @@ Drone_tag* drone_of(obj_tag* obj) { return static_cast<Drone_tag*>(obj->data); }
 
 // A arma do bot (dados do bot +0x768).
 int16_t bot_weapon(Drone_tag* d) { return int16_t(rd<uint8_t>(d->bot, 0x768)); }
-
-// fptoui do libgcc (fp-bit.c): negativo, zero e NaN viram 0; acima de 2^32 - 1, o máximo.
-uint32_t fptoui(float f) {
-    if (!(f > 0.0f)) return 0;
-    if (f >= 4294967296.0f) return 0xffffffffu;
-    return static_cast<uint32_t>(f);
-}
 
 _VECTOR sub4(const _VECTOR& a, const _VECTOR& b) { return {a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w}; }
 _VECTOR add4(const _VECTOR& a, const _VECTOR& b) { return {a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w}; }
@@ -218,7 +206,7 @@ uint32_t DroneWeap_NextBulletTime(DCVars_tag* dcv, int8_t new_burst, int8_t star
     int32_t delay = rd<int16_t>(weapon_def(w), 0x40);
     const int32_t floor = slow_weapon(w) ? 0x3c : 0;
     if (delay < floor) delay = floor;
-    const int16_t step = int16_t(fptoui(float(delay) * FRAME_RATE_DIV + 0.5f));
+    const int16_t step = int16_t(fptoui_saturate(float(delay) * FRAME_RATE_DIV + 0.5f));
     int32_t extra = 0;
     uint32_t pause = 0;
     uint32_t base;
@@ -288,9 +276,9 @@ uint32_t DroneWeap_BurstDelay(Drone_tag* drone) {
     }
     const float r = Rand_FRand(0.5f) + 0.5f;
     const float lo = DroneFiring.burst_delay_min;
-    float t = float(fptoui(delay * r));
+    float t = float(fptoui_saturate(delay * r));
     t = lo < t ? t : lo;  // max.s
-    t = float(fptoui(t));
+    t = float(fptoui_saturate(t));
     const float hi = DroneFiring.burst_delay_max;
     const float dist = drone->opp_dist;
     float out;
@@ -301,7 +289,7 @@ uint32_t DroneWeap_BurstDelay(Drone_tag* drone) {
     } else {
         out = t < hi ? t : hi;  // min.s
     }
-    return fptoui(out * FRAME_RATE_DIV);
+    return fptoui_saturate(out * FRAME_RATE_DIV);
 }
 
 // [decomp] 0x00178c48 DroneWeap_Ready2Fire
@@ -461,7 +449,7 @@ void DroneWeap_DoBulletAccuracy(DCVars_tag* dcv) {
         hit = Rand_FRand(100.0f) < chance;
         const float dist = d->opp_dist;
         if (f.too_close_distance <= dist) {
-            const uint32_t need = fptoui(f.new_sighting_time_to_hit * FRAME_RATE);
+            const uint32_t need = fptoui_saturate(f.new_sighting_time_to_hit * FRAME_RATE);
             if (d->seen_ticks < need) hit = false;
             if (d->lost_sight != 0) hit = false;
         }
@@ -505,7 +493,7 @@ void DroneWeap_DoOpponentTargetting(DCVars_tag* dcv) {
             d->target_change_time = GameState.frame;
             d->target_started = 1;
         }
-        const uint32_t t = fptoui(f.target_first_moved_time_to_hit * FRAME_RATE);
+        const uint32_t t = fptoui_saturate(f.target_first_moved_time_to_hit * FRAME_RATE);
         if (d->target_change_time + t < GameState.frame) d->target_started = 0;
     } else {
         d->target_started = 0;
@@ -515,7 +503,7 @@ void DroneWeap_DoOpponentTargetting(DCVars_tag* dcv) {
             d->target_change_time = GameState.frame;
             d->target_stopped = 1;
         }
-        const uint32_t t = fptoui(f.target_first_stopped_time_to_hit * FRAME_RATE);
+        const uint32_t t = fptoui_saturate(f.target_first_stopped_time_to_hit * FRAME_RATE);
         if (d->target_change_time + t < GameState.frame) d->target_stopped = 0;
     }
 }

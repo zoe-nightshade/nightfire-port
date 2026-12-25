@@ -19,6 +19,7 @@
 #include <cstring>
 
 #include "engine/drone.h"
+#include "engine/mp_settings.h"
 #include "engine/npc.h"
 #include "engine/drone_stubs.h"
 #include "engine/gamestate.h"
@@ -30,12 +31,6 @@ DroneSMItem Drone_SM_LLItems[0x400];
 uint32_t g_drone_state_pending[kDroneStateCount];
 
 namespace {
-
-bool bots_on() {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + 0x184, 4);
-    return v != 0;
-}
 
 Drone_tag* find_drone(uint32_t id) {
     for (LLNODE_tag* n = Drone_List()->first; n != nullptr; n = n->next) {

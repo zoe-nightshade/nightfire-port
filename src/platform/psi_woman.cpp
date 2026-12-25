@@ -11,10 +11,9 @@
 
 #include "engine/hashtable.h"
 #include "engine/map_types.h"
+#include "engine/menu.h"
 #include "platform/psi.h"
 #include "platform/psi_gfx.h"
-
-extern uint32_t PS2FramesToSkip;  // engine/menu.cpp
 
 uint8_t* pWoman = nullptr;
 uint8_t* PS2Woman = nullptr;

@@ -38,8 +38,6 @@
 PsiKeyboardMouse g_psi_keyboard_mouse{};
 float psiMouseSensitivity = 0.0025f;
 
-extern uint32_t PS2FramesToSkip;  // engine/menu.cpp
-
 namespace {
 
 float tick_look_dx = 0.0f;

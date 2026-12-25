@@ -8,6 +8,7 @@
 #include "engine/memory.h"
 #include "engine/menu_frontend.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/resetmap.h"
 #include "engine/solo_arena.h"
 #include "engine/view.h"
@@ -98,10 +99,8 @@ uint32_t GameFlow_Depth() { return StackIndex; }
 bool GS_IsPaused(int16_t player) {
     if (player == -1 && ResetMap_IsSoloArena()) return GameState.paused != 0;
     if (player != -1) return MPGame[player * 0x30] != 0;
-    uint32_t mp, players;
-    std::memcpy(&mp, MPSettings + 0x180, 4);
-    if (mp == 0) return GameState.paused != 0;
-    std::memcpy(&players, MPSettings + 0x1ac, 4);
+    if (!multiplayer()) return GameState.paused != 0;
+    const uint32_t players = mp_u32(kMpPlayers);
     uint16_t all = 1;
     for (uint32_t i = 0; i < players && i < 8; ++i) {
         uint16_t p;

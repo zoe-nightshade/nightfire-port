@@ -17,6 +17,7 @@
 #include "engine/input.h"
 #include "engine/memory.h"
 #include "engine/menu_mouse.h"
+#include "engine/menu_value.h"
 #include "engine/modules.h"
 #include "engine/sort.h"
 #include "engine/sprite.h"
@@ -50,8 +51,6 @@ struct DelayedMessage {
 };
 static_assert(sizeof(DelayedMessage) == 0x14);
 DelayedMessage menu_delay_msg[0x80];  // 0x002ddb00
-
-int32_t val(const void* p) { return int32_t(nf::p32_u(p)); }
 
 M_CONTROL* first_control(M_PAGE* p) { return static_cast<M_CONTROL*>(ll_first(p->controls)); }
 M_PAGE* first_page(M_MANAGER* m) { return static_cast<M_PAGE*>(ll_first(m->pages)); }

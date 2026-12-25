@@ -18,6 +18,7 @@
 #include "engine/lights.h"
 #include "engine/memory.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/object.h"
 #include "engine/solo_arena.h"
 #include "engine/parsemap.h"
@@ -180,8 +181,7 @@ void control_delete_object(obj_tag* obj) {
     void* mem = obj;
     if (control_funcs[obj->type].remove != nullptr) control_funcs[obj->type].remove(obj);
     Collide_FreeHitList(&obj->hits);
-    uint32_t mp_objects;
-    std::memcpy(&mp_objects, MPSettings + 0x184, 4);
+    const uint32_t mp_objects = mp_u32(kMpUnknown184);
     if (mp_objects != 0) MP_objectBeingDeleted(obj);
     obj->type = 1;
     if ((obj->flags & 0x30000000) != 0) LList_Remove(&ForcedList, node(obj));
@@ -424,8 +424,7 @@ int32_t Control_Plr2Ind(obj_tag* obj) {
         default:
             return -1;
     }
-    uint32_t mp;
-    std::memcpy(&mp, MPSettings + 0x184, 4);
+    const uint32_t mp = mp_u32(kMpUnknown184);
     obj_tag* owner;
     owner = nf::p32_load<obj_tag>(MPGame + index * 0x30 + 0x1c);
     if (mp != 0 && owner != obj) index = -1;
@@ -866,8 +865,7 @@ void control_handle_cel_change(obj_tag* obj) {
     switch (obj->type) {
         case 2: {
             Drone_FellOutMap(obj);
-            uint32_t mp;
-            std::memcpy(&mp, MPSettings + 0x184, 4);
+            const uint32_t mp = mp_u32(kMpUnknown184);
             if (mp != 0) return;
         }
             [[fallthrough]];

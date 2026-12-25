@@ -33,6 +33,7 @@
 #include "engine/input.h"
 #include "engine/lights.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/parsemap.h"
 #include "engine/player.h"
 #include "engine/player_weapon.h"
@@ -63,8 +64,6 @@ T rd(const uint8_t* p, uint32_t offset) {
     std::memcpy(&v, p + offset, sizeof(T));
     return v;
 }
-
-uint32_t mp_word(uint32_t offset) { return rd<uint32_t>(MPSettings, offset); }
 
 _VECTOR* matrix_pos(obj_tag* obj) { return reinterpret_cast<_VECTOR*>(&obj->matrix.m[3][0]); }
 _VECTOR* plane_vec(HITDATA_tag* hit) { return reinterpret_cast<_VECTOR*>(&hit->plane); }
@@ -427,7 +426,7 @@ void Bullet_trail_effect_smoke(obj_tag* obj) {
     _VECTOR rot{0.0f, 0.0f, 0.0f, 0.0f};
     const uint32_t phase = GameState.frame + uint8_t(obj->created);
     if (obj->unknown_f6 == 0) {
-        if (mp_word(0x180) != 0 || (phase & 3) != 0) return;
+        if (multiplayer() || (phase & 3) != 0) return;
         rot.z = Rand_FRand(kTwoPi);
         Gas_Init(obj->cel, &obj->pos, &rot, &vel, 0.1f, 0.5f, 0x200001f, 7, 0x404040ff, 0x40404001, 0x78);
         return;
@@ -458,13 +457,13 @@ void Bullet_DoTrails(obj_tag* obj, BU_tag* b, _VECTOR* old_pos, float) {
     if (old_pos != nullptr) {
         const bool above_water = cel->water_y <= old_pos->y;
         if ((b->weapon->flags2 & 2) != 0 && above_water) Bullet_trail_effect_smoke(obj);
-        if ((b->weapon->flags2 & 0x20) != 0 && above_water && mp_word(0x180) == 0 && phase % 3 == 0) {
+        if ((b->weapon->flags2 & 0x20) != 0 && above_water && !multiplayer() && phase % 3 == 0) {
             _VECTOR rot{0.0f, 0.0f, 0.0f, 0.0f};
             rot.z = Rand_FRand(kTwoPi);
             Gas_Init(obj->cel, &obj->pos, &rot, nullptr, 0.1f, 0.4f, 0x2000039, 0, 0x7f7f7f7f, int32_t(0x80808000u),
                      0x40);
         }
-        if ((b->weapon->flags2 & 0x80000) != 0 && above_water && mp_word(0x180) == 0 && (phase & 1) == 0) {
+        if ((b->weapon->flags2 & 0x80000) != 0 && above_water && !multiplayer() && (phase & 1) == 0) {
             _VECTOR rot{0.0f, 0.0f, 0.0f, 0.0f};
             rot.z = Rand_FRand(kTwoPi);
             Gas_Init(obj->cel, &obj->pos, &rot, nullptr, 0.05f, 0.1f, 0x2000039, 7, 0x7f7f7f7f, int32_t(0x80808000u),
@@ -489,7 +488,7 @@ void Bullet_DoTrails(obj_tag* obj, BU_tag* b, _VECTOR* old_pos, float) {
         }
     }
     const int listener = ResetMap_IsSoloArena() ? nf::solo_arena::local_human() : 0;
-    if ((b->weapon->flags2 & 0x40000) != 0 && mp_word(0x180) == 0 && b->from != glb_players[listener]) {
+    if ((b->weapon->flags2 & 0x40000) != 0 && !multiplayer() && b->from != glb_players[listener]) {
         // Zunido: a bala passou a menos de 3 m da câmera neste tick (1 chance em 5).
         if (glb_viewer[listener] == nullptr) {
             ++g_bullet_guards.no_viewer;
@@ -557,7 +556,7 @@ void Bullet_DoTrails(obj_tag* obj, BU_tag* b, _VECTOR* old_pos, float) {
                         Player_SetFlashBang(bloke_of(o), FRAME_RATE * (k * 10.0f), uint8_t(int32_t(k * 255.0f)));
                     } else if (o->type == 2) {
                         if (b->from == nullptr) continue;
-                        if (mp_word(0x184) == 0 && b->from->type != 3) continue;
+                        if (mp_u32(kMpUnknown184) == 0 && b->from->type != 3) continue;
                         Drone_MessageObjVicinity(0x18, obj, 20.0f, 0, 0);
                     } else if (o->type == 0x36) {
                         GT_Disable(o);

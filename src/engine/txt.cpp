@@ -20,6 +20,7 @@
 #include "engine/build.h"
 #include "engine/memory.h"
 #include "engine/pc_text.h"
+#include "engine/raw_access.h"
 #include "platform/psi.h"
 #include "platform/psi_file.h"
 
@@ -45,12 +46,6 @@ char kEmpty[1] = "";                       // 0x0030cef0
 char kNotLoaded[] = "Not Loaded";          // Txt_BindLabel sem Bank
 char kInvalidLabel[] = "Invalid Text Label";
 char dontCrashString[kStringHeapSize];     // dontCrashString.51 (0x00324c00)
-
-uint32_t rd32(const uint8_t* p) {
-    uint32_t v;
-    std::memcpy(&v, p, 4);
-    return v;
-}
 
 // Índice do buffer do StringHeap que contém s, como o original: (s - StringHeap) / 0x168 com sinal,
 // comparado sem sinal com 0x100.

@@ -21,6 +21,7 @@
 #include "engine/gamestate.h"
 #include "engine/hashtable.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/parsemap.h"
 #include "engine/player.h"
 #include "engine/resetmap.h"
@@ -34,11 +35,6 @@ EffectGuards g_effect_guards;
 namespace {
 constexpr float kHalfPi = 1.5707964f;
 
-uint32_t mp_flag(uint32_t offset) {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + offset, 4);
-    return v;
-}
 _VECTOR& plane_vec(HITDATA_tag* hit) { return *reinterpret_cast<_VECTOR*>(&hit->plane); }
 _VECTOR& tangent_of(HITDATA_tag* hit) { return *reinterpret_cast<_VECTOR*>(hit->unknown_20); }
 _VECTOR& row3(MATRIX& m) { return *reinterpret_cast<_VECTOR*>(&m.m[3][0]); }
@@ -129,7 +125,7 @@ void Effect_Create(HITDATA_tag* hit, obj_tag* obj, uint16_t flags, float volume)
         Emitter_Create(info.emitter, &hit->pos, &n, 0.0f, 0, 0, 0, 0.0f);
         if (info.debris_on != 0) Debris_Create(hit, &info, cel, uint16_t(Rand_Rand(info.debris_max) + 1));
     }
-    if (mp_flag(0x180) != 0) return;
+    if (multiplayer()) return;
     hit->plane = saved;
     if ((flags & 1) != 0) {
         Effect_Bullet(hit, obj, cel, flags);
@@ -203,7 +199,7 @@ void Effect_Player(HITDATA_tag* hit, obj_tag* obj, cel_tag* cel, uint16_t flags,
         if ((flags & 8) != 0) m = &anim_of(obj)->bones[51];
     }
     _VECTOR dir;
-    if (ScriptCam == 0 && mp_flag(0x180) == 0 && obj->type == 3) {
+    if (ScriptCam == 0 && !multiplayer() && obj->type == 3) {
         Mat_GetDir(&dir, &obj->matrix);
     } else {
         Mat_GetDir(&dir, m);
@@ -543,7 +539,7 @@ obj_tag* Swoosh_Create(_VECTOR* from, _VECTOR* to, int16_t width, uint32_t entit
     obj_tag* obj = control_create_object(0x30, to, nullptr, nullptr);
     if (obj == nullptr) return nullptr;
     int32_t n = width;
-    if (mp_flag(0x180) != 0 && 0x3c < n) n = (n + int32_t(uint16_t(width) >> 15)) >> 1;
+    if (multiplayer() && 0x3c < n) n = (n + int32_t(uint16_t(width) >> 15)) >> 1;
     auto* s = static_cast<SWOOSH_tag*>(obj->data);
     s->from = *from;
     s->to = *to;

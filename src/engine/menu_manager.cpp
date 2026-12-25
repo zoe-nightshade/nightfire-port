@@ -25,7 +25,9 @@
 #include "engine/gamestate.h"
 #include "engine/input.h"
 #include "engine/memory.h"
+#include "engine/menu_value.h"
 #include "engine/modules.h"
+#include "engine/mp_settings.h"
 #include "engine/resetmap.h"
 #include "engine/script.h"
 #include "engine/solo_arena.h"
@@ -44,12 +46,6 @@ MenuGuards g_menu_guards;
 MenuStats g_menu_stats;
 uint32_t g_menu_file = 0;
 
-// Globais de outros módulos que o gerente usa.
-extern uint8_t menu_movie;        // 0x002e1c48 a música do menu já tocando (menu_handlers.cpp)
-extern uint8_t ls[0x44];          // 0x002e1ad0 o perfil do jogador (menu_handlers.cpp)
-extern uint32_t PS2FramesToSkip;  // menu.cpp
-extern uint8_t MPSettings[];
-
 namespace {
 
 int16_t player_index = -1;        // 0x0030d608 o controle que sumiu (&_heap_size: nenhum)
@@ -61,12 +57,6 @@ char buf_155[0x80];               // texto de "controle desconectado"
 MenuPortTick g_port_tick = nullptr;  // só no port: Menu_SetPortTick
 const char ps2_normal_154[] = "1\0" "2";  // os números das portas (2 bytes cada)
 const char ps2_multitap_153[] = "1-A\0" "1-B\0" "1-C\0" "1-D";
-
-template <class T>
-T* ptr(int32_t v) {
-    return nf::p32_ptr<T>(uint32_t(v));
-}
-int32_t val(const void* p) { return int32_t(nf::p32_u(p)); }
 
 uint32_t get_dword(uint8_t** p) {
     uint32_t v;
@@ -81,12 +71,6 @@ uint16_t get_word(uint8_t** p) {
     return v;
 }
 uint8_t get_byte(uint8_t** p) { return *(*p)++; }
-
-uint32_t mp_word(uint32_t offset) {
-    uint32_t v;
-    std::memcpy(&v, MPSettings + offset, 4);
-    return v;
-}
 
 M_PAGE* first_page(M_MANAGER* m) { return static_cast<M_PAGE*>(ll_first(m->pages)); }
 M_PAGE* next_page(M_PAGE* p) {
@@ -961,7 +945,7 @@ void MenuManager_Monitor() {
         return;
     }
     if (0 < --counter_152) return;
-    const uint32_t players = mp_word(0x1ac);
+    const uint32_t players = mp_u32(kMpPlayers);
     // Na arena o controle físico 0 pertence ao participante apresentado, que pode estar em outro slot.
     const auto connected = [](uint32_t i) {
         const int player = ResetMap_IsSoloArena() && i == 0 ? nf::solo_arena::local_human() : int(i);
