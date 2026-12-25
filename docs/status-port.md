@@ -650,6 +650,11 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   differ only in wall-clock fields), `check_platform.py` 0, the headless build's nf_tests 785/0 and x64's 788/0. A real
   window (scratch `--config`/`--save-dir`): the launcher got the focus by itself, Enter opened the front end (Press
   START), and with `[ui] launcher = 0` the game started directly unless Shift was held.
+- Maps from plugins (2026-12-25; docs/plugins.md): packages or folders in the plugins folder, checked at start, listed with
+  the disc's arenas and built in memory from the disc's kit level. Online, the guest must have the host's exact map data.
+  The former built-in map is the Lisbon plugin. The Windows build has not been compiled with it yet.
+- Launcher PLUGINS section (2026-12-25; docs/platform.md, "The PLUGINS section"): the installed maps, the folder picker and
+  the way back to the default folder. The Windows folder picker has not been compiled or tried yet.
 - Platform interfaces and backends (stage 2 of macOS, 2026-10-12; see "Platform interfaces and backends" in the
   conventions and docs/port.md "Plataforma: interfaces e backends"): every Windows-specific piece sits behind a
   platform-neutral interface (`platform/os.h`, `keys.h`, `window.h`, `entry.h`, `file_dialog.h`, `gamepad.h`,

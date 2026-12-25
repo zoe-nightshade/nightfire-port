@@ -81,7 +81,7 @@ void Sound_Kill() {
 void Sound_Ready() {
     SFXReset();
     SFXSetNumberOfListeners(listener_count());
-    switch (GameState.level_file) {
+    switch (ResetMap_DiscLevel(GameState.level_file)) {
         case 0x7000001: SFXLoadSoundBank(1); break;
         case 0x7000002: SFXLoadSoundBank(2); break;
         case 0x7000003: SFXLoadSoundBank(3); break;

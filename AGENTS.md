@@ -156,6 +156,7 @@ Subsystem conventions (read the one you are touching; do not load them all):
 | The game's menus: menu system, front end, dossier/cheats, codename options, memory card, PC text | [menus-game.md](docs/menus-game.md) |
 | `nightfire.ini`, PC options pages, graphics adapter, benchmark, PC controls pages, mouse in menus | [menus-pc.md](docs/menus-pc.md) |
 | Modern menu style (tokens, kit, screens, the bridge to the game's menus) | [menus-modern.md](docs/menus-modern.md) |
+| Plugins (maps in packages or folders), the format and the loader | [plugins.md](docs/plugins.md) |
 | Audio (EE/IOP/SPU2), movies, the port's MPEG-2 decoder | [audio-movies.md](docs/audio-movies.md) |
 
 Code comments and other docs cite these subsystems by name ("Tick interpolation", "Two builds"...):

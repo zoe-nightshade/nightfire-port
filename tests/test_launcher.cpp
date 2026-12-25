@@ -388,6 +388,115 @@ TEST(launcher_long_list_opens_around_the_value_and_the_wheel_scrolls_it) {
     CHECK(h.s.row_rect(h.s.row_of(Row::WindowMode)).y0 >= sp.list_top - 0.5f && visible(0) && visible(2));
 }
 
+TEST(launcher_plugins_row_and_default_folder) {
+    PcText_SetLanguage("en");
+    Harness h;
+    nf::ui::SetupView v = ready_view();
+    // Sem quem procure os plugins (scan_plugins vazia), nada aparece.
+    h.open(v, nf::ui::LauncherSettings{});
+    CHECK(h.s.row_of(Row::Plugins) < 0 && h.s.row_of(Row::PluginsDefault) < 0);
+    // A linha funciona também sem disco.
+    v = nf::ui::SetupView{};
+    v.plugins_available = true;
+    v.plugins_scanning = true;
+    h.open(v, nf::ui::LauncherSettings{});
+    CHECK(h.s.value_text(Row::Plugins) == L"Scanning…");
+    v.plugins_scanning = false;
+    v.plugins.folder = L"/default/plugins";
+    h.s.set_view(v);
+    CHECK(h.s.value_text(Row::Plugins) == L"None");
+    v.plugins.maps = 1;
+    v.plugins.names = {L"Lisbon 1.0.0"};
+    h.s.set_view(v);
+    CHECK(h.s.value_text(Row::Plugins) == L"1 map");
+    v.plugins.maps = 2;
+    v.plugins.problems = {L"broken.nfplugin: the manifest is missing."};
+    h.s.set_view(v);
+    CHECK(h.s.value_text(Row::Plugins) == L"2 maps · 1 problem");
+    h.go_to(Row::Plugins);
+    h.run(nf::ui::Nav::Select);
+    CHECK(h.s.take_request().action == nf::ui::SetupAction::BrowsePlugins);
+    // Com a pasta padrão não há para onde voltar.
+    CHECK(h.s.row_of(Row::PluginsDefault) < 0 && !h.s.settings_changed());
+    // Uma pasta escolhida: a linha de voltar aparece logo abaixo, à vista, e o foco não sai do lugar.
+    h.s.set_plugins_folder(L"/maps");
+    h.settle(0.5f);
+    CHECK(h.s.focus_row() == Row::Plugins && h.s.settings_changed());
+    const int def = h.s.row_of(Row::PluginsDefault);
+    CHECK(def == h.s.row_of(Row::Plugins) + 1);
+    CHECK(h.s.row_rect(def).y1 <= nf::ui::default_tokens().space.list_bottom + 0.5f);
+    // O teclado e o controle (os mesmos comandos) voltam à padrão; o foco vai para a linha dos plugins.
+    h.run(nf::ui::Nav::Down);
+    CHECK(h.s.focus_row() == Row::PluginsDefault);
+    h.run(nf::ui::Nav::Select);
+    CHECK(h.s.settings().plugins_folder.empty() && !h.s.settings_changed());
+    CHECK(h.s.row_of(Row::PluginsDefault) < 0 && h.s.focus_row() == Row::Plugins);
+    CHECK(h.s.take_request().action == nf::ui::SetupAction::None);
+    // E o mouse.
+    h.s.set_plugins_folder(L"/maps");
+    h.settle(0.5f);
+    const nf::ui::Rect r = h.s.row_rect(h.s.row_of(Row::PluginsDefault));
+    nf::ui::UiInput in;
+    in.mouse_inside = true;
+    in.mouse_x = nf::ui::window_x(h.cv, r.cx());
+    in.mouse_y = nf::ui::window_y(h.cv, r.cy());
+    for (const bool down : {false, true, false}) {
+        in.lmb = down;
+        h.s.frame(1.0f / 60.0f, in, h.cv, h.m);
+    }
+    CHECK(h.s.settings().plugins_folder.empty() && h.s.row_of(Row::PluginsDefault) < 0);
+}
+
+TEST(launcher_plugins_description_fits) {
+    PcText_SetLanguage("en");
+    Harness h;
+    nf::ui::SetupView v = ready_view();
+    v.plugins_available = true;
+    v.plugins.folder = L"/Users/someone/plugins";
+    v.plugins.maps = 40;
+    for (int i = 0; i < 40; ++i) v.plugins.names.push_back(L"Map" + std::to_wstring(i) + L" 1.0.0");
+    for (int i = 0; i < 12; ++i) {
+        v.plugins.problems.push_back(L"a-very-long-package-name-without-any-space-in-it-at-all-" + std::to_wstring(i) +
+                                     L"-1.0.0.nfplugin: the map data is larger than the format allows, so it was skipped.");
+    }
+    nf::ui::LauncherSettings ls;
+    h.open(v, ls);
+    h.go_to(Row::Plugins);
+    h.s.set_plugins_folder(L"/maps");  // o aviso das mudanças também conta na altura
+    h.settle(0.5f);
+    nf::ui::DrawList dl;
+    h.s.build(dl, h.cv, h.m);
+    const auto& tk = nf::ui::default_tokens();
+    std::wstring all;
+    int more = 0;
+    for (const nf::ui::DrawCmd& c : dl.cmds) {
+        if (c.text.empty() || c.r.x0 < tk.space.desc_x0 - 0.5f || c.r.y0 > tk.space.list_bottom) continue;
+        all += c.text + L" ";
+        if (c.text.rfind(L"and ", 0) == 0 && c.text.find(L" more") != std::wstring::npos) ++more;
+        // A última linha acaba antes da barra de baixo.
+        CHECK(c.r.cy() <= tk.space.list_bottom + 0.5f);
+    }
+    CHECK(more == 2);  // os nomes e os problemas
+    CHECK(all.find(L"Map0 1.0.0") != std::wstring::npos && all.find(L"Map39 ") == std::wstring::npos);
+    CHECK(all.find(L"/Users/someone/plugins") != std::wstring::npos);
+    CHECK(all.find(L"-0-1.0.0.nfplugin:") == std::wstring::npos && all.find(L"…") != std::wstring::npos);
+    CHECK(all.find(L"when you press Play") != std::wstring::npos);
+}
+
+TEST(launcher_plugins_folder_is_stored) {
+    nf::ui::LauncherSettings before;
+    nf::ui::LauncherSettings now = before;
+    now.plugins_folder = L"/maps/S\u00e3o Jo\u00e3o";
+    nf::Settings ini;
+    CHECK(nf::ui::store_launcher_settings(now, before, ini));
+    CHECK(ini.get("plugins", "folder") == "/maps/S\xC3\xA3o Jo\xC3\xA3o");
+    CHECK(!ini.has("ui", "launcher") && !ini.has("video", "width"));
+    // De volta à padrão: a chave sai.
+    CHECK(nf::ui::store_launcher_settings(before, now, ini));
+    CHECK(!ini.has("plugins", "folder"));
+    CHECK(!nf::ui::store_launcher_settings(before, before, ini));
+}
+
 TEST(launcher_portuguese_texts) {
     PcText_SetLanguage("pt");
     Harness h;

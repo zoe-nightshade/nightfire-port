@@ -26,7 +26,8 @@ using solo_arena::is_hill_scenario;
 using solo_arena::Team;
 using solo_arena::team_name;
 constexpr uint32_t kQuickGame = 0;
-constexpr int kVisibleRows = 8;
+constexpr int kVisibleRows = 9;
+constexpr int kCatalogRows = 8;
 constexpr float kRowHeight = 66.0f;
 constexpr float kRowsTop = 202.0f;
 constexpr float kValueWidth = 204.0f;
@@ -103,6 +104,7 @@ PcText title(ArenaSetup::Page page) {
         case Page::WeaponSets: return PcText::ArenaWeaponSet;
         case Page::WeaponCatalog: return PcText::ArenaPickWeapon;
         case Page::Environment: return PcText::ArenaEnvironment;
+        case Page::SpecialFeatures: return PcText::ArenaSpecialFeatures;
     }
     return PcText::ArenaMultiplayer;
 }
@@ -242,11 +244,12 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
                      waiting_for_opponent ? text(missing_opponent) : L""},
                     {text(PcText::ArenaBots), ravine ? Locked : Bots, ravine ? L"" : bot_count,
                      ravine ? text(PcText::ArenaNoBots) : L""},
-                    {text(PcText::ArenaRules), ravine ? Locked : Rules,
-                     ravine ? L"" : text(rules.top_agent() ? PcText::ArenaLives : PcText::ArenaScoreLimit) +
+                    {text(PcText::ArenaRules), ravine && !online_ ? Locked : Rules,
+                     ravine && !online_ ? L"" : text(rules.top_agent() ? PcText::ArenaLives : PcText::ArenaScoreLimit) +
                                      L"  " + std::to_wstring(rules.top_agent() ? rules.lives : rules.score_limit)},
                     {text(PcText::ArenaPlayerMods), PlayerMods},
-                    {text(PcText::ArenaEnvironment), Environment}};
+                    {text(PcText::ArenaEnvironment), Environment},
+                    {text(PcText::ArenaSpecialFeatures), SpecialFeatures}};
         }
         case Page::Bots: {
             std::vector<Row> list;
@@ -326,12 +329,24 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
                     {text(PcText::ArenaMiniVehicles), MiniVehicles, text(kMiniVehicleLabels[int(rules.mini_vehicles)]),
                      text(PcText::ArenaMiniVehiclesHelp)}};
         }
+        case Page::SpecialFeatures:
+            return {{text(PcText::ArenaWobblyPelican), WobblyPelican, toggle(rules.wobbly_pelican),
+                     text(PcText::ArenaSpecialFeatureHelp)},
+                    {text(PcText::ArenaDizzyWalrus), DizzyWalrus, toggle(rules.dizzy_walrus),
+                     text(PcText::ArenaSpecialFeatureHelp)},
+                    {text(PcText::ArenaFuzzyTeapot), FuzzyTeapot, toggle(rules.fuzzy_teapot),
+                     text(PcText::ArenaSpecialFeatureHelp)},
+                    {text(PcText::ArenaSleepyCactus), SleepyCactus, toggle(rules.sleepy_cactus),
+                     text(PcText::ArenaSpecialFeatureHelp)},
+                    {text(PcText::ArenaJollyPickle), JollyPickle, toggle(rules.jolly_pickle),
+                     text(PcText::ArenaSpecialFeatureHelp)}};
     }
     return {};
 }
 
 void ArenaSetup::align_scroll() {
-    first_ = std::clamp(first_, std::max(0, focus_ - kVisibleRows + 1), focus_);
+    const int visible = page_ == Page::WeaponCatalog ? kCatalogRows : kVisibleRows;
+    first_ = std::clamp(first_, std::max(0, focus_ - visible + 1), focus_);
 }
 
 void ArenaSetup::show(Page page, int focus) {
@@ -504,7 +519,19 @@ solo_arena::Launch ArenaSetup::choose(const Row& row) {
             go(Page::WeaponSets);
             break;
         case Environment: go(Page::Environment); break;
-        case Start: close(); return setup_;
+        case SpecialFeatures: go(Page::SpecialFeatures); break;
+        case Start: {
+            close();
+            solo_arena::Launch launch = setup_;
+            if (online_ && launch.level == solo_arena::kRavine) {
+                // O bot padrão e os miniveículos não existem em Ravine, e a partida de rede os recusa.
+                for (int i = 0; i < solo_arena::kMaxBots; ++i) {
+                    launch.rules.roster[solo_arena::bot_participant(i)].enabled = false;
+                }
+                launch.rules.mini_vehicles = solo_arena::MiniVehicles::Off;
+            }
+            return launch;
+        }
         default: adjust(row.action, 1); break;
     }
     return {};
@@ -547,6 +574,11 @@ void ArenaSetup::adjust(Action action, int direction) {
             break;
         }
         case Action::Grapple: rules.grapple = !rules.grapple; break;
+        case Action::WobblyPelican: rules.wobbly_pelican = !rules.wobbly_pelican; break;
+        case Action::DizzyWalrus: rules.dizzy_walrus = !rules.dizzy_walrus; break;
+        case Action::FuzzyTeapot: rules.fuzzy_teapot = !rules.fuzzy_teapot; break;
+        case Action::SleepyCactus: rules.sleepy_cactus = !rules.sleepy_cactus; break;
+        case Action::JollyPickle: rules.jolly_pickle = !rules.jolly_pickle; break;
         case Action::LocationDamage: rules.location_damage = !rules.location_damage; break;
         case Action::TeamId: rules.team_id = !rules.team_id; break;
         case Action::WeaponSet: {
@@ -657,7 +689,7 @@ void ArenaSetup::frame_weapon_catalog(bool click) {
     align_scroll();
     bool choose_weapon = nav_.fire(Nav::Select);
     if (nav_.inside && (nav_.moved || click)) {
-        for (int i = first_; i < std::min(count, first_ + kVisibleRows); ++i) {
+        for (int i = first_; i < std::min(count, first_ + kCatalogRows); ++i) {
             if (!catalog_row(i - first_).contains(nav_.mx, nav_.my)) continue;
             focus_ = i;
             choose_weapon |= click;
@@ -725,7 +757,7 @@ const ArenaSetup::Entry* ArenaSetup::selected_map() const {
 
 void ArenaSetup::images(ImageList& images, const Frame& frame) const {
     if (page_ == Page::WeaponCatalog) {
-        for (int i = first_; i < std::min(int(catalog_choices_.size()), first_ + kVisibleRows); ++i) {
+        for (int i = first_; i < std::min(int(catalog_choices_.size()), first_ + kCatalogRows); ++i) {
             const auto& weapon = *catalog_choices_[i];
             if (weapon.image == 0) continue;
             const Rect row = catalog_row(i - first_);
@@ -779,7 +811,7 @@ void ArenaSetup::draw_weapon_catalog(DrawList& dl, const Frame& f) const {
     TextStyle name_style = tk.type.label;
     name_style.size = 28.0f;
     const int count = int(catalog_choices_.size());
-    for (int i = first_; i < std::min(count, first_ + kVisibleRows); ++i) {
+    for (int i = first_; i < std::min(count, first_ + kCatalogRows); ++i) {
         const Rect row = catalog_row(i - first_);
         const Weapon& weapon = *catalog_choices_[i];
         if (i == focus_) {
@@ -795,9 +827,9 @@ void ArenaSetup::draw_weapon_catalog(DrawList& dl, const Frame& f) const {
         }
         draw_hairline(dl, f, row.x0, row.x1, row.y1, 0.6f);
     }
-    if (count > kVisibleRows) {
-        draw_scroll(dl, f, 1465.0f, catalog_row(0).y0, catalog_row(kVisibleRows - 1).y1,
-                    float(kVisibleRows) / float(count), float(first_) / float(count - kVisibleRows), 1.0f);
+    if (count > kCatalogRows) {
+        draw_scroll(dl, f, 1465.0f, catalog_row(0).y0, catalog_row(kCatalogRows - 1).y1,
+                    float(kCatalogRows) / float(count), float(first_) / float(count - kCatalogRows), 1.0f);
     }
     dl.text(kCatalogBack, (nav_.device == 1 ? L"B   " : L"Esc   ") + text(PcText::ArenaBack),
             tk.type.prompt, tk.color.text_2);
@@ -956,7 +988,7 @@ void ArenaSetup::draw(DrawList& dl, const Frame& f) const {
 
 std::string ArenaSetup::describe() const {
     static const char* const pages[] = {"players", "map", "scenario", "team", "character", "handicap", "options", "bots",
-                                      "bot_character", "bot_settings", "rules", "player_mods", "environment", "weapon_sets", "weapon_catalog"};
+                                      "bot_character", "bot_settings", "rules", "player_mods", "environment", "weapon_sets", "weapon_catalog", "special_features"};
     std::string preview = page_ == Page::WeaponSets ? " preview " + std::to_string(preview_weapon_set_) : "";
     if (page_ == Page::WeaponCatalog) {
         preview = " slot " + std::to_string(catalog_slot_) + " choices " + std::to_string(catalog_choices_.size());

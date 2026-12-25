@@ -196,7 +196,7 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   GS tables). We try both hashes. CLUT hash = XXH3 of the 32-bit palette in logical order (CSM1
   unswizzled). Exact (texture, CLUT) pairs only; 89% of level textures match. `RuntimeGfx::on_texture`
   loads the DDS (`Renderer::set_texture_dds`; no-mip files are blitted to RGBA8 and get GPU mips);
-  T toggles HD. Texture alpha everywhere is GS-range (0x80 = opaque) and the shader scales it by
+  F5 toggles HD. Texture alpha everywhere is GS-range (0x80 = opaque) and the shader scales it by
   255/128.
 - RTX Remix path (`render/remix_d3d9.h`, header comment; **docs/remix.md** is the study with dated sources; docs/port.md
   "Caminho Direct3D 9 para o RTX Remix"; port-only, a prototype; the user's first try did not show Remix and RTX is

@@ -130,6 +130,11 @@ struct Rules {
     SpawnMode spawn_mode = SpawnMode::Random;
 
     bool friendly_fire = false;
+    bool wobbly_pelican = false;  // opção experimental
+    bool dizzy_walrus = false;    // opção experimental
+    bool fuzzy_teapot = false;    // opção experimental
+    bool sleepy_cactus = false;   // opção experimental
+    bool jolly_pickle = false;    // opção experimental
     bool operator==(const Rules&) const = default;
 
     unsigned occupied_slots() const;

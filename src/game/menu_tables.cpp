@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "data/elf.h"
+#include "data/plugin_map.h"
 #include "data/mips_interp.h"
 #include "engine/menu.h"
 #include "engine/menu_frontend.h"
@@ -180,6 +181,13 @@ bool init_menu_tables(const Elf& elf, std::string* error, std::vector<std::strin
         for (const auto& item : import_arena_choices(elf, image, "mp_level", 8)) {
             if (ResetMap_IsMultiplayerArena(item.value)) {
                 arena_entries.push_back({item.value, item.name_label, item.description_label, item.image});
+            }
+        }
+        // Só do port: as arenas dos plugins, com texto e imagem próprios (data/plugin_map.h).
+        if (!arena_entries.empty()) {
+            for (const PluginMap& map : plugin_maps()) {
+                arena_entries.push_back({map.level, plugin_map_name_label(map.level), plugin_map_description_label(map.level),
+                                         map.preview.rgba.empty() ? 0 : plugin_map_image(map.level)});
             }
         }
         scenarios = import_arena_choices(elf, image, "mp_scenario", 13);

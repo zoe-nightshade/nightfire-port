@@ -31,6 +31,7 @@
 #include "engine/player.h"
 #include "engine/player_weapon.h"
 #include "engine/resetmap.h"
+#include "engine/arena_extra.h"
 #include "engine/text.h"
 #include "engine/turret.h"
 #include "engine/txt.h"
@@ -642,6 +643,7 @@ void MP_Init() {
     uplink::reset();
     killers.fill(kNoAgent);
     arena_bots.fill(nullptr);
+    nf::arena_extra::reset();
     if (!ResetMap_IsSoloArena()) {
         pending_call("MP_Init");
         return;

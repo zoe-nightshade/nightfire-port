@@ -1,4 +1,4 @@
-// A janela de escolha de arquivo do Windows (IFileOpenDialog) numa thread STA própria. Ver file_dialog.h.
+// A janela de escolha de arquivo ou de pasta (FOS_PICKFOLDERS) do Windows (IFileOpenDialog) numa thread STA própria. Ver file_dialog.h.
 
 #include "platform/file_dialog.h"
 
@@ -26,7 +26,7 @@ FilePicker::~FilePicker() {
 
 bool FilePicker::busy() const { return impl_->state == 1; }
 
-void FilePicker::start(void* owner_window, const FilePickerText& text) {
+void FilePicker::start(void* owner_window, const FilePickerText& text, FilePickerMode mode) {
     if (busy()) return;
     Impl* m = impl_.get();
     if (m->thread.joinable()) m->thread.join();
@@ -35,17 +35,18 @@ void FilePicker::start(void* owner_window, const FilePickerText& text) {
     const std::wstring title = text.title;
     const std::wstring images = text.images;
     const std::wstring all = text.all;
-    m->thread = std::thread([m, owner, title, images, all] {
+    m->thread = std::thread([m, owner, title, images, all, mode] {
         std::wstring path;
         if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) {
             IFileOpenDialog* d = nullptr;
             if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) {
                 const COMDLG_FILTERSPEC filters[] = {{images.c_str(), L"*.iso"}, {all.c_str(), L"*.*"}};
-                d->SetFileTypes(2, filters);
+                const bool folder = mode == FilePickerMode::Folder;
+                if (!folder) d->SetFileTypes(2, filters);
                 d->SetTitle(title.c_str());
                 DWORD flags = 0;
                 d->GetOptions(&flags);
-                d->SetOptions(flags | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
+                d->SetOptions(flags | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | (folder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST));
                 if (SUCCEEDED(d->Show(owner))) {
                     IShellItem* item = nullptr;
                     if (SUCCEEDED(d->GetResult(&item))) {

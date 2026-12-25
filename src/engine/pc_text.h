@@ -378,6 +378,13 @@ enum class PcText : uint16_t {
     ArenaTanks,
     ArenaHelicopters,
     ArenaRandomVehicles,
+    ArenaSpecialFeatures,
+    ArenaWobblyPelican,
+    ArenaDizzyWalrus,
+    ArenaFuzzyTeapot,
+    ArenaSleepyCactus,
+    ArenaJollyPickle,
+    ArenaSpecialFeatureHelp,
     ArenaNoBots,
     ArenaFinishRule,
     ArenaCaptureRule,
@@ -647,6 +654,21 @@ enum class PcText : uint16_t {
     LnDescHdUi,
     LnDescShow,
     LnDescSkipIntroVideos,
+    LnSecPlugins,  // os plugins (docs/plugins.md): a seção, a linha e a de voltar à pasta padrão
+    LnPlugins,
+    LnPluginsDefault,
+    LnPluginsNone,  // os valores
+    LnPluginsOne,
+    LnPluginsMany,  // formato: quantos
+    LnPluginsProblemOne,
+    LnPluginsProblemMany,  // formato: quantos
+    LnPluginsScanning,
+    LnDescPlugins,  // as descrições
+    LnDescPluginsDefault,
+    LnPluginsFolder,
+    LnPluginsMore,  // formato: quantos não couberam
+    LnPluginsPicker,  // a janela de escolha da pasta
+    LnPluginsScanFailed,
     LnChanged,  // o aviso: há mudanças (gravadas pelo PLAY)
     LnPromptBrowse,  // os comandos de baixo
     LnPromptPlay,

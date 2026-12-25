@@ -75,6 +75,7 @@ const BindCommand kBindCommands[kBindCommandCount] = {
     // nenhum dos oito estilos do jogo usa (o R3 prenderia o analógico direito, que aponta o espaço da roda).
     {"weapon_wheel", BindGroup::Game, false, {{int8_t(kPortActionBase + kPortWeaponWheel), 1}, {-1, 0}}, "Roda de armas",
      "Weapon wheel", "tab, pad_ls"},
+    {"extra", BindGroup::Game, false, {{int8_t(kPortActionBase + kPortExtra), 1}, {-1, 0}}, "Ação extra", "Extra action", "t"},
 };
 
 const char* const kPadStyleNames[8] = {"NightFire", "Moonraker", "Octopussy", "Goldfinger",

@@ -298,6 +298,7 @@ add_library(nf_engine STATIC
     src/engine/scenery.cpp
     src/engine/gunimp.cpp
     src/engine/mini_vehicle.cpp
+    src/engine/arena_extra.cpp
     src/engine/space_station.cpp
     src/engine/turret.cpp
     src/engine/copter.cpp
@@ -379,9 +380,13 @@ endif()
 add_library(nf_data STATIC
     src/core/binary.cpp
     src/core/xxh3.cpp
+    src/core/inflate.cpp
+    src/core/png.cpp
     src/data/elf.cpp
     src/data/mips_interp.cpp
     src/data/files_bin.cpp
+    src/data/plugin.cpp
+    src/data/plugin_map.cpp
     src/data/level_pak.cpp
     src/data/map_item.cpp
     src/data/pack_images.cpp
@@ -477,6 +482,7 @@ set(NF_APP_SOURCES
     src/app/tcp_arena.cpp
     src/app/localhost_duel.cpp
     src/render/runtime_gfx.cpp
+    src/render/mesh_extra.cpp
     src/render/ui_hd_app.cpp
     src/render/ui_hd_game.cpp
     src/render/ui_modern_app.cpp
@@ -669,6 +675,7 @@ add_executable(nf_tests
     tests/test_main.cpp
     tests/test_reset.cpp
     tests/test_settings.cpp
+    tests/test_plugin.cpp
     tests/test_bench.cpp
     tests/test_vecmath.cpp
     tests/test_vecmath2.cpp

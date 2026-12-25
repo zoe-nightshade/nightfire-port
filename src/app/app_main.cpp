@@ -55,6 +55,8 @@
 //   --arena-round-minutes <1-60>: duração de cada round de Demolition ou Protection
 //   --arena-mini-vehicles <off|tanks|helicopters|random>: veículos definidos pelo host
 //   --arena-friendly-fire: permite dano entre membros da mesma equipe
+//   --arena-wobbly-pelican, --arena-dizzy-walrus, --arena-fuzzy-teapot, --arena-sleepy-cactus,
+//   --arena-jolly-pickle: ligam as opções experimentais de mesmo nome (do host)
 //   --arena-bots <0|1|2|3|4>: bots na partida, definidos pelo host (padrão 0)
 //   --arena-input-delay-ticks <0-15>: atraso de entrada em ticks definido pelo host (padrão 0)
 //   --arena-character <id>: escolhe um personagem da Arena sem abrir a tela
@@ -210,6 +212,7 @@
 #include <vector>
 
 #include "data/files_bin.h"
+#include "data/plugin_map.h"
 #include "app/arena_diagnostics.h"
 #include "app/arena_online_job.h"
 #include "app/arena_look_preview.h"
@@ -338,6 +341,9 @@ struct Options {
     std::wstring disc;      // --disc / --data (vazio: a procura de platform/disc_source.h)
     std::wstring disc_ini;  // [game] disc do nightfire.ini
     bool setup = false;           // --setup, --launcher
+    std::wstring plugins;         // --plugins: a pasta dos plugins (docs/plugins.md)
+    std::wstring plugins_ini;     // [plugins] folder; vazia: a pasta padrão
+    bool ignore_plugins = false;  // as capturas e o --bench sem --config nem --plugins
     bool show_launcher = true;    // [ui] launcher: a tela de entrada a cada partida ("Show at startup")
     bool weapon_set_preview = true;  // [ui] weapon_set_preview
     bool skip_intro_videos = false;  // [ui] skip_intro_videos
@@ -360,6 +366,11 @@ struct Options {
     std::optional<int> arena_bots;
     std::optional<uint32_t> arena_mode;
     bool arena_friendly_fire = false;
+    bool arena_wobbly_pelican = false;
+    bool arena_dizzy_walrus = false;
+    bool arena_fuzzy_teapot = false;
+    bool arena_sleepy_cactus = false;
+    bool arena_jolly_pickle = false;
     std::optional<int> arena_round_minutes;
     std::optional<int> arena_lives;
     std::optional<nf::solo_arena::MiniVehicles> arena_mini_vehicles;
@@ -784,6 +795,7 @@ void apply_settings(Options& o, const nf::Settings& s) {
     }
     // O disco escolhido na tela de entrada (platform/disc_source.h; UTF-8 no arquivo) e se ela aparece a cada partida.
     o.disc_ini = from_utf8(s.get("game", "disc", ""));
+    o.plugins_ini = from_utf8(s.get("plugins", "folder", ""));
     o.show_launcher = nf::ui::launcher_enabled(s);
     o.weapon_set_preview = s.get_bool("ui", "weapon_set_preview", o.weapon_set_preview);
     o.skip_intro_videos = s.get_bool("ui", "skip_intro_videos", o.skip_intro_videos);
@@ -832,6 +844,7 @@ Options parse_args(int argc, wchar_t** argv) {
     // Os menus de controles gravam no arquivo; as capturas sem --config não mexem no do jogador.
     nf::g_controls_persist = !capture || !config.empty();
     o.can_save_settings = !capture || !config.empty();
+    o.ignore_plugins = capture && config.empty();
     for (int i = 1; i < argc; ++i) {
         const std::wstring a = argv[i];
         const auto next = [&]() -> std::wstring { return i + 1 < argc ? argv[++i] : L""; };
@@ -917,6 +930,11 @@ Options parse_args(int argc, wchar_t** argv) {
             o.arena_mini_vehicles = nf::solo_arena::MiniVehicles(match - nf::solo_arena::kTcpMiniVehicles.begin());
         }
         else if (a == L"--arena-friendly-fire") o.arena_friendly_fire = true;
+        else if (a == L"--arena-wobbly-pelican") o.arena_wobbly_pelican = true;
+        else if (a == L"--arena-dizzy-walrus") o.arena_dizzy_walrus = true;
+        else if (a == L"--arena-fuzzy-teapot") o.arena_fuzzy_teapot = true;
+        else if (a == L"--arena-sleepy-cactus") o.arena_sleepy_cactus = true;
+        else if (a == L"--arena-jolly-pickle") o.arena_jolly_pickle = true;
         else if (a == L"--arena-bots") {
             const auto count = next();
             if (count.size() != 1 || count.front() < L'0' || count.front() > L'0' + nf::solo_arena::kMaxBots) {
@@ -1004,6 +1022,7 @@ Options parse_args(int argc, wchar_t** argv) {
                 throw std::runtime_error("Use --solo-arena with a multiplayer map hash.");
             }
         }
+        else if (a == L"--plugins") o.plugins = next();
         else if (a == L"--save-dir") o.save_dir = next();
         else if (a == L"--width") o.width = std::stoi(next());
         else if (a == L"--height") o.height = std::stoi(next());
@@ -1165,7 +1184,8 @@ Options parse_args(int argc, wchar_t** argv) {
             throw std::runtime_error("--arena-input-delay-ticks must be set by the Arena host.");
         }
         if (!o.arena_host && o.arena_bots) throw std::runtime_error("--arena-bots must be set by the Arena host.");
-        if (!o.arena_host && (o.arena_players || o.arena_mode || o.arena_friendly_fire ||
+        if (!o.arena_host && (o.arena_players || o.arena_mode || o.arena_friendly_fire || o.arena_wobbly_pelican || o.arena_dizzy_walrus ||
+             o.arena_fuzzy_teapot || o.arena_sleepy_cactus || o.arena_jolly_pickle ||
                              o.arena_round_minutes || o.arena_lives || o.arena_mini_vehicles || o.solo_arena != 0 || o.arena_seed || o.arena_test_duel ||
                              o.arena_score_limit != nf::solo_arena::kScoreLimit)) {
             throw std::runtime_error("The Arena host chooses the map, seed, and match rules.");
@@ -1181,6 +1201,8 @@ Options parse_args(int argc, wchar_t** argv) {
         o.can_save_settings = false;
         nf::g_controls_persist = false;
     } else if (o.arena_transport != nf::solo_arena::ArenaTransportKind::Tcp || o.arena_players || o.arena_bots || o.arena_mode || o.arena_friendly_fire ||
+               o.arena_wobbly_pelican || o.arena_dizzy_walrus || o.arena_fuzzy_teapot || o.arena_sleepy_cactus ||
+               o.arena_jolly_pickle ||
                o.arena_round_minutes || o.arena_lives || o.arena_mini_vehicles || o.arena_character || o.arena_input_delay_ticks || o.arena_seed ||
                o.arena_test_duel || o.arena_test_desync || o.arena_test_final_desync ||
                o.arena_test_render_stall || o.arena_test_look ||
@@ -1304,9 +1326,10 @@ void write_frame_report(const std::wstring& png, const std::string& level, size_
     if (ResetMap_IsSoloArena()) {
         const auto& rules = nf::solo_arena::rules();
         using namespace nf::solo_arena;
-        std::fprintf(f, "arena rules score_limit %d player_health %d bots %d professional %d location_damage %d weapon_set %d grapple %d team_id %d\n",
+        std::fprintf(f, "arena rules score_limit %d player_health %d bots %d professional %d location_damage %d weapon_set %d grapple %d team_id %d wobbly_pelican %d dizzy_walrus %d fuzzy_teapot %d sleepy_cactus %d jolly_pickle %d\n",
                      rules.score_limit, rules.roster[local_human()].health, rules.bot_count(), rules.professional,
-                     rules.location_damage, rules.weapon_set, rules.grapple, rules.team_id);
+                     rules.location_damage, rules.weapon_set, rules.grapple, rules.team_id, rules.wobbly_pelican,
+                     rules.dizzy_walrus, rules.fuzzy_teapot, rules.sleepy_cactus, rules.jolly_pickle);
         const auto& match = round();
         std::fprintf(f, "arena spawn mode %d points %d player %d\n",
                      int(rules.spawn_mode), spawn_point_count(), match.spawn_index[local_human()]);
@@ -2231,8 +2254,22 @@ int nf_app_main(int argc, wchar_t** argv) {
         const nf::ui::LauncherReason launcher_reason = nf::ui::launcher_reason(launcher_start);
         const bool need_setup = launcher_reason != nf::ui::LauncherReason::None;
         std::optional<FilesBin> game_files;
+        const auto plugins_folder = [&]() -> std::wstring {
+            if (!opt.plugins.empty()) return opt.plugins;
+            if (opt.ignore_plugins) return {};
+            return opt.plugins_ini.empty() ? nf::default_plugins_folder() : opt.plugins_ini;
+        };
+        // A pasta padrão existe desde a primeira partida, para o jogador a achar.
+        if (!opt.ignore_plugins && opt.plugins.empty()) os::make_dir(nf::default_plugins_folder());
         const auto install_disc = [&](const std::shared_ptr<const nf::DiscSource>& disc) {
             game_files.emplace(disc);
+            // Antes das tabelas do menu: a lista das arenas inclui as dos plugins.
+            nf::PluginScan scan = nf::scan_plugins(plugins_folder());
+            nf::install_plugin_maps(nf::read_plugin_maps(scan));
+            for (const auto& map : nf::plugin_maps()) {
+                std::printf("Plugin: map %s %s (%08x).\n", map.plugin.name.c_str(), map.plugin.version.c_str(), map.level);
+            }
+            for (const auto& p : scan.problems) std::fprintf(stderr, "Plugin %s: %s.\n", to_utf8(p.path).c_str(), p.reason.c_str());
             if (!install_files(*game_files)) throw std::runtime_error("não consegui abrir o FILES.BIN");
             std::string tables_error;
             if (!install_game_tables(*disc, &tables_error)) {
@@ -2254,6 +2291,11 @@ int nf_app_main(int argc, wchar_t** argv) {
             rules.scenario = opt.arena_mode.value_or(kArenaScenario);
             rules.mini_vehicles = opt.arena_mini_vehicles.value_or(MiniVehicles::Off);
             rules.friendly_fire = opt.arena_friendly_fire;
+            rules.wobbly_pelican = opt.arena_wobbly_pelican;
+            rules.dizzy_walrus = opt.arena_dizzy_walrus;
+            rules.fuzzy_teapot = opt.arena_fuzzy_teapot;
+            rules.sleepy_cactus = opt.arena_sleepy_cactus;
+            rules.jolly_pickle = opt.arena_jolly_pickle;
             rules.seed = opt.arena_seed.value_or(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()));
             const int player_count = opt.arena_players.value_or(2);
             const auto assign_team = [&](int slot, int order) {
@@ -2468,6 +2510,23 @@ int nf_app_main(int argc, wchar_t** argv) {
             so.settings.video = video_settings_of(opt);
             so.settings.show_at_startup = opt.show_launcher;
             so.settings.skip_intro_videos = opt.skip_intro_videos;
+            so.settings.plugins_folder = opt.plugins_ini;
+            // Numa thread da tela: só lê, sem mexer nos plugins instalados.
+            so.scan_plugins = [command = opt.plugins](const std::wstring& chosen) {
+                const std::wstring fallback = command.empty() ? nf::default_plugins_folder() : command;
+                nf::PluginScan scan = nf::scan_plugins(chosen.empty() ? fallback : chosen);
+                nf::ui::PluginsView view;
+                view.folder = scan.folder;
+                for (const auto& map : nf::read_plugin_maps(scan)) {
+                    ++view.maps;
+                    view.names.push_back(from_utf8(map.plugin.name + " " + map.plugin.version));
+                }
+                for (const auto& p : scan.problems) {
+                    const size_t slash = p.path.find_last_of(nf::os::kPathSep);
+                    view.problems.push_back((slash == std::wstring::npos ? p.path : p.path.substr(slash + 1)) + L": " + from_utf8(p.reason) + L".");
+                }
+                return view;
+            };
             so.reason = launcher_reason;
             so.build = NF_PORT_BUILD;
             so.title = &disc_title;
@@ -2522,6 +2581,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                 opt.hd_ui.enabled = v.hd_ui;
                 opt.show_launcher = sr.settings.show_at_startup;
                 opt.skip_intro_videos = sr.settings.skip_intro_videos;
+                opt.plugins_ini = sr.settings.plugins_folder;
                 if (opt.can_save_settings && nf::ui::store_launcher_settings(sr.settings, so.settings, nf::settings())) {
                     nf::settings().save();
                 }
@@ -3012,6 +3072,7 @@ int nf_app_main(int argc, wchar_t** argv) {
         uint32_t arena_wait_vblank = 0;
         bool arena_render_stalled = false;
         bool logged_arena_look = false;
+        bool arena_input_held = false;  // a entrada local parada enquanto a partida em rede carrega
         std::optional<nf::solo_arena::LocalhostDuel> localhost_duel;
         unsigned localhost_waits = 0;
         unsigned localhost_round = 0;
@@ -3174,6 +3235,14 @@ int nf_app_main(int argc, wchar_t** argv) {
                 online_job.reset();
             }
             auto* arena_session = network_arena ? &network_arena->session() : nullptr;
+            // A carga roda um tick antes da partida: sem isto ele leria o mouse e as teclas desta máquina, e cada
+            // lado começaria num estado diferente.
+            if (network_arena && !network_arena_started) {
+                Input_SetTickSource([](uint32_t, TickInputs&) {});
+                arena_input_held = true;
+            } else if (std::exchange(arena_input_held, false) && !network_arena_started) {
+                Input_SetTickSource(nullptr);
+            }
             if (network_arena && !network_arena_started) {
                 try {
                     network_arena->pump_loading();
@@ -3444,7 +3513,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                 if (window.key_pressed('P')) switch_ForceDrawAll = switch_ForceDrawAll == 0 ? 1 : 0;
                 // --debug-menu: a página de depuração do jogo (as trapaças) por cima da pausa.
                 if (opt.debug_menu && window.key_pressed(key::F9)) Menu_PortShowCheats(0);
-                if (window.key_pressed('T')) {
+                if (window.key_pressed(key::F5)) {
                     renderer.use_hd(!renderer.using_hd());
                     sync_toggles();
                 }

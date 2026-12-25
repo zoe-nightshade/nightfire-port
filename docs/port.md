@@ -62,8 +62,9 @@ procura acha a partir de `build\Release`; `--disc` (ou o nome antigo `--data`) i
 | `--menu-tab <aba>` | com `--open-menu-page 40000060`: a aba (`video`, `graphics`, `interface`, `audio`, `controls`, `keys`; no estilo Modern também `controller`) |
 | `--menu-style modern\|original` | o estilo dos menus do PC (padrão `modern`; ver "Menus no estilo Modern"); também `[ui] menu_style` |
 | `--at x,y,z,giro` | põe o jogador de pé nesse ponto, virado para o giro (radianos); o `nf_loader_check` mostra pontos diante de portas em `porta_usada=` |
+| `--plugins <pasta>` | a pasta dos plugins desta partida ([plugins.md](plugins.md)); as capturas e o `--bench` ignoram os plugins sem ela e sem `--config` |
 | `--textures <pasta>` | pacote de texturas HD no formato do PCSX2 (padrão: `textures\SLUS-20579\replacements` na pasta do disco (a pasta dos arquivos, a da imagem `.iso`), senão ao lado do executável ou nas pastas de cima dele, senão na pasta atual) |
-| `--no-hd` | começa com as texturas originais (tecla T alterna) |
+| `--no-hd` | começa com as texturas originais (tecla F5 alterna) |
 | `--no-lights` | depuração: sem as luzes da VU1 (as rotinas de luz viram as sem luz; o tweak continua) |
 | `--no-fog` | depuração: sem a passada de névoa (o alfa dos transparentes ainda cai com a distância, como no `psi_draw`) |
 | `--debug-shading` | começa com o sombreamento de depuração (tecla V alterna) |
@@ -2562,7 +2563,7 @@ e pulada quando não há nada a aplicar) aplica e grava, e sair da página desca
 | Anti-aliasing | Desligado, MSAA 2x, 4x, 8x (os que a placa aceita) | a cena num alvo multiamostrado, resolvido (`ResolveSubresource`) antes da redução e do 2D; a névoa roda por amostra (ver abaixo) | `msaa` |
 | Filtro de texturas | Bilinear, Trilinear, Anisotrópico 2x a 16x | o sampler das texturas da cena (o 2D tem os seus) | `texture_filter = bilinear\|trilinear\|aniso2\|aniso4\|aniso8\|aniso16` |
 | VIDEO: Campo de visão vertical (barra) | 40 a 100 graus, de 5 em 5 | o `--fov`: vertical, o horizontal cresce com a largura (Hor+) | `fov` |
-| Texturas HD | Ligado, Desligado | a tecla T (o pacote do PCSX2) | `hd_textures` |
+| Texturas HD | Ligado, Desligado | a tecla F5 (o pacote do PCSX2) | `hd_textures` |
 | INTERFACE: Interface HD | Ligado, Desligado | a tecla F4 (a camada 2D em alta definição) | `[ui] hd` |
 | Posição do HUD | Centro (original), Bordas da tela | a âncora da camada HD (`--hd-ui-anchor`) | `[ui] anchor = centre\|edges` |
 | Idioma das opções | English (padrão), Português | o idioma dos textos só do port | `[ui] language_pc = pt\|en` |
@@ -2991,7 +2992,7 @@ escritos continua com os dele, ver abaixo):
 
 O Tab é a roda de armas no jogo (segurada; no controle L3, o único botão que nenhum estilo usa); no menu continua o
 círculo (os grupos são separados).
-Nenhuma tecla padrão é tecla de depuração do `main.cpp` (V, H, P, T, F2-F4, F9, F12, Page Up/Down: `test_input`
+Nenhuma tecla padrão é tecla de depuração do `main.cpp` (V, H, P, F2-F5, F9, F12, Page Up/Down: `test_input`
 confere). Regras só do PC, com o comportamento do jogo em volta:
 
 - **Esc**: é a pausa (Start) no jogo e o voltar (△) nos menus. Com um menu do jogo aberto, uma entrada do `pause` que
@@ -3276,7 +3277,7 @@ o mouse também: passar por cima e clicar nos botões e nas teclas do teclado da
 
 Os filmes (as aberturas, o clipe, a demonstração, o fim de jogo e os fundos animados das páginas) tocam: ver "Filmes".
 A opção Multiplayer abre a configuração de Arena para um jogador local. Sete mapas aceitam até quatro bots
-configuráveis. Os oito mapas podem ser explorados sem bots, inclusive Ravine. Consulte o
+configuráveis. Os oito mapas podem ser explorados sem bots, inclusive Ravine. Os plugins ([plugins.md](plugins.md)) acrescentam mapas. Consulte o
 [guia de Arena](solo-arena-plan.md#multiplayer-setup) para configurar a partida.
 
 Uma missão de carro (o DRIVING.ELF não foi portado) é pulada, conta como feita sem medalha, libera a seguinte e

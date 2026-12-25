@@ -35,6 +35,8 @@
 #include "data/level_pak.h"
 #include "data/map_item.h"
 #include "data/pack_images.h"
+#include "data/plugin_map.h"
+#include "platform/os.h"
 #include "data/texture_pack.h"
 #include "engine/sound.h"
 #include "engine/ainetwork.h"
@@ -125,10 +127,7 @@ struct Placed {
 };
 
 bool has_file(const nf::FilesBin& files, const std::string& name) {
-    for (const nf::FileEntry& e : files.entries()) {
-        if (nf::str_icmp(e.name.c_str(), name.c_str()) == 0) return true;
-    }
-    return false;
+    return files.has(name);  // também os que os plugins montam na memória
 }
 
 // O que o carregador deve produzir, contado direto dos blocos, na ordem de carga.
@@ -972,6 +971,44 @@ void arena_probe_protection(int local) {
     std::puts("Arena: reinício de round e resultado final verificados em Protection.");
 }
 
+// O gancho procura os pontos de fixação pelo contador de "desenhado há pouco". Cada computador só desenha a câmera do
+// próprio jogador: a mira de quem usa o gancho tem de ser a mesma nos dois, para onde quer que o outro olhe.
+std::vector<uint32_t> arena_probe_hook_aim(int local) {
+    using namespace nf::solo_arena;
+    load_arena_probe(0x0700004b, local, arena_probe_rules());
+    for (int slot : {kDefaultHuman, 2}) {
+        viewer_tag* v = glb_viewer[slot];
+        v->width = 512.0f;
+        v->height = 448.0f;
+        Camera_CalcViewAngles(uint16_t(slot), 1.0471976f);
+    }
+    arena_probe_tick(5);
+    obj_tag* user = live_agent(2);
+    obj_tag* other = live_agent(kDefaultHuman);
+    arena_probe_check(user != nullptr && other != nullptr, "jogadores do gancho");
+    const _VECTOR anchor{137.9f, 53.8f, -87.5f, 0.0f};
+    _VECTOR at{158.3762f, 45.4f, -85.6732f, 0.0f}, beside{160.8f, 45.4f, -85.4f, 0.0f};
+    _VECTOR rot{0.0f, std::atan2(anchor.x - at.x, anchor.z - at.z) + 0.06f, 0.0f, 0.0f};
+    _VECTOR away{0.0f, rot.y + 3.1415927f, 0.0f, 0.0f};
+    Player_StandAtNewPosition(user, &at, &rot, 0);
+    Player_StandAtNewPosition(other, &beside, &away, 0);
+    anim_of(user)->next_weapon = 0x50;
+    arena_probe_tick(60);
+    _VECTOR head;
+    Player_GetHeadPos(&head, user, nullptr);
+    BLData* b = bloke_of(user);
+    b->pitch = b->pitch_target = std::asin((anchor.y - head.y) / Vec_Dist3D(&head, &anchor)) / 1.5707964f - 0.03f;
+    std::vector<uint32_t> result;
+    int locked = 0;
+    for (int tick = 0; tick < 30; ++tick) {
+        arena_probe_tick();
+        locked += b->aim_target != nullptr;
+        for (const float value : {b->aim_cur_x, b->aim_cur_y}) result.push_back(std::bit_cast<uint32_t>(value));
+    }
+    arena_probe_check(anim_of(user)->weapon == 0x50 && locked == 30, "o gancho prende a mira no ponto de fixação");
+    return result;
+}
+
 void arena_probe_live_inputs() {
     using namespace nf::solo_arena;
     constexpr uint32_t skyrail = 0x07000024;
@@ -1347,6 +1384,8 @@ int check_arena_participants() {
     arena_probe_uplink_hashes();
     load_arena_probe(kRavine, kDefaultHuman, arena_probe_rules());
     arena_probe_check(active() && live_agent(0) != nullptr && live_agent(2) != nullptr, "Ravine sem bots");
+    arena_probe_check(arena_probe_hook_aim(kDefaultHuman) == arena_probe_hook_aim(2),
+                      "mira do gancho coincide nas duas câmeras");
     arena_probe_live_inputs();
     arena_probe_delayed_tick();
     arena_probe_shared_controls();
@@ -2737,6 +2776,11 @@ int main_body(int argc, char** argv) {
         const std::string a = argv[i];
         if (a == "--campanha") {
             campaign_detail = true;
+        } else if (a == "--plugins") {  // as arenas dos plugins desta pasta entram na lista
+            nf::PluginScan scan = nf::scan_plugins(nf::os::from_utf8(i + 1 < argc ? argv[++i] : ""));
+            nf::install_plugin_maps(nf::read_plugin_maps(scan));
+            for (const auto& map : nf::plugin_maps()) std::printf("plugin %08x %s\n", map.level, map.plugin.name.c_str());
+            for (const auto& p : scan.problems) std::printf("plugin com problema: %s\n", p.reason.c_str());
         } else if (a == "--arena-participants") {
             arena_participants = true;
         } else if (a == "--arena-tick-trace") {

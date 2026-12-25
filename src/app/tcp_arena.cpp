@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "data/plugin_map.h"
 #include "engine/resetmap.h"
 #include "game/menu_tables.h"
 #include "net/arena_input_delay.h"
@@ -90,6 +91,30 @@ void validate_setup(const Setup& setup) {
             throw std::runtime_error("Missing shared Arena player controls.");
         }
     }
+}
+
+MapPlugin map_plugin_of(uint32_t level) {
+    if (!ResetMap_IsPluginArena(level)) return {};
+    const PluginMap* map = find_plugin_map(level);
+    if (map == nullptr) throw std::runtime_error("The plugin of this map is not installed.");
+    return {map->plugin.name, map->plugin.version_number, plugin_map_hash(*map)};
+}
+
+// The guest needs the host's exact map: any difference puts the players out of sync.
+void check_map_plugin(const Setup& setup) {
+    if (!ResetMap_IsPluginArena(setup.level)) return;
+    const MapPlugin& host = setup.map_plugin;
+    const std::string wanted = host.name + " " + plugin_version_text(host.version);
+    if (find_plugin_map(setup.level) == nullptr) {
+        throw std::runtime_error("The host is playing " + wanted + ", a map you do not have. Install that plugin, restart the game and join again.");
+    }
+    const MapPlugin local = map_plugin_of(setup.level);
+    if (local.hash == host.hash) return;
+    if (local.version != host.version) {
+        throw std::runtime_error("The host has " + wanted + " and you have version " + plugin_version_text(local.version) +
+                                 ". Everyone needs the same version of the map.");
+    }
+    throw std::runtime_error("Your copy of " + wanted + " is not the same as the host's. Ask the host for their copy of the plugin.");
 }
 
 const ArenaMenuChoice& get_character(uint32_t choice) {
@@ -222,6 +247,7 @@ public:
 
     Setup host(Setup selected, const Compatibility& identity, uint32_t choice, const ArenaConnectOptions& online) {
         validate_setup(selected);
+        selected.map_plugin = map_plugin_of(selected.level);
         local_ = kDefaultHuman;
         slots_ = selected.rules.human_slots();
         set_character(selected.rules.roster[local_], get_character(choice));
@@ -341,7 +367,11 @@ public:
             if (!socket) continue;
             Packet ack{};
             transfer(*wire_, *socket, ack, false, deadline, online.cancelled);
-            if (!decode_setup_ack(ack)) throw std::runtime_error("An Arena guest rejected the host's match setup.");
+            if (!decode_setup_ack(ack)) {
+                throw std::runtime_error(ResetMap_IsPluginArena(selected.level) ?
+                    "A player could not join. Everyone needs the same version of the " + selected.map_plugin.name + " map." :
+                    "An Arena guest rejected the host's match setup.");
+            }
         }
         update.preview = selected;
         update.can_start = true;
@@ -440,6 +470,7 @@ public:
         try {
             setup = decode_setup(packet);
             validate_setup(setup);
+            check_map_plugin(setup);
             slots_ = setup.rules.human_slots();
             if (!setup.rules.occupied(local_)) {
                 throw std::runtime_error("The host assigned an unavailable Arena slot.");
@@ -457,6 +488,9 @@ public:
         } catch (const std::runtime_error&) {
             auto ack = encode_setup_ack(false);
             transfer(*wire_, *socket, ack, true, ack_deadline, online.cancelled);
+            // Closing at once could drop the answer, and the host would only see a lost connection.
+            const auto delivered = std::chrono::steady_clock::now() + 500ms;
+            while (!socket->closed() && std::chrono::steady_clock::now() < delivered) wire_->pump(8ms);
             throw;
         }
         auto ack = encode_setup_ack(true);

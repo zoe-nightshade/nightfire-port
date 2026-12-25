@@ -28,6 +28,7 @@
 #include "engine/resetmap.h"
 #include "engine/rigid_body.h"
 #include "engine/script.h"
+#include "engine/arena_extra.h"
 #include "engine/simple_script.h"
 #include "engine/ssys.h"
 #include "engine/solo_arena.h"
@@ -232,6 +233,10 @@ void human_participant(Hash& participants, Hash& inventory, int slot, const Obje
     StateWriter state{participants, trace};
     body(state, object);
     if (object == nullptr) return;
+    state("extra", arena_extra::flag(slot));
+    state("extra_time", arena_extra::step(slot).time);
+    state("extra_used", arena_extra::step(slot).used);
+    state("extra_soft", arena_extra::step(slot).soft);
     inventory.add(slot);
     StateWriter items{inventory, trace};
     human_state(state, items, object, slot, ids);
@@ -429,7 +434,8 @@ void match_state(Hash& hash, const Round& match, const Rules& config) {
              match.assault_round, match.assault_break_ticks(), match.assassin, match.target, match.result().reason,
              match.winner(), match.winning_team(), config.professional, config.location_damage, config.friendly_fire,
              config.fixed_gun_emplacements, config.explosive_scenery, config.grapple, config.mini_vehicles,
-             config.weapon_set, config.spawn_mode, config.end_top_agent_on_solo_elimination);
+             config.weapon_set, config.spawn_mode, config.end_top_agent_on_solo_elimination, config.wobbly_pelican,
+             config.dizzy_walrus, config.fuzzy_teapot, config.sleepy_cactus, config.jolly_pickle);
     hash.range(config.custom_weapons);
     hash.range(match.team_scores);
     hash.range(match.uplink_team_ticks);

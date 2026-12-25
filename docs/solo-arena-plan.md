@@ -4,7 +4,7 @@
 
 From the main menu, select **Multiplayer → Local Match**, confirm **1 player**, pick a map, select a scenario and choose a character. In the team scenarios, select **MI6** or **Phoenix** before choosing your character. Set your health handicap and select **Continue** to open **Match options**.
 
-Skyrail, Fort Knox, Snow Blind, Phoenix Base, Atlantis, Missile Silo, and Sub Pen support up to four bots. Ravine opens for solo exploration because the disc has no bot navigation graph for that map. To explore any other map alone, turn off all bot slots and choose **Explore arena**.
+Skyrail, Fort Knox, Snow Blind, Phoenix Base, Atlantis, Missile Silo, and Sub Pen support up to four bots. Maps from [plugins](plugins.md) join the list, and online every player needs the same version of the plugin. Ravine opens for solo exploration because the disc has no bot navigation graph for that map. Online, two to four players can play it without bots or mini-vehicles, and the host can change **Game rules**. To explore any other map alone, turn off all bot slots and choose **Explore arena**.
 
 - **AI bots**. Open a bot slot and confirm a character to enable it and open **Bot settings**. Set its health, movement speed, personality, aggression, accuracy, reaction time, and recovery rate there. Use **Playing** to turn a slot off. Press **Esc** to return to the four bot slots. Choose **Randomize bots** at the bottom of the list to enable all four slots and draw a character for each. Team modes assign two bots to MI6 and two to Phoenix. Then return to **Match options** to start the match.
 - **Game rules**. Set **Duration** to a time limit or leave it **Unlimited**. Set the score limit for Arena, Team Arena, Capture the Flag, Uplink, Industrial Espionage, GoldenEye Strike, Assassination, and both hill scenarios. In Demolition and Protection, the duration applies to each round and the limit sets how many rounds a team must win. In Top Agent, set **Lives**. The clock stops while you pause. If time runs out, the player or team in the lead wins, and a tied lead is a draw.
@@ -16,6 +16,7 @@ Skyrail, Fort Knox, Snow Blind, Phoenix Base, Atlantis, Missile Silo, and Sub Pe
 - **Explosive Scenery**. Turn this on to add the map's destructible props, including explosive barrels.
 - **Grapple**. This option is under **Environment** and is on by default. Press **1** with default keyboard bindings or select the grapple on the weapon wheel. Aim at a map anchor and hold Fire to pull yourself toward it.
 - **Mini-Vehicles**. Choose **Off**, **Tanks**, **Helicopters**, or **Random**. Random picks a type at each vehicle placement. Approach a vehicle and press Action to take remote control. While you drive or fly, your agent stays behind and can take damage. Use movement controls to drive the tank and aim controls to turn its turret. For helicopters, use look controls to aim and move forward or backward along that angle. Use Jump to climb and Crouch to descend vertically. Press Fire to shoot or Fire mode / attachment to launch a rocket. The ammo display shows the remaining rockets and gun heat. Press Action again to leave remote control and destroy the vehicle. Your agent re-equips the weapon they were carrying. Each vehicle returns to its original position after 30 seconds. Sub Pen has no vehicle placements. Ravine leaves vehicles off.
+- **Special features**. This page in **Match options** holds extra options, which are off by default. The host's choice applies to every player in the match. The options are **Wobbly Pelican**, **Dizzy Walrus**, **Fuzzy Teapot**, **Sleepy Cactus** and **Jolly Pickle**. When hosting from the command line, add `--arena-wobbly-pelican`, `--arena-dizzy-walrus`, `--arena-fuzzy-teapot`, `--arena-sleepy-cactus` or `--arena-jolly-pickle` to turn one on. The **Extra action** key (T by default) is only used by some of them.
 
 
 The radar rotates with your view and shows a grey dot for each living opponent when radar is enabled. Contacts beyond 50 metres appear at its edge. The Arena HUD shows your credited kills and deaths. An environmental death counts as a death without awarding a kill.
@@ -24,7 +25,7 @@ During a round, press **Esc** to pause. **Restart Mission** starts a fresh round
 
 When the round ends, **Match results** shows standings, kills, deaths, and the scenario's objective score or remaining lives. Use **Play again** to start a fresh round with the same settings, **Match options** to change the setup, or **Main menu** to exit multiplayer. Press **Esc** or the controller's back button to return to Match options.
 
-**Quick Game** starts a ten-minute Arena match with a ten-kill limit and three bots. It chooses a map from the seven arenas with bot navigation.
+**Quick Game** starts a ten-minute Arena match with a ten-kill limit and three bots. It chooses a map from the arenas with bot navigation, including maps from plugins.
 
 Online matches support two to four players, each with their own character and viewport. See [Direct internet multiplayer](#direct-internet-multiplayer) for hosting and joining. Local split-screen remains open.
 

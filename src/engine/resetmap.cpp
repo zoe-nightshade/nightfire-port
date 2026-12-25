@@ -24,6 +24,7 @@
 #include "engine/parsemap.h"
 #include "engine/player.h"
 #include "engine/player_weapon.h"
+#include "engine/arena_extra.h"
 #include "engine/sprite.h"
 #include "engine/txt.h"
 #include "engine/vecmath.h"
@@ -111,7 +112,8 @@ uint32_t solo_arena_level;
 }
 
 bool ResetMap_IsMultiplayerArena(uint32_t level) {
-    return (level >= 0x07000021 && level <= 0x07000029) || level == 0x0700004b || level == 0x0700004c;
+    return (level >= 0x07000021 && level <= 0x07000029) || level == 0x0700004b || level == 0x0700004c ||
+           ResetMap_IsPluginArena(level);
 }
 
 void ResetMap_SetSoloArena(uint32_t level) { solo_arena_level = level; }
@@ -256,7 +258,7 @@ uint32_t ResetMap_LevelCode2Img(uint32_t level, char** mission, char** tip) {
         Rand_Random();
         *tip = Txt_BindLabel(label, 0);
     };
-    switch (level) {
+    switch (ResetMap_DiscLevel(level)) {
         case 0x7000001: if (tip != nullptr) set_tip(pick(kTips01)); name(0x4000006); break;
         case 0x7000002: if (tip != nullptr) set_tip(pick(kTips02)); name(0x4000008); break;
         case 0x7000003: if (tip != nullptr) set_tip(pick(kTips03)); name(0x400000a); break;
@@ -414,6 +416,7 @@ void ResetMap_Load() {
         build_link_objects_to_rooms(glb_world->first);
         parsemap_reset_to_block_memory_discard();
         parsemap_block_map_data_dynamic(DynamicBH, DynamicPtr, 1);
+        nf::arena_extra::setup();  // só do port
         build_LinkDoors2Portals(glb_world->first, control_first_object());
         AIPath_BindNodes();
         void* discard = FileDiscard;
@@ -583,7 +586,7 @@ void ReadTuningVars() {
     Autoaim_HardMul = 0.0f;
 
     DroneTuning t = kStandardTuning;
-    switch (GameState.level_file) {
+    switch (ResetMap_DiscLevel(GameState.level_file)) {
         case 0x7000001: case 0x7000002: case 0x7000003: case 0x7000004:  // Henderson
             set_drone_tuning(t);
             set_player_damage(0.5f, 0.7f, 1.2f);

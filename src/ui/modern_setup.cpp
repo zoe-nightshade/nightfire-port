@@ -8,6 +8,7 @@
 #include <cwchar>
 
 #include "engine/pc_text.h"
+#include "platform/os.h"
 #include "platform/settings.h"
 
 namespace nf::ui {
@@ -50,6 +51,47 @@ std::wstring elide_middle(const Frame& f, const std::wstring& s, const TextStyle
     return s;
 }
 
+// Uma lista de frases em até max_lines linhas já quebradas na largura: cada frase usa no máximo max_each linhas (a última
+// termina em "…"), uma palavra mais larga que a coluna (um nome de arquivo) encurta no meio, e o que não cabe vira
+// "and N more".
+std::wstring fit_list(const Frame& f, const std::vector<std::wstring>& items, const TextStyle& st, float width, int max_lines,
+                      int max_each) {
+    std::vector<std::vector<std::wstring>> wrapped;
+    int total = 0;
+    for (const std::wstring& item : items) {
+        std::wstring text;
+        for (size_t i = 0; i < item.size();) {
+            size_t j = i;
+            while (j < item.size() && item[j] != L' ' && item[j] != L'\n') ++j;
+            text += elide_middle(f, item.substr(i, j - i), st, width);
+            if (j < item.size()) text += L' ';
+            i = j + 1;
+        }
+        std::vector<std::wstring> lines = wrap_lines(f, text, st, width);
+        if (int(lines.size()) > max_each) {
+            lines.resize(size_t(max_each));
+            std::wstring& last = lines.back();
+            while (!last.empty() && text_width(f, last + L"…", st) > width) last.pop_back();
+            last += L"…";
+        }
+        total += int(lines.size());
+        wrapped.push_back(std::move(lines));
+    }
+    const bool cut = total > max_lines;
+    int room = cut ? max_lines - 1 : max_lines;
+    std::wstring out;
+    size_t shown = 0;
+    for (; shown < wrapped.size() && int(wrapped[shown].size()) <= room; ++shown) {
+        room -= int(wrapped[shown].size());
+        for (const std::wstring& l : wrapped[shown]) out += (out.empty() ? L"" : L"\n") + l;
+    }
+    if (shown < wrapped.size()) {
+        const std::wstring n = std::to_wstring(wrapped.size() - shown);
+        out += (out.empty() ? L"" : L"\n") + Tf(PcText::LnPluginsMore, n);
+    }
+    return out;
+}
+
 // A letra da unidade sem a barra ("D:\" -> "D:").
 std::wstring drive_name(const std::wstring& root) {
     std::wstring d = root;
@@ -79,6 +121,8 @@ const char* row_name(SetupScreen::Row r) {
         case SetupScreen::Row::VSync: return "vsync";
         case SetupScreen::Row::MenuStyle: return "estilo";
         case SetupScreen::Row::HdUi: return "hd";
+        case SetupScreen::Row::Plugins: return "plugins";
+        case SetupScreen::Row::PluginsDefault: return "plugins_padrao";
         case SetupScreen::Row::ShowAtStartup: return "mostrar";
         case SetupScreen::Row::SkipIntroVideos: return "pular_intro";
         case SetupScreen::Row::Play: return "jogar";
@@ -162,6 +206,11 @@ bool store_launcher_settings(const LauncherSettings& now, const LauncherSettings
         ini.set_bool("ui", "skip_intro_videos", now.skip_intro_videos);
         wrote = true;
     }
+    if (now.plugins_folder != before.plugins_folder) {
+        if (now.plugins_folder.empty()) ini.remove("plugins", "folder");
+        else ini.set("plugins", "folder", os::to_utf8(now.plugins_folder));
+        wrote = true;
+    }
     return wrote;
 }
 
@@ -232,6 +281,11 @@ void SetupScreen::set_rows() {
     add(Row::Section, PcText::LnSecInterface);
     add(Row::MenuStyle, PcText::MenuStyle);
     add(Row::HdUi, PcText::LnHdUi);
+    if (view_.plugins_available) {
+        add(Row::Section, PcText::LnSecPlugins);
+        add(Row::Plugins, PcText::LnPlugins);
+        if (!settings_.plugins_folder.empty()) add(Row::PluginsDefault, PcText::LnPluginsDefault);
+    }
     add(Row::Section, PcText::LnSecStartup);
     add(Row::ShowAtStartup, PcText::LnShowAtStartup);
     add(Row::SkipIntroVideos, PcText::LnSkipIntroVideos);
@@ -244,6 +298,8 @@ void SetupScreen::set_rows() {
     for (size_t i = 0; i < rows_.size() && focus < 0; ++i) {
         if (rows_[i].kind == keep.kind && (keep.kind != Row::Drive || rows_[i].drive == keep.drive)) focus = int(i);
     }
+    // A linha de voltar à pasta padrão some depois de usada: o foco fica na dos plugins.
+    if (focus < 0 && keep.kind == Row::PluginsDefault) focus = row_of(Row::Plugins);
     if (focus < 0) focus = row_of(Row::Disc);
     focus_ = focus;
     layout_rows();
@@ -252,7 +308,8 @@ void SetupScreen::set_rows() {
 
 void SetupScreen::set_view(const SetupView& v) {
     const bool rows_change = v.drives.size() != view_.drives.size() || rows_.empty() ||
-                             v.pack_available != view_.pack_available || [&] {
+                             v.pack_available != view_.pack_available ||
+                             v.plugins_available != view_.plugins_available || [&] {
         for (size_t i = 0; i < v.drives.size(); ++i) {
             if (v.drives[i].root != view_.drives[i].root || v.drives[i].usable != view_.drives[i].usable) return true;
         }
@@ -262,6 +319,18 @@ void SetupScreen::set_view(const SetupView& v) {
     menu_.items.resize(2);
     menu_.items[0].locked = !view_.ready;
     if (rows_change) set_rows();
+}
+
+void SetupScreen::set_plugins_folder(const std::wstring& folder) {
+    const bool rows_change = folder.empty() != settings_.plugins_folder.empty();
+    settings_.plugins_folder = folder;
+    if (!rows_change) return;
+    set_rows();
+    // A linha que apareceu fica à vista, e a rolagem não passa do fim quando ela some.
+    if (zone_ == Zone::Rows) {
+        ensure_visible(row_of(Row::PluginsDefault));
+        ensure_visible(focus_);
+    }
 }
 
 int SetupScreen::row_of(Row r) const {
@@ -549,6 +618,16 @@ std::wstring SetupScreen::value_text(Row r) const {
     switch (r) {
         case Row::Disc: return view_.disc_name.empty() ? T(PcText::LnDiscNone) : view_.disc_name;
         case Row::Pack: return view_.can_pack ? Tf(PcText::LnPackValue, view_.pack_size) : T(PcText::LnPackLocked);
+        case Row::Plugins: {
+            if (view_.plugins_scanning) return T(PcText::LnPluginsScanning);
+            const PluginsView& p = view_.plugins;
+            std::wstring s = p.maps <= 0   ? T(PcText::LnPluginsNone)
+                             : p.maps == 1 ? T(PcText::LnPluginsOne)
+                                           : Tf(PcText::LnPluginsMany, std::to_wstring(p.maps));
+            if (p.problems.size() == 1) s += L" · " + T(PcText::LnPluginsProblemOne);
+            if (p.problems.size() > 1) s += L" · " + Tf(PcText::LnPluginsProblemMany, std::to_wstring(p.problems.size()));
+            return s;
+        }
         default: return {};
     }
 }
@@ -617,6 +696,8 @@ void SetupScreen::activate_row(int i) {
         case Row::Disc: request_ = SetupRequest{SetupAction::Browse}; break;
         case Row::Drive: request_ = SetupRequest{SetupAction::Drive, r.drive}; break;
         case Row::Pack: request_ = SetupRequest{SetupAction::Pack}; break;
+        case Row::Plugins: request_ = SetupRequest{SetupAction::BrowsePlugins}; break;
+        case Row::PluginsDefault: set_plugins_folder(std::wstring()); break;  // (refaz as linhas: `r` não vale mais)
         default: break;
     }
 }
@@ -701,7 +782,7 @@ void SetupScreen::act_rows(Nav c) {
             } else if (is_toggle(kind)) {
                 set_toggle(kind, dir > 0);
             } else if (dir < 0) {
-                // As linhas de ação (o disco, os leitores, a cópia): a esquerda volta para PLAY.
+                // As linhas de ação (o disco, os leitores, a cópia, os plugins): a esquerda volta para PLAY.
                 set_zone_menu(0, true);
             }
             break;
@@ -895,7 +976,7 @@ void SetupScreen::frame(float dt, const UiInput& in, const Canvas& cv, const Mea
     }
     prompts(bar_, in.device == 1);
     bar_.layout(f);
-    // A janela de escolha do Windows aberta: nada aqui responde.
+    // Uma janela de escolha do sistema aberta: nada aqui responde.
     if (view_.picking) return;
     for (int i = 0; i < kNavCount; ++i) {
         if (nav_.fire(Nav(i))) act(Nav(i));
@@ -936,7 +1017,7 @@ void SetupScreen::prompts(PromptBar& bar, bool pad) const {
         bar.prompts.push_back(Prompt{L"← →", pad ? std::string("xbox_dpad_h") : std::string(), T(PcText::MdPromptChange), 0});
         bar.prompts.push_back(
             Prompt{sel_key, a, T(is_toggle(kind) ? PcText::MdPromptToggle : PcText::MdPromptSelect), kActSelect});
-    } else if (kind == Row::Disc) {
+    } else if (kind == Row::Disc || kind == Row::Plugins) {
         bar.prompts.push_back(Prompt{sel_key, a, T(PcText::LnPromptBrowse), kActSelect});
     } else if (!row_locked(focus_)) {
         bar.prompts.push_back(Prompt{sel_key, a, T(PcText::MdPromptSelect), kActSelect});
@@ -946,7 +1027,25 @@ void SetupScreen::prompts(PromptBar& bar, bool pad) const {
     if (pad && view_.ready) bar.prompts.push_back(Prompt{std::wstring(), "xbox_menu", T(PcText::LnPromptPlay), kActPlay});
 }
 
-Description SetupScreen::description() const {
+void SetupScreen::describe_plugins(const Frame& f, Description& d) const {
+    // O painel acaba acima da barra de baixo: os problemas ficam com até kProblemLines linhas (é o que o jogador precisa
+    // resolver) e os nomes com o que sobrar.
+    constexpr int kProblemLines = 8;
+    const Tokens& tk = f.tk;
+    const float width = tk.space.desc_x1 - tk.space.desc_x0;
+    const float body_h = tk.type.body.size * tk.type.body.line;
+    const float notice_h = tk.type.meta.size * 1.35f;
+    if (!view_.plugins_scanning) d.notice = fit_list(f, view_.plugins.problems, tk.type.meta, width - 16.0f, kProblemLines, 4);
+    if (settings_changed()) d.notice += (d.notice.empty() ? L"" : L"\n") + T(PcText::LnChanged);
+    if (view_.plugins_scanning || view_.plugins.names.empty()) return;
+    // As alturas de draw_description: o texto começa 46 abaixo do título; a caixa do valor e o aviso somam 148.
+    const float notice = notice_h * float(wrap_lines(f, d.notice, tk.type.meta, width - 16.0f).size());
+    const float room = tk.space.list_bottom - (tk.space.title_y + 46.0f) - 148.0f - notice;
+    const int lines = int(room / body_h) - int(wrap_lines(f, d.body, tk.type.body, width).size()) - 1;
+    d.body += L"\n\n" + fit_list(f, view_.plugins.names, tk.type.body, width, std::max(lines, 1), 1);
+}
+
+Description SetupScreen::description(const Frame& f) const {
     Description d;
     d.strip[0] = L"NF.PC";
     d.strip[1] = L"LAUNCH";
@@ -1018,6 +1117,20 @@ Description SetupScreen::description() const {
             d.title = T(PcText::LnHdUi);
             d.body = T(PcText::LnDescHdUi);
             current();
+            break;
+        case Row::Plugins:
+            d.title = T(PcText::LnPlugins);
+            d.body = T(PcText::LnDescPlugins);
+            d.value_label = T(PcText::LnPluginsFolder);
+            d.value = view_.plugins.folder.empty() ? std::wstring(L"—") : view_.plugins.folder;
+            describe_plugins(f, d);
+            break;
+        case Row::PluginsDefault:
+            d.title = T(PcText::LnPluginsDefault);
+            d.body = T(PcText::LnDescPluginsDefault);
+            d.value_label = T(PcText::LnPluginsFolder);
+            d.value = settings_.plugins_folder;
+            if (settings_changed()) d.notice = T(PcText::LnChanged);
             break;
         case Row::ShowAtStartup:
             d.title = T(PcText::LnShowAtStartup);
@@ -1140,7 +1253,10 @@ void SetupScreen::draw_rows(DrawList& dl, const Frame& f, float alpha, float dx)
             }
             const float room = row.w() - sp.pad_l - sp.pad_r - text_width(f, label, tk.type.label) - 48.0f;
             v = elide_middle(f, v, tk.type.value, room);
-            const Color vc = (r.kind == Row::Disc && !view_.ready) ? tk.color.dim : mix(tk.color.text_2, tk.color.text, s.label_t);
+            const bool dim = (r.kind == Row::Disc && !view_.ready) || (r.kind == Row::Plugins && view_.plugins_scanning);
+            Color vc = dim ? tk.color.dim : mix(tk.color.text_2, tk.color.text, s.label_t);
+            // Os plugins com problemas: o valor em ouro.
+            if (r.kind == Row::Plugins && !view_.plugins_scanning && !view_.plugins.problems.empty()) vc = tk.color.accent;
             line_at(dl, row.x1 - sp.pad_r, row.cy(), v, tk.type.value, vc.with_alpha(s.alpha), Align::Right);
         }
         draw_hairline(dl, f, row.x0, hair_x1, y1, s.alpha);
@@ -1189,7 +1305,7 @@ void SetupScreen::build(DrawList& dl, const Canvas& cv, const Measure& m) const 
     draw_left(dl, f, k, -dx);
     draw_rows(dl, f, k, dx * 0.6f);
     // À direita: a descrição da linha com o foco (o caminho do disco encurtado no meio para caber).
-    Description d = description();
+    Description d = description(f);
     {
         TextStyle vs = tk.type.meta;
         vs.weight = 600;
@@ -1273,7 +1389,13 @@ std::string SetupScreen::describe() const {
                   double(scroll_.value()), v.width, v.height, window_mode_name(v.window_mode), v.vsync ? 1 : 0,
                   menu_style_name(v.menu_style), v.hd_ui ? 1 : 0, settings_.show_at_startup ? 1 : 0, settings_changed() ? 1 : 0,
                   settings_.skip_intro_videos ? 1 : 0, disc.c_str());
-    return buf;
+    std::string out = buf;
+    if (view_.plugins_available) {
+        out += " | plugins mapas " + std::to_string(view_.plugins.maps) + " problemas " +
+               std::to_string(view_.plugins.problems.size()) + " procurando " + (view_.plugins_scanning ? "1" : "0") +
+               " pasta \"" + os::to_utf8(view_.plugins.folder) + "\" escolhida \"" + os::to_utf8(settings_.plugins_folder) + "\"";
+    }
+    return out;
 }
 
 }  // namespace nf::ui

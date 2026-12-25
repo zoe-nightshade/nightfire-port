@@ -1,6 +1,9 @@
 # Mods da comunidade (plano)
 
-Plano para dar suporte a mods feitos pela comunidade. Nada disto está feito ainda; o pedido veio do fórum
+**Feito (2026-12-25): os plugins de mapas, em [plugins.md](plugins.md) (a pasta, o manifesto, os pacotes, a linha no
+launcher). O resto deste plano pode usar o mesmo formato, com outros tipos.**
+
+Plano para dar suporte a mods feitos pela comunidade. O resto não está feito ainda; o pedido veio do fórum
 (2026-10-12). A ordem combinada com o usuário: depois do Mac jogável (etapa 3d e etapa 4), encaixado entre as missões de
 carro e o multiplayer; a fase 1 é pequena e pode vir logo depois da 3d.
 

@@ -929,6 +929,11 @@ TEST(arena_protocol_round_trips_setup_and_input_and_rejects_invalid_data) {
     setup.test_duel = true;
     setup.input_delay_ticks = kMaxInputDelayTicks;
     CHECK(decode_setup(encode_setup(setup)) == setup);
+    setup.map_plugin = {"A name of thirty-one characters", 0x3fffffff, 0xfedcba9876543210u};
+    CHECK(decode_setup(encode_setup(setup)) == setup);
+    setup.map_plugin.name += "!";
+    CHECK(reports_error([&] { encode_setup(setup); }, "too long"));
+    setup.map_plugin = {};
     auto old_setup = encode_setup(setup);
     old_setup[0] ^= 1;
     CHECK(reports_error([&] { decode_setup(old_setup); }, "protocol version"));
@@ -991,6 +996,15 @@ TEST(arena_protocol_round_trips_the_rules_used_by_each_scenario) {
     rules.explosive_scenery = true;
     rules.grapple = false;
     rules.friendly_fire = true;
+    rules.wobbly_pelican = true;
+    CHECK(decode_setup(encode_setup(setup)) == setup);  // Each option travels on its own.
+    rules.dizzy_walrus = true;
+    CHECK(decode_setup(encode_setup(setup)) == setup);
+    rules.fuzzy_teapot = true;
+    CHECK(decode_setup(encode_setup(setup)) == setup);
+    rules.sleepy_cactus = true;
+    CHECK(decode_setup(encode_setup(setup)) == setup);
+    rules.jolly_pickle = true;
     rules.mini_vehicles = MiniVehicles::Tanks;
     rules.spawn_mode = SpawnMode::Far;
     rules.weapon_set = kCustomPickupSet;
