@@ -942,5 +942,6 @@ void menu_debug_power_on() {
     g_menu_stats = MenuStats{};
     g_menu_file = 0;
     menu_mouse_debug_power_on();
+    menu_manager_debug_power_on();
     Menu_SetPortTick(nullptr);
 }

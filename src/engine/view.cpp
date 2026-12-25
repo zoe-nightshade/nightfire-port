@@ -170,6 +170,8 @@ void view_debug_power_on() {
     VisionRecurseCount = 0;
     SEED_X = 0x1f123bb5;
     SEED_Y = 0x159a55e5;
+    arena_draw_seed_x = SEED_X;
+    arena_draw_seed_y = SEED_Y;
     rotatosky_168 = 0;
     switch_ForceDrawAll = 0;
     GlobalBlur = 0;

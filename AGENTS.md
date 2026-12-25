@@ -178,6 +178,9 @@ Code comments and other docs cite these subsystems by name ("Tick interpolation"
   stack (`nf_tests` installs `nf::install_crash_report()` too).
 - `nf_tests` starts every test with a disconnected `ScriptedPadSource` (`tests/test_main.cpp`): a real controller
   plugged into the machine used to leak into the tests' actions (random failures) and could rumble.
+- Tests must pass in any order and any subset. `nf_tests` puts the engine's globals back to their process-start state
+  before every test (`tests/test_reset.cpp`), so a fixture creates everything it uses (`Mem_Init`, `hashtable_initialise`,
+  the player count in `MPSettings`...). New global state goes into its module's `*_debug_power_on()` or into that file.
 - `out/clean.sh` used to cut decompiled functions at 400 lines (fixed); re-read anything long that was
   decompiled before.
 - The viewer server (`.claude/launch.json`, port 8137) is stopped when the session restarts; start it

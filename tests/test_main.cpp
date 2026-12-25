@@ -7,6 +7,7 @@
 #include "platform/crt_compat.h"
 #include "platform/gamepad.h"
 #include "test_framework.h"
+#include "test_reset.h"
 
 namespace {
 
@@ -21,6 +22,7 @@ int run_all(void* arg) {
         const int before = nftest::failures();
         no_pad = nf::ScriptedPadSource{};
         nf::set_pad_source(&no_pad);
+        nftest::reset_engine_state();
         try {
             c.fn();
         } catch (const std::exception& e) {

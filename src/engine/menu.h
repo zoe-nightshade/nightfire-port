@@ -638,6 +638,7 @@ using MenuPortTick = void (*)(M_MANAGER* m);
 void Menu_SetPortTick(MenuPortTick tick);
 // Estado inicial das globais do módulo (testes; não toca no heap; também apaga o gancho acima).
 void menu_debug_power_on();
+void menu_manager_debug_power_on();  // called by menu_debug_power_on
 void menu_handlers_debug_power_on();
 // Casos protegidos dos tratadores (o original escreveria fora das tabelas ou leria por nulo).
 struct MenuHandlerGuards {

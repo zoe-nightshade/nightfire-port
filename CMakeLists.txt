@@ -667,6 +667,7 @@ endif()
 enable_testing()
 add_executable(nf_tests
     tests/test_main.cpp
+    tests/test_reset.cpp
     tests/test_settings.cpp
     tests/test_bench.cpp
     tests/test_vecmath.cpp
