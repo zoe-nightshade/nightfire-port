@@ -16,6 +16,8 @@ public:
         : result_(std::async(std::launch::async, [this, host, endpoint, setup = std::move(setup), character,
                      options = std::move(options), disc = std::move(disc), build = std::move(build)]() mutable {
             options.cancelled = &cancelled_;
+            options.log = std::make_shared<arena_net::ArenaAttemptLog>(host);
+            options.log->stage(arena_net::ConnectStage::GameData);
             options.report = [this](const ArenaLobbyUpdate& update) {
                 std::lock_guard lock(mutex_);
                 update_ = update;
@@ -25,8 +27,14 @@ public:
                 if (const auto id = character_.load(); id != UINT32_MAX) return id;
                 return std::nullopt;
             };
-            const arena_net::Compatibility identity{std::move(build), arena_net::fingerprint_assets(*disc)};
-            if (cancelled()) throw std::runtime_error("Arena connection was cancelled.");
+            arena_net::Compatibility identity{std::move(build), {}};
+            try {
+                identity.assets = arena_net::fingerprint_assets(*disc);
+                if (cancelled()) throw std::runtime_error("Arena connection was cancelled.");
+            } catch (const std::exception& error) {
+                options.log->failed(error, cancelled());
+                throw;
+            }
             return std::make_unique<NetworkArena>(ArenaTransportKind::Enet, host, endpoint, setup, identity,
                                                   character, 0, options);
         })) {}

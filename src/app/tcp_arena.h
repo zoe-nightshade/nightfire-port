@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "engine/solo_arena.h"
+#include "net/arena_connect_status.h"
 #include "net/arena_invite.h"
 #include "net/arena_protocol.h"
 #include "platform/tcp_endpoint.h"
@@ -85,6 +86,8 @@ struct ArenaConnectOptions {
     std::optional<arena_net::InviteToken> token;
     std::vector<std::string> stun_services{"stun.cloudflare.com:3478", "stun.l.google.com:19302"};
     const std::atomic<bool>* cancelled = nullptr;
+    // Starts with the attempt. NetworkArena makes one if it is absent.
+    std::shared_ptr<arena_net::ArenaAttemptLog> log;
     std::function<void(const ArenaLobbyUpdate&)> report;
     std::function<bool()> start_requested;
     std::function<std::optional<uint32_t>()> character_selection;
@@ -104,6 +107,8 @@ public:
     const Rules& rules() const;
     nf::arena_net::ArenaSession& session();
     void pump_loading();
+    // Adds a line to the attempt's log, for example when a round starts.
+    void log_event(std::string_view text) const;
     void log_desync(const nf::arena_net::Desync& mismatch) const;
 
 private:
