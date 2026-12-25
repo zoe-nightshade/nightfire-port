@@ -464,4 +464,45 @@ void link(obj_tag* source, const _VECTOR& at) {
     }
 }
 
+bool loose(const obj_tag* obj) {
+    if (!solo_arena::rules().jolly_pickle || !ResetMap_IsSoloArena() || obj == nullptr || obj->type != 5) return false;
+    const BU_tag* b = static_cast<const BU_tag*>(nf::raw(obj->data));
+    return b->weapon->klass == kLinkClass && (b->weapon->flags2 & 4) != 0 && b->from != nullptr && b->from->type == 3;
+}
+
+bool relink(obj_tag* obj) {
+    if (!loose(obj)) return false;
+    cel_tag* cel = build_FindCel(&obj->pos, glb_world);
+    if (cel == nullptr && obj->cel == nullptr) cel = bullet_of(obj)->from->cel;
+    if (cel != nullptr && cel != obj->cel) {
+        control_unlink_object(obj);
+        control_link_object_to_cel(obj, cel);
+    }
+    return true;
+}
+
+void gather(obj_tag* obj) {
+    if (!loose(obj)) return;
+    const BU_tag* b = bullet_of(obj);
+    float best = b->weapon->blast_radius;
+    cel_tag* cel = nullptr;
+    for (int slot = 0; slot < int(solo_arena::rules().roster.size()); ++slot) {
+        const obj_tag* agent = solo_arena::live_agent(slot);
+        if (agent == nullptr || agent == b->from || agent->cel == nullptr) continue;
+        const float d = Vec_Dist3D(&agent->sphere, &obj->pos);
+        if (d >= best) continue;
+        best = d;
+        cel = agent->cel;
+    }
+    if (cel == nullptr || cel == obj->cel) return;
+    control_unlink_object(obj);
+    control_link_object_to_cel(obj, cel);
+}
+
+bool wide(int viewer) {
+    if (!solo_arena::rules().jolly_pickle || !ResetMap_IsSoloArena()) return false;
+    obj_tag* player = solo_arena::live_agent(viewer);
+    return player != nullptr && player->type == 3 && player->unknown_f6 == kPlrRide && loose(bloke_of(player)->ride);
+}
+
 }

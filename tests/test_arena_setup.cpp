@@ -223,7 +223,8 @@ TEST(arena_setup_online_ravine_starts_without_bots_or_vehicles) {
 TEST(arena_setup_special_features_are_off_until_the_host_turns_them_on) {
     using Page = ArenaSetup::Page;
     CHECK(!nf::solo_arena::Rules{}.wobbly_pelican && !nf::solo_arena::Rules{}.dizzy_walrus &&
-          !nf::solo_arena::Rules{}.fuzzy_teapot && !nf::solo_arena::Rules{}.sleepy_cactus);
+          !nf::solo_arena::Rules{}.fuzzy_teapot && !nf::solo_arena::Rules{}.sleepy_cactus &&
+          !nf::solo_arena::Rules{}.jolly_pickle);
     SetupInput ui;
     ui.press(nf::key::Return);
     ui.press(nf::key::Down);  // Ravine.
@@ -238,7 +239,7 @@ TEST(arena_setup_special_features_are_off_until_the_host_turns_them_on) {
     ui.press(nf::key::Return);
     CHECK(ui.setup.page() == Page::SpecialFeatures);
     for (int key : {nf::key::Return, nf::key::Left, nf::key::Right}) ui.press(key);  // On, off, on.
-    for (int row = 0; row < 3; ++row) {
+    for (int row = 0; row < 4; ++row) {
         ui.press(nf::key::Down);
         ui.press(nf::key::Right);
     }
@@ -247,7 +248,7 @@ TEST(arena_setup_special_features_are_off_until_the_host_turns_them_on) {
     for (int row = 0; row < 5; ++row) ui.press(nf::key::Up);
     const auto launch = ui.press(nf::key::Return);
     CHECK(launch.level == nf::solo_arena::kRavine && launch.rules.wobbly_pelican && launch.rules.dizzy_walrus &&
-          launch.rules.fuzzy_teapot && launch.rules.sleepy_cactus);
+          launch.rules.fuzzy_teapot && launch.rules.sleepy_cactus && launch.rules.jolly_pickle);
 }
 
 TEST(arena_setup_enables_an_independent_bot_slot_and_character) {

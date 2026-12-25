@@ -998,6 +998,8 @@ TEST(arena_protocol_round_trips_the_rules_used_by_each_scenario) {
     rules.fuzzy_teapot = true;
     CHECK(decode_setup(encode_setup(setup)) == setup);
     rules.sleepy_cactus = true;
+    CHECK(decode_setup(encode_setup(setup)) == setup);
+    rules.jolly_pickle = true;
     rules.mini_vehicles = MiniVehicles::Tanks;
     rules.spawn_mode = SpawnMode::Far;
     rules.weapon_set = kCustomPickupSet;

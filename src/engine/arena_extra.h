@@ -34,4 +34,9 @@ bool advance(obj_tag* player, const _VECTOR& gravity);
 bool settle(obj_tag* player, bool now);
 bool shift(obj_tag* player);
 
+bool loose(const obj_tag* obj);
+bool relink(obj_tag* obj);
+void gather(obj_tag* obj);
+bool wide(int viewer);
+
 }

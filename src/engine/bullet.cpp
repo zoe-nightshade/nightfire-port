@@ -241,6 +241,7 @@ uint32_t Bullet_handle_object_destruction(obj_tag* obj, obj_tag*) {
     BU_tag* b = bullet_of(obj);
     if ((b->weapon->flags & 0x4000) == 0 || (b->weapon->hit_flags & 0x80204) == 0) return 0;
     obj->life |= 1;
+    nf::arena_extra::gather(obj);  // só do port
     const float radius = b->weapon->blast_radius;
     Explode_Create(obj, &obj->pos, &CONSTANT_UP1, radius, radius, 0x6000052, b->weapon->damage, 0xff, 0xff, 100,
                    b->from, 0);
@@ -278,7 +279,7 @@ void Bullet_CollisionHandler(obj_tag* obj) {
         if (pass == 0) {
             if (o != nullptr && (b->weapon->hit_flags & 0x80) != 0) Control_InheritVelocity(obj, o, 10.0f);
             obj->state = 2;
-            if (0.0f < b->weapon->damage) Bullet_handle_object_destruction(hit->obj, b->from);
+            if (0.0f < b->weapon->damage && !nf::arena_extra::loose(hit->obj)) Bullet_handle_object_destruction(hit->obj, b->from);
         } else {
             obj->state = 2;
         }
@@ -800,7 +801,7 @@ void Bullet_update(obj_tag* obj) {
                 obj->rot.z = angles.z * 0.965f;
                 Mat_GetDir(&b->dir, m);
             }
-            if (player_guided) {
+            if (player_guided && !nf::arena_extra::loose(obj)) {
                 P32<HITDATA_tag> hits = nullptr;
                 obj_tag* ignore = 1.0f < b->dist ? nullptr : b->from;
                 Collide_SphereIntersect(matrix_pos(obj), 0.1f, obj->cel, obj, ignore, &hits, 0, 0, 0xa0a, 4);
@@ -902,7 +903,7 @@ void Bullet_update(obj_tag* obj) {
     b->dist += step;
     float move = step;
     if (w->range < b->dist) move = step - (b->dist - w->range);
-    if (int16_t(obj->state) < 2) {
+    if (int16_t(obj->state) < 2 && !nf::arena_extra::loose(obj)) {
         HITTEST_tag& t = b->hit_test;
         t.mask = 0;
         t.flags = (w->flags2 & 0x800) == 0 ? 0x20 : 0;

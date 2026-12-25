@@ -435,7 +435,7 @@ void match_state(Hash& hash, const Round& match, const Rules& config) {
              match.winner(), match.winning_team(), config.professional, config.location_damage, config.friendly_fire,
              config.fixed_gun_emplacements, config.explosive_scenery, config.grapple, config.mini_vehicles,
              config.weapon_set, config.spawn_mode, config.end_top_agent_on_solo_elimination, config.wobbly_pelican,
-             config.dizzy_walrus, config.fuzzy_teapot, config.sleepy_cactus);
+             config.dizzy_walrus, config.fuzzy_teapot, config.sleepy_cactus, config.jolly_pickle);
     hash.range(config.custom_weapons);
     hash.range(match.team_scores);
     hash.range(match.uplink_team_ticks);

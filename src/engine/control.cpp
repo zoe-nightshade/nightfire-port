@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "engine/arena_extra.h"
 #include "engine/collide.h"
 #include "engine/door.h"
 #include "engine/effect.h"
@@ -817,6 +818,7 @@ void control_handle_cel_change(obj_tag* obj) {
     if (obj == nullptr) return;
     cel_tag* cel = obj->cel;
     obj->mode &= 0xffdf;
+    if (nf::arena_extra::relink(obj)) return;  // só do port
     if (cel == nullptr) {
         if (build_LinkToRoom(obj, 0, glb_world) != 0) return;
         if (obj->type == 2) Drone_FellOutMap(obj);

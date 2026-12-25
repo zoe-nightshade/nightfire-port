@@ -55,8 +55,8 @@
 //   --arena-round-minutes <1-60>: duração de cada round de Demolition ou Protection
 //   --arena-mini-vehicles <off|tanks|helicopters|random>: veículos definidos pelo host
 //   --arena-friendly-fire: permite dano entre membros da mesma equipe
-//   --arena-wobbly-pelican, --arena-dizzy-walrus, --arena-fuzzy-teapot, --arena-sleepy-cactus: ligam as opções
-//       experimentais de mesmo nome (do host)
+//   --arena-wobbly-pelican, --arena-dizzy-walrus, --arena-fuzzy-teapot, --arena-sleepy-cactus,
+//   --arena-jolly-pickle: ligam as opções experimentais de mesmo nome (do host)
 //   --arena-bots <0|1|2|3|4>: bots na partida, definidos pelo host (padrão 0)
 //   --arena-input-delay-ticks <0-15>: atraso de entrada em ticks definido pelo host (padrão 0)
 //   --arena-character <id>: escolhe um personagem da Arena sem abrir a tela
@@ -364,6 +364,7 @@ struct Options {
     bool arena_dizzy_walrus = false;
     bool arena_fuzzy_teapot = false;
     bool arena_sleepy_cactus = false;
+    bool arena_jolly_pickle = false;
     std::optional<int> arena_round_minutes;
     std::optional<int> arena_lives;
     std::optional<nf::solo_arena::MiniVehicles> arena_mini_vehicles;
@@ -920,6 +921,7 @@ Options parse_args(int argc, wchar_t** argv) {
         else if (a == L"--arena-dizzy-walrus") o.arena_dizzy_walrus = true;
         else if (a == L"--arena-fuzzy-teapot") o.arena_fuzzy_teapot = true;
         else if (a == L"--arena-sleepy-cactus") o.arena_sleepy_cactus = true;
+        else if (a == L"--arena-jolly-pickle") o.arena_jolly_pickle = true;
         else if (a == L"--arena-bots") {
             const auto count = next();
             if (count.size() != 1 || count.front() < L'0' || count.front() > L'0' + nf::solo_arena::kMaxBots) {
@@ -1161,7 +1163,7 @@ Options parse_args(int argc, wchar_t** argv) {
         }
         if (!o.arena_host && o.arena_bots) throw std::runtime_error("--arena-bots must be set by the Arena host.");
         if (!o.arena_host && (o.arena_players || o.arena_mode || o.arena_friendly_fire || o.arena_wobbly_pelican || o.arena_dizzy_walrus ||
-             o.arena_fuzzy_teapot || o.arena_sleepy_cactus ||
+             o.arena_fuzzy_teapot || o.arena_sleepy_cactus || o.arena_jolly_pickle ||
                              o.arena_round_minutes || o.arena_lives || o.arena_mini_vehicles || o.solo_arena != 0 || o.arena_seed || o.arena_test_duel ||
                              o.arena_score_limit != nf::solo_arena::kScoreLimit)) {
             throw std::runtime_error("The Arena host chooses the map, seed, and match rules.");
@@ -1178,6 +1180,7 @@ Options parse_args(int argc, wchar_t** argv) {
         nf::g_controls_persist = false;
     } else if (o.arena_transport != nf::solo_arena::ArenaTransportKind::Tcp || o.arena_players || o.arena_bots || o.arena_mode || o.arena_friendly_fire ||
                o.arena_wobbly_pelican || o.arena_dizzy_walrus || o.arena_fuzzy_teapot || o.arena_sleepy_cactus ||
+               o.arena_jolly_pickle ||
                o.arena_round_minutes || o.arena_lives || o.arena_mini_vehicles || o.arena_character || o.arena_input_delay_ticks || o.arena_seed ||
                o.arena_test_duel || o.arena_test_desync || o.arena_test_final_desync ||
                o.arena_test_render_stall || o.arena_test_look ||
@@ -1301,10 +1304,10 @@ void write_frame_report(const std::wstring& png, const std::string& level, size_
     if (ResetMap_IsSoloArena()) {
         const auto& rules = nf::solo_arena::rules();
         using namespace nf::solo_arena;
-        std::fprintf(f, "arena rules score_limit %d player_health %d bots %d professional %d location_damage %d weapon_set %d grapple %d team_id %d wobbly_pelican %d dizzy_walrus %d fuzzy_teapot %d sleepy_cactus %d\n",
+        std::fprintf(f, "arena rules score_limit %d player_health %d bots %d professional %d location_damage %d weapon_set %d grapple %d team_id %d wobbly_pelican %d dizzy_walrus %d fuzzy_teapot %d sleepy_cactus %d jolly_pickle %d\n",
                      rules.score_limit, rules.roster[local_human()].health, rules.bot_count(), rules.professional,
                      rules.location_damage, rules.weapon_set, rules.grapple, rules.team_id, rules.wobbly_pelican,
-                     rules.dizzy_walrus, rules.fuzzy_teapot, rules.sleepy_cactus);
+                     rules.dizzy_walrus, rules.fuzzy_teapot, rules.sleepy_cactus, rules.jolly_pickle);
         const auto& match = round();
         std::fprintf(f, "arena spawn mode %d points %d player %d\n",
                      int(rules.spawn_mode), spawn_point_count(), match.spawn_index[local_human()]);
@@ -2256,6 +2259,7 @@ int nf_app_main(int argc, wchar_t** argv) {
             rules.dizzy_walrus = opt.arena_dizzy_walrus;
             rules.fuzzy_teapot = opt.arena_fuzzy_teapot;
             rules.sleepy_cactus = opt.arena_sleepy_cactus;
+            rules.jolly_pickle = opt.arena_jolly_pickle;
             rules.seed = opt.arena_seed.value_or(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()));
             const int player_count = opt.arena_players.value_or(2);
             const auto assign_team = [&](int slot, int order) {

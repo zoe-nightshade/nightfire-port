@@ -9,6 +9,7 @@
 // desenho (psi_draw_set_owner), a identidade com que a interpolação entre ticks (render/frame_interp.h) acha o
 // mesmo desenho no tick seguinte.
 
+#include "engine/arena_extra.h"
 #include "engine/lights.h"
 #include "engine/view.h"
 
@@ -946,7 +947,7 @@ void View_CaptureScene(viewer_tag* v) {
     object_display_mask = 1u << (v->index & 0x1f);
     for (cel_tag* c = v->world->first; c != nullptr; c = c->next) c->misc[0xa0 - 0x98] = 0;
     Vision_Init_Portal_Recurse(v);
-    if (switch_ForceDrawAll == 0) {
+    if (switch_ForceDrawAll == 0 && !nf::arena_extra::wide(v->index)) {
         Vision_Portal_Recurse(v);
     } else {
         for (cel_tag* c = v->world->first; c != nullptr; c = c->next) Vision_AddCelToDraw(c, 0);
