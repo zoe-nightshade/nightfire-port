@@ -147,8 +147,11 @@ void ArenaSetup::open(std::vector<Entry> maps, std::vector<Entry> scenarios, std
     setup_ = resume;
     if (resume.rules.weapon_set != kCustomPickupSet) setup_.rules.custom_weapons = weapon_preview_.saved;
     set_weapon_set(find_weapon_set(resume.rules));
-    if (connected_) show(Page::Map, int(map - maps_.begin()));
-    else go(Page::Map, int(map - maps_.begin()));
+    if (connected_) {
+        show(Page::Options, 0);
+        return;
+    }
+    go(Page::Map, int(map - maps_.begin()));
     go(Page::Scenario, int(scenario - scenarios_.begin()));
     if (resume.rules.team_game()) go(Page::Team, resume.rules.roster[nf::solo_arena::kDefaultHuman].team == Team::MI6 ? 0 : 1);
     const auto& player = setup_.rules.roster[solo_arena::kDefaultHuman];
@@ -242,7 +245,7 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
             const bool waiting_for_opponent = needs_opponent && !competitive;
             const PcText missing_opponent = rules.team_game() ? PcText::ArenaNeedsOpponent : PcText::ArenaNeedsBot;
             const PcText launch = competitive ? PcText::ArenaStart : PcText::ArenaExplore;
-            return {{connected_ ? text(PcText::ArenaStartMatch) : online_ ? L"Open lobby" : text(launch), waiting_for_opponent ? Locked : Start,
+            std::vector<Row> list{{connected_ ? text(PcText::ArenaStartMatch) : online_ ? L"Open lobby" : text(launch), waiting_for_opponent ? Locked : Start,
                      waiting_for_opponent ? text(PcText::ArenaUnavailable) : L"",
                      waiting_for_opponent ? text(missing_opponent) : L""},
                     {text(PcText::ArenaBots), ravine ? Locked : Bots, ravine ? L"" : bot_count,
@@ -253,6 +256,17 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
                     {text(PcText::ArenaPlayerMods), PlayerMods},
                     {text(PcText::ArenaEnvironment), Environment},
                     {text(PcText::ArenaSpecialFeatures), SpecialFeatures}};
+            if (connected_) {
+                const auto scenario = std::ranges::find(scenarios_, rules.scenario, &Entry::id);
+                const Entry* map = selected_map();
+                const int bonus = rules.roster[solo_arena::kDefaultHuman].health - 100;
+                list.insert(list.begin() + 1, {
+                    {text(PcText::ArenaMap), ChangeMap, map != nullptr ? map->title : L""},
+                    {text(PcText::ArenaScenario), ChangeScenario, scenario != scenarios_.end() ? scenario->title : L""},
+                    {text(PcText::ArenaHandicap), PlayerHealth, (bonus > 0 ? L"+" : L"") + std::to_wstring(bonus),
+                     text(PcText::ArenaHandicapHelp)}});
+            }
+            return list;
         }
         case Page::Bots: {
             std::vector<Row> list;
@@ -375,6 +389,22 @@ void ArenaSetup::back() {
     show(previous.page, previous.focus);
 }
 
+// A page opened from Match options to change one thing of the next match, which then returns there.
+bool ArenaSetup::changing() const { return connected_ && !history_.empty() && history_.back().page == Page::Options; }
+
+void ArenaSetup::set_scenario(uint32_t scenario) {
+    const auto score_limit = [](uint32_t id) {
+        if (id == kUplinkScenario) return kUplinkScoreLimit;
+        if (id == kDemolitionScenario || id == kProtectionScenario ||
+            id == kGoldenEyeScenario || id == kAssassinationScenario) return solo_arena::kObjectiveScoreLimit;
+        return is_hill_scenario(id) ? kHillScoreLimit : solo_arena::kScoreLimit;
+    };
+    auto& rules = setup_.rules;
+    if (score_limit(rules.scenario) != score_limit(scenario)) rules.score_limit = score_limit(scenario);
+    rules.scenario = scenario;
+    if (rules.assault_game() && rules.duration_minutes == 0) rules.duration_minutes = solo_arena::kAssaultMinutes;
+}
+
 void ArenaSetup::randomize_bots() {
     using namespace solo_arena;
     std::vector<const Entry*> choices;
@@ -442,27 +472,25 @@ solo_arena::Launch ArenaSetup::choose(const Row& row) {
             break;
         case Map: {
             setup_.level = row.id;
+            if (changing()) {
+                // Ravine only has the plain Arena.
+                if (row.id == solo_arena::kRavine && setup_.rules.scenario != kArenaScenario) set_scenario(kArenaScenario);
+                back();
+                break;
+            }
             const auto entry = std::find_if(scenarios_.begin(), scenarios_.end(), [](const Entry& e) { return e.id == kArenaScenario; });
             go(Page::Scenario, entry != scenarios_.end() ? int(entry - scenarios_.begin()) : 0);
             break;
         }
         case Scenario: {
             if (row.id == kQuickGame) return quick_game();
-            const auto score_limit = [](uint32_t scenario) {
-                if (scenario == kUplinkScenario) return kUplinkScoreLimit;
-                if (scenario == kDemolitionScenario || scenario == kProtectionScenario ||
-                    scenario == kGoldenEyeScenario || scenario == kAssassinationScenario) return solo_arena::kObjectiveScoreLimit;
-                return is_hill_scenario(scenario) ? kHillScoreLimit : solo_arena::kScoreLimit;
-            };
-            if (score_limit(setup_.rules.scenario) != score_limit(row.id)) {
-                setup_.rules.score_limit = score_limit(row.id);
-            }
-            setup_.rules.scenario = row.id;
-            if (setup_.rules.assault_game() && setup_.rules.duration_minutes == 0) {
-                setup_.rules.duration_minutes = solo_arena::kAssaultMinutes;
-            }
+            set_scenario(row.id);
             if (setup_.rules.team_game()) {
-                go(Page::Team, setup_.rules.roster[nf::solo_arena::kDefaultHuman].team == Team::MI6 ? 0 : 1);
+                const int team = setup_.rules.roster[nf::solo_arena::kDefaultHuman].team == Team::MI6 ? 0 : 1;
+                if (changing()) show(Page::Team, team);
+                else go(Page::Team, team);
+            } else if (changing()) {
+                back();
             } else {
                 go(Page::Character);
             }
@@ -482,7 +510,18 @@ solo_arena::Launch ArenaSetup::choose(const Row& row) {
                     roster[solo_arena::kNetworkHumanSlots[i]].team = i % 2 ? solo_arena::opposing_team(player.team) : player.team;
                 }
             }
-            go(Page::Character);
+            if (changing()) back();
+            else go(Page::Character);
+            break;
+        }
+        case ChangeMap: {
+            const Entry* map = selected_map();
+            go(Page::Map, map != nullptr ? int(map - maps_.data()) : 0);
+            break;
+        }
+        case ChangeScenario: {
+            const auto scenario = std::ranges::find(scenarios_, setup_.rules.scenario, &Entry::id);
+            go(Page::Scenario, scenario != scenarios_.end() ? int(scenario - scenarios_.begin()) : 0);
             break;
         }
         case Bots: go(Page::Bots); break;

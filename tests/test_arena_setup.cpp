@@ -213,7 +213,8 @@ TEST(arena_setup_for_connected_players_keeps_the_match_and_skips_the_player_coun
     last.rules.roster[2].enabled = true;
     const auto open = [&](uint32_t level) {
         last.level = level;
-        setup.open({{0x07000024, L"Skyrail", {}}}, {{0, L"Quick Game", {}}, {1, L"Arena", {}}},
+        setup.open({{0x07000024, L"Skyrail", {}}, {0x07000025, L"Second", {}}, {nf::solo_arena::kRavine, L"Ravine", {}}},
+                   {{0, L"Quick Game", {}}, {1, L"Arena", {}}, {nf::solo_arena::kTeamArenaScenario, L"Team Arena", {}}},
                    {{0, L"Bond", {}, 0, nf::solo_arena::kPlayerBondSkin}}, {{0, L"Normal", {}}}, {}, last, {}, true, true);
     };
     bool keys[256]{};
@@ -231,11 +232,45 @@ TEST(arena_setup_for_connected_players_keeps_the_match_and_skips_the_player_coun
     CHECK(setup.page() == Page::Options);
     const auto again = press(nf::key::Return);
     CHECK(again.level == last.level && again.rules.score_limit == 35 && again.rules.human_slots() == 0b0101);
-    // Backing out of every page ends at the map, without a match.
+    // Backing out leaves without a match.
     open(0x07000024);
-    while (setup.active() && setup.page() != Page::Map) CHECK(press(nf::key::Escape).level == 0);
-    CHECK(setup.active());
     CHECK(press(nf::key::Escape).level == 0 && !setup.active());
+    // The map, the scenario and the handicap can each change from the options, and nothing else does.
+    open(0x07000024);
+    press(nf::key::Down);
+    press(nf::key::Return);
+    CHECK(setup.page() == Page::Map);
+    press(nf::key::Down);
+    press(nf::key::Return);
+    CHECK(setup.page() == Page::Options);
+    press(nf::key::Down);
+    press(nf::key::Return);
+    CHECK(setup.page() == Page::Scenario);
+    press(nf::key::Down);
+    press(nf::key::Return);
+    CHECK(setup.page() == Page::Team);
+    press(nf::key::Down);
+    press(nf::key::Return);
+    CHECK(setup.page() == Page::Options);
+    press(nf::key::Down);
+    press(nf::key::Right);
+    for (int i = 0; i < 3; ++i) press(nf::key::Up);
+    const auto changed = press(nf::key::Return);
+    CHECK(changed.level == 0x07000025 && changed.rules.scenario == nf::solo_arena::kTeamArenaScenario);
+    CHECK(changed.rules.score_limit == 35 && changed.rules.human_slots() == 0b0101);
+    CHECK(changed.rules.roster[0].team == nf::solo_arena::Team::Phoenix && changed.rules.roster[2].team == nf::solo_arena::Team::MI6);
+    CHECK(changed.rules.roster[0].health == 125);
+    // Ravine has no team game.
+    last.rules.scenario = nf::solo_arena::kTeamArenaScenario;
+    open(0x07000025);
+    press(nf::key::Down);
+    press(nf::key::Return);
+    press(nf::key::Down);
+    press(nf::key::Return);
+    press(nf::key::Up);
+    const auto ravine = press(nf::key::Return);
+    CHECK(ravine.level == nf::solo_arena::kRavine && ravine.rules.scenario == nf::solo_arena::kArenaScenario);
+    last.rules.scenario = nf::solo_arena::kArenaScenario;
     // The last map can be gone from the list. The players are still the same.
     open(0x07000099);
     CHECK(setup.page() == Page::Map);

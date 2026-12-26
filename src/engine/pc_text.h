@@ -293,6 +293,7 @@ enum class PcText : uint16_t {
     ArenaLobby,
     ArenaDisconnect,
     ArenaStartMatch,
+    ArenaMap,
     ArenaLeaveTitle,
     ArenaLeaveBody,
     ArenaConnectionLost,

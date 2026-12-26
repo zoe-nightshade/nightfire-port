@@ -3786,7 +3786,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                     g_psi_keyboard_mouse.down[modern.arena_results_focus() == 2 ? key::Return : key::Right] = press && elapsed >= 400ms;
                 }
             }
-            // --arena-test-lobby: the guest goes to the lobby after the duel and hosts a match with another score
+            // --arena-test-lobby: the guest goes to the lobby after the duel and hosts a match with another map and score
             // limit, the host quits that one and hosts the third, and the guest disconnects from it.
             if (opt.arena_test_lobby && test_localhost) {
                 using namespace std::chrono_literals;
@@ -3808,8 +3808,10 @@ int nf_app_main(int argc, wchar_t** argv) {
                         switch (lobby_test_stage) {
                             case 0: play(result && localhost_round == 1, {key::Right, key::Return}); break;
                             case 1: play(open_lobby(), {key::Return}); break;
-                            case 2: play(modern.arena_setup_active(), {key::Down, key::Down, key::Return, key::Right, key::Escape,
-                                                                       key::Up, key::Up, key::Return}); break;
+                            case 2: play(modern.arena_setup_active(), {key::Down, key::Return, key::Down, key::Return,  // the next map
+                                                                       key::Down, key::Down, key::Down, key::Down, key::Return,
+                                                                       key::Right, key::Escape,  // the score limit
+                                                                       key::Up, key::Up, key::Up, key::Up, key::Up, key::Return}); break;
                             case 3: play(played(3), {key::Escape, key::Left, key::Return}); break;
                             default: break;
                         }
