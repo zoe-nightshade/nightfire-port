@@ -123,7 +123,7 @@ void ArenaSetup::open(std::vector<Entry> maps, std::vector<Entry> scenarios, std
     weapon_preview_ = std::move(preview);
     catalog_choices_.clear();
     confirmed_weapons_.reset();
-    preview_weapon_set_ = 0;
+    weapon_set_ = preview_weapon_set_ = 0;
     respawn_choices_ = std::move(respawn_choices);
     history_.clear();
     setup_ = {};
@@ -144,7 +144,7 @@ void ArenaSetup::open(std::vector<Entry> maps, std::vector<Entry> scenarios, std
     if (map == maps_.end() || scenario == scenarios_.end()) return;
     setup_ = resume;
     if (resume.rules.weapon_set != kCustomPickupSet) setup_.rules.custom_weapons = weapon_preview_.saved;
-    setup_.rules.weapon_set = std::clamp(resume.rules.weapon_set, 0, std::max(0, int(weapon_sets_.size()) - 1));
+    set_weapon_set(find_weapon_set(resume.rules));
     go(Page::Map, int(map - maps_.begin()));
     go(Page::Scenario, int(scenario - scenarios_.begin()));
     if (resume.rules.team_game()) go(Page::Team, resume.rules.roster[nf::solo_arena::kDefaultHuman].team == Team::MI6 ? 0 : 1);
@@ -301,7 +301,7 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
         case Page::PlayerMods: {
             Row weapon_set{text(PcText::ArenaWeaponSet), Locked, later};
             if (!weapon_sets_.empty()) {
-                const Entry& set = weapon_sets_[rules.weapon_set];
+                const Entry& set = weapon_sets_[weapon_set_];
                 const bool browse = weapon_sets_.size() == weapon_preview_.sets.size();
                 weapon_set = {text(PcText::ArenaWeaponSet), browse ? BrowseWeaponSets : Action::WeaponSet,
                               set.title, browse ? text(PcText::ArenaWeaponPreviewHelp) : set.description};
@@ -514,8 +514,8 @@ solo_arena::Launch ArenaSetup::choose(const Row& row) {
         case Rules: go(Page::Rules); break;
         case PlayerMods: go(Page::PlayerMods); break;
         case BrowseWeaponSets:
-            preview_weapon_set_ = setup_.rules.weapon_set;
-            draft_weapons_ = setup_.rules.custom_weapons;
+            preview_weapon_set_ = weapon_set_;
+            draft_weapons_ = weapon_sets_[weapon_set_].id == kCustomPickupSet ? setup_.rules.custom_weapons : weapon_preview_.saved;
             go(Page::WeaponSets);
             break;
         case Environment: go(Page::Environment); break;
@@ -583,7 +583,7 @@ void ArenaSetup::adjust(Action action, int direction) {
         case Action::TeamId: rules.team_id = !rules.team_id; break;
         case Action::WeaponSet: {
             const int count = int(weapon_sets_.size());
-            rules.weapon_set = (rules.weapon_set + direction + count) % count;
+            set_weapon_set((weapon_set_ + direction + count) % count);
             break;
         }
         case Action::Respawn: {
@@ -611,6 +611,26 @@ Rect ArenaSetup::image_rect(const Tokens& tokens) const {
 
 std::optional<CustomWeaponSet> ArenaSetup::take_custom_set() {
     return std::exchange(confirmed_weapons_, std::nullopt);
+}
+
+// The player's own set comes before a plugin's with the same weapons.
+int ArenaSetup::find_weapon_set(const solo_arena::Rules& rules) const {
+    const bool custom = rules.weapon_set == kCustomPickupSet;
+    int found = 0;
+    for (int i = 0; i < int(weapon_sets_.size()); ++i) {
+        const Entry& set = weapon_sets_[i];
+        if (custom && set.weapons == rules.custom_weapons && rules.custom_weapons != weapon_preview_.saved) return i;
+        if (!set.weapons && int(set.id) == rules.weapon_set) found = i;
+    }
+    return found;
+}
+
+void ArenaSetup::set_weapon_set(int index) {
+    if (weapon_sets_.empty()) return;
+    weapon_set_ = index;
+    const Entry& set = weapon_sets_[index];
+    setup_.rules.weapon_set = set.weapons ? kCustomPickupSet : int(set.id);
+    if (set.weapons) setup_.rules.custom_weapons = *set.weapons;
 }
 
 bool ArenaSetup::custom_preview() const {
@@ -673,8 +693,9 @@ void ArenaSetup::frame_weapon_sets(const Tokens& tokens, bool click) {
         }
     }
     if (nav_.fire(Nav::Select) || clicked(confirm_weapon_set(tokens))) {
-        setup_.rules.weapon_set = preview_weapon_set_;
+        set_weapon_set(preview_weapon_set_);
         if (custom) {
+            weapon_preview_.saved = draft_weapons_;
             setup_.rules.custom_weapons = draft_weapons_;
             confirmed_weapons_ = draft_weapons_;
         }
@@ -862,8 +883,11 @@ void ArenaSetup::draw_weapon_sets(DrawList& dl, const Frame& f) const {
         dl.text(button, direction < 0 ? L"‹" : L"›", tk.type.title,
                 hovered(button) ? tk.color.accent_hi : tk.color.accent, Align::Centre);
     }
-    if (preset.id == kRandomPickupSet) {
-        dl.text({left, 251.0f, right, 294.0f}, text(PcText::ArenaRandomSetHelp), tk.type.body, tk.color.text_2, Align::Centre);
+    const std::wstring note = preset.id == kRandomPickupSet ? text(PcText::ArenaRandomSetHelp)
+                              : preset.weapons              ? preset.description
+                                                            : std::wstring{};
+    if (!note.empty()) {
+        dl.text({left, 251.0f, right, 294.0f}, note, fit_style(f, note, tk.type.body, right - left, 14.0f), tk.color.text_2, Align::Centre);
     }
     const auto column = [&](float x0, float x1, PcText label, Align align) {
         dl.text({x0, 300.0f, x1, kWeaponRowsTop}, text(label), tk.type.section, tk.color.text_2, align);

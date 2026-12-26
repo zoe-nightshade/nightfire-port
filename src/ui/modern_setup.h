@@ -71,7 +71,7 @@ bool launcher_enabled(const Settings& ini);
 // Os plugins achados numa pasta (docs/plugins.md; quem procura é o anfitrião: SetupOptions::scan_plugins).
 struct PluginsView {
     std::wstring folder;                 // a pasta em uso (a escolhida ou a padrão)
-    int maps = 0;
+    int count = 0;
     std::vector<std::wstring> names;     // "Lisbon 1.0.0"
     std::vector<std::wstring> problems;  // frases prontas para mostrar
 };

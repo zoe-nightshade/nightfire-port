@@ -20,7 +20,7 @@ struct PluginMap {
     PngImage preview;  // empty without one. As in the disc's pictures, 128 is the full colour
 };
 
-// The map plugins of a scan. The ones that fail the checks go to scan.problems, like the plugins of an unknown type.
+// The map plugins of a scan. The ones that fail the checks go to scan.problems.
 std::vector<PluginMap> read_plugin_maps(PluginScan& scan);
 // The maps the game has from now on. Called once, before the levels are listed and before any other thread reads them.
 void install_plugin_maps(std::vector<PluginMap> maps);

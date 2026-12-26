@@ -213,6 +213,7 @@
 
 #include "data/files_bin.h"
 #include "data/plugin_map.h"
+#include "data/plugin_weapon_set.h"
 #include "app/arena_diagnostics.h"
 #include "app/arena_online_job.h"
 #include "app/arena_look_preview.h"
@@ -2266,8 +2267,12 @@ int nf_app_main(int argc, wchar_t** argv) {
             // Antes das tabelas do menu: a lista das arenas inclui as dos plugins.
             nf::PluginScan scan = nf::scan_plugins(plugins_folder());
             nf::install_plugin_maps(nf::read_plugin_maps(scan));
+            nf::install_plugin_weapon_sets(nf::read_plugin_weapon_sets(scan));
             for (const auto& map : nf::plugin_maps()) {
                 std::printf("Plugin: map %s %s (%08x).\n", map.plugin.name.c_str(), map.plugin.version.c_str(), map.level);
+            }
+            for (const auto& set : nf::plugin_weapon_sets()) {
+                std::printf("Plugin: weapon set %s %s.\n", set.plugin.name.c_str(), set.plugin.version.c_str());
             }
             for (const auto& p : scan.problems) std::fprintf(stderr, "Plugin %s: %s.\n", to_utf8(p.path).c_str(), p.reason.c_str());
             if (!install_files(*game_files)) throw std::runtime_error("não consegui abrir o FILES.BIN");
@@ -2517,10 +2522,12 @@ int nf_app_main(int argc, wchar_t** argv) {
                 nf::PluginScan scan = nf::scan_plugins(chosen.empty() ? fallback : chosen);
                 nf::ui::PluginsView view;
                 view.folder = scan.folder;
-                for (const auto& map : nf::read_plugin_maps(scan)) {
-                    ++view.maps;
-                    view.names.push_back(from_utf8(map.plugin.name + " " + map.plugin.version));
-                }
+                const auto add = [&view](const nf::Plugin& plugin) {
+                    ++view.count;
+                    view.names.push_back(from_utf8(plugin.name + " " + plugin.version));
+                };
+                for (const auto& map : nf::read_plugin_maps(scan)) add(map.plugin);
+                for (const auto& set : nf::read_plugin_weapon_sets(scan)) add(set.plugin);
                 for (const auto& p : scan.problems) {
                     const size_t slash = p.path.find_last_of(nf::os::kPathSep);
                     view.problems.push_back((slash == std::wstring::npos ? p.path : p.path.substr(slash + 1)) + L": " + from_utf8(p.reason) + L".");

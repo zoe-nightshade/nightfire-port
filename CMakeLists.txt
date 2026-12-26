@@ -387,6 +387,7 @@ add_library(nf_data STATIC
     src/data/files_bin.cpp
     src/data/plugin.cpp
     src/data/plugin_map.cpp
+    src/data/plugin_weapon_set.cpp
     src/data/level_pak.cpp
     src/data/map_item.cpp
     src/data/pack_images.cpp

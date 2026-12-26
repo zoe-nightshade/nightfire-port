@@ -10,6 +10,7 @@
 #include "core/png.h"
 #include "data/plugin.h"
 #include "data/plugin_map.h"
+#include "data/plugin_weapon_set.h"
 #include "engine/resetmap.h"
 #include "test_framework.h"
 
@@ -140,9 +141,9 @@ TEST(plugin_scan_finds_folders_and_packages_and_reports_the_rest) {
     write(d / "broken" / "plugin.json", bytes(manifest("broken")));
 
     nf::PluginScan scan = nf::scan_plugins(d.wstring());
-    CHECK(scan.plugins.size() == 4 && scan.problems.size() == 2);  // cut.nfplugin and the second test-map
+    CHECK(scan.plugins.size() == 3 && scan.problems.size() == 3);  // cut.nfplugin, the second test-map and the hat
     const auto maps = nf::read_plugin_maps(scan);
-    CHECK(maps.size() == 2 && scan.problems.size() == 4);  // and the hat, and the map without its data
+    CHECK(maps.size() == 2 && scan.problems.size() == 4);  // and the map without its data
     CHECK(maps[0].plugin.id == "one" && maps[1].plugin.id == "test-map" && maps[1].plugin.version == "9.0.0");
     const auto reported = [&](const char* text) {
         return std::any_of(scan.problems.begin(), scan.problems.end(), [&](const auto& p) { return has(p.reason, text); });
@@ -238,4 +239,35 @@ TEST(plugin_kept_objects_keep_their_textures) {
     std::vector<bool> used(40);
     nf::mark_textures(gfx, used);
     for (size_t t = 0; t < used.size(); ++t) CHECK(bool(used[t]) == (t == 5 || t == 2));
+}
+
+TEST(plugin_weapon_sets_name_five_weapons) {
+    const fs::path d = fresh_dir("weapon-sets");
+    const auto add = [&](const std::string& id, const std::string& starting, const std::string& rest) {
+        write(d / id / "plugin.json", bytes(R"({"format": 1, "type": "weapon-set", "id": ")" + id + R"(", "name": ")" + id +
+                                            R"(", "version": "1.0.0", "weapon-set": {"starting": ")" + starting + "\"" + rest + "}}"));
+    };
+    const std::string rest = R"(, "common": "golden-gun", "standard": "phoenix-ronin", "specialist": "golden-gun", "signature": "militek-mgl")";
+    add("good", "wolfram-pp7", rest);
+    add("unknown-weapon", "banana", rest);
+    add("cannot-start", "phoenix-ronin", rest);
+    add("four-slots", "wolfram-pp7", R"(, "common": "golden-gun", "standard": "golden-gun", "specialist": "golden-gun")");
+    write(d / "map" / "plugin.json", bytes(manifest("map")));
+    write(d / "map" / "map.bin", fixture_map());
+
+    nf::PluginScan scan = nf::scan_plugins(d.wstring());
+    const auto sets = nf::read_plugin_weapon_sets(scan);
+    CHECK(sets.size() == 1 && sets[0].plugin.id == "good");
+    CHECK((sets[0].weapons == CustomWeaponSet{0x02, 0x42, 0x52, 0x42, 0x2a}));
+    CHECK(scan.problems.size() == 3);
+    const auto reported = [&](const char* text) {
+        return std::any_of(scan.problems.begin(), scan.problems.end(), [&](const auto& p) { return has(p.reason, text); });
+    };
+    CHECK(reported("no weapon called \"banana\"") && reported("cannot start with \"phoenix-ronin\"") && reported("\"signature\" needs"));
+    CHECK(nf::read_plugin_maps(scan).size() == 1 && scan.problems.size() == 3);  // each type leaves the other's plugins alone
+
+    const auto weapons = nf::plugin_weapons();
+    for (size_t i = 0; i < weapons.size(); ++i) {
+        for (size_t k = 0; k < i; ++k) CHECK(weapons[i].name != weapons[k].name && weapons[i].klass != weapons[k].klass);
+    }
 }

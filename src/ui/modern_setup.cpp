@@ -621,9 +621,9 @@ std::wstring SetupScreen::value_text(Row r) const {
         case Row::Plugins: {
             if (view_.plugins_scanning) return T(PcText::LnPluginsScanning);
             const PluginsView& p = view_.plugins;
-            std::wstring s = p.maps <= 0   ? T(PcText::LnPluginsNone)
-                             : p.maps == 1 ? T(PcText::LnPluginsOne)
-                                           : Tf(PcText::LnPluginsMany, std::to_wstring(p.maps));
+            std::wstring s = p.count <= 0   ? T(PcText::LnPluginsNone)
+                             : p.count == 1 ? T(PcText::LnPluginsOne)
+                                           : Tf(PcText::LnPluginsMany, std::to_wstring(p.count));
             if (p.problems.size() == 1) s += L" · " + T(PcText::LnPluginsProblemOne);
             if (p.problems.size() > 1) s += L" · " + Tf(PcText::LnPluginsProblemMany, std::to_wstring(p.problems.size()));
             return s;
@@ -1391,7 +1391,7 @@ std::string SetupScreen::describe() const {
                   settings_.skip_intro_videos ? 1 : 0, disc.c_str());
     std::string out = buf;
     if (view_.plugins_available) {
-        out += " | plugins mapas " + std::to_string(view_.plugins.maps) + " problemas " +
+        out += " | plugins total " + std::to_string(view_.plugins.count) + " problemas " +
                std::to_string(view_.plugins.problems.size()) + " procurando " + (view_.plugins_scanning ? "1" : "0") +
                " pasta \"" + os::to_utf8(view_.plugins.folder) + "\" escolhida \"" + os::to_utf8(settings_.plugins_folder) + "\"";
     }
