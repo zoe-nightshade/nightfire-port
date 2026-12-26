@@ -262,7 +262,9 @@ PluginMap read_map(const Plugin& plugin) {
     map.plugin = plugin;
     map.level = plugin_map_level(plugin.id);
     map.data_file = data->s;
-    check_plugin_map_data(plugin.files->read(map.data_file, kMaxData));
+    const Bytes contents = plugin.files->read(map.data_file, kMaxData);
+    check_plugin_map_data(contents);
+    map.bots = plugin_map_has_bot_paths(contents);
     if (const JVal* preview = s.get("preview")) {
         if (preview->type != JVal::Str) throw FormatError("plugin.json: \"preview\" must be a file name");
         map.preview = decode_png(plugin.files->read(preview->s, kMaxPreviewFile), kMaxPreviewSide);
@@ -300,6 +302,27 @@ void check_plugin_map_data(ByteView data) {
     }
     if (ids(4, {}).first[0x1d] != 0) throw FormatError("the map data has an end block in the middle");
     if (ids(5, {0x1a}).first[0x1a] != 1) throw FormatError("the map data needs one placement block");
+}
+
+bool plugin_map_has_bot_paths(ByteView data) {
+    for (const Block& b : stream(split_parts(data).part[4])) {
+        // The layout is AIPath_Parse's (engine/aipath.cpp). It ignores any other version.
+        if (b.id != 0x05 || u32(b.data, 4) != 8) continue;
+        const uint32_t count = u32(b.data, 8);
+        uint64_t at = 0xc;
+        const auto word = [&](uint64_t offset) {
+            if (offset > b.data.size()) throw FormatError("the map's bot navigation is cut");
+            return u32(b.data, size_t(offset));
+        };
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t flags = word(at + 0x80), nodes = word(at + 0xa4);
+            if ((flags & 0xd) == 0 && nodes != 0) return true;
+            const bool bounds = (flags & 1) != 0;
+            const uint64_t links = at + 0xac + word(at + 0xa8) + uint64_t(nodes) * (bounds ? 0x20 : 0x40);
+            at = links + 4 + uint64_t(word(links)) * (bounds ? 0x14 : 0x10);
+        }
+    }
+    return false;
 }
 
 std::vector<PluginMap> read_plugin_maps(PluginScan& scan) {

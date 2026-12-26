@@ -23,6 +23,7 @@ public:
         uint32_t name_label = 0;
         std::optional<PickupCounts> pickup_counts{};
         std::optional<CustomWeaponSet> weapons{};  // a plugin's weapon set: a match plays it as a custom set
+        bool bots = true;  // maps: false without bot navigation. Ravine never has it
     };
 
     struct Weapon {
@@ -79,6 +80,8 @@ private:
         int focus;
     };
 
+    static bool map_has_bots(const Entry& map);
+    bool bots_available() const;  // on the selected map
     std::vector<Row> rows() const;
     Rect row_rect(const Tokens& tokens, int index) const;
     Rect back_rect(const Tokens& tokens) const;

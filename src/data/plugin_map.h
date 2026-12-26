@@ -18,6 +18,7 @@ struct PluginMap {
     Plugin plugin;
     std::string data_file;
     PngImage preview;  // empty without one. As in the disc's pictures, 128 is the full colour
+    bool bots = false;  // it has the navigation that Arena bots walk on
 };
 
 // The map plugins of a scan. The ones that fail the checks go to scan.problems.
@@ -32,6 +33,8 @@ uint32_t plugin_map_level(const std::string& id);
 uint64_t plugin_map_hash(const PluginMap& map);
 // FormatError if the data does not have the structure in docs/plugins.md.
 void check_plugin_map_data(ByteView data);
+// Whether solo_arena's supports_bot will find a path for the bots once the map is loaded. FormatError if the navigation is cut.
+bool plugin_map_has_bot_paths(ByteView data);
 
 // Port-only menu keys: the name, the description and the picture are not on the disc.
 constexpr uint32_t plugin_map_name_label(uint32_t level) { return 0x7f500000u | (level & 0xffff); }

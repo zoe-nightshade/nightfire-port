@@ -81,6 +81,9 @@ box). The game takes them from the player's disc and replaces everything else in
 
 Texture and entity indices continue after the kit's.
 
+The game reads part 4 when it starts. On a map with no path for bots, the menu locks **Bots**, a match against bots cannot be
+chosen and Quick Game skips the map. Online, the default bot is left out and the lobby refuses bots.
+
 ## Weapon sets (`"type": "weapon-set"`)
 
 A weapon set is only a `plugin.json`. It appears in **Player modifiers > Weapon set**, between Random and Custom, with its
