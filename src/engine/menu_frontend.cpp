@@ -461,6 +461,10 @@ bool Menu_PortTakeArenaPickerRequest() {
     return true;
 }
 
+void Menu_PortOpenArenaPicker() {
+    if (arena_picker != ArenaPicker::Unavailable) arena_picker = ArenaPicker::Open;
+}
+
 void Menu_PortCloseArenaPicker() {
     if (arena_picker != ArenaPicker::Open) return;
     arena_picker = ArenaPicker::Available;

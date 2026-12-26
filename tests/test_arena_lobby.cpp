@@ -1,10 +1,12 @@
 // The host lobby over real loopback sockets: NetworkArena hosts and joins in this process, without game data.
 #include "test_framework.h"
 
+#include <algorithm>
 #include <future>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 #include "app/tcp_arena.h"
 #include "game/menu_tables.h"
@@ -277,4 +279,144 @@ TEST(arena_lobby_over_tcp_replaces_a_seated_guest_who_leaves) {
     REQUIRE(host.shows(2));
     auto last = join(3);
     check_match(host, {{replacement.get(), 2}, {last.get(), 3}});
+}
+
+namespace {
+
+// Everyone in the same match, on this thread.
+using Party = std::vector<std::unique_ptr<NetworkArena>>;
+
+Party connect(int players) {
+    InvitationLobby lobby(players);
+    std::vector<std::unique_ptr<Player>> guests;
+    for (int i = 1; i < players; ++i) {
+        guests.push_back(lobby.guest(uint32_t(i)));
+        CHECK(lobby.host.shows(i + 1));
+    }
+    Party party;
+    party.push_back(lobby.host.take());
+    for (auto& guest : guests) party.push_back(guest->take());
+    for (const auto& player : party) {
+        if (!player) return {};
+    }
+    return party;
+}
+
+template <typename Condition>
+bool lobby_until(Party& party, Condition condition) {
+    return eventually([&] {
+        for (auto& player : party) {
+            if (player && player->in_lobby()) player->poll_lobby(Clock::now());
+            else if (player) player->pump_loading();
+        }
+        return condition();
+    });
+}
+
+bool all_playing(const Party& party) {
+    return std::ranges::none_of(party, [](const auto& player) { return player && player->in_lobby(); });
+}
+
+// Runs both sessions through the initial state check, which needs messages in both directions.
+void check_session_starts(Party& party) {
+    const SimulationHashes hashes{};
+    for (auto& player : party) player->session().start(10, hashes, Clock::now());
+    CHECK(eventually([&] {
+        for (auto& player : party) player->session().poll(Clock::now());
+        return std::ranges::all_of(party, [](const auto& player) { return player->session().verified_through().has_value(); });
+    }));
+}
+
+}  // namespace
+
+TEST(arena_players_stay_connected_and_a_guest_hosts_the_next_match) {
+    const FakeCharacters characters;
+    auto party = connect(2);
+    REQUIRE(party.size() == 2);
+    auto& host = *party[0];
+    auto& guest = *party[1];
+    check_session_starts(party);
+    const auto delay = host.setup().input_delay_ticks;
+
+    // The guest quits in the middle of the match. The host sees why and follows.
+    guest.enter_lobby(LeaveReason::Quit);
+    REQUIRE(eventually([&] { host.pump_loading(); return host.lobby_call() == LobbyCall::Waiting; }));
+    CHECK(host.peer_leave_reason() == LeaveReason::Quit);
+    host.enter_lobby(LeaveReason::Quit);
+
+    guest.lobby().claim();
+    REQUIRE(lobby_until(party, [&] { return host.lobby().owner() == kTcpArenaGuest && guest.lobby().owner() == kTcpArenaGuest; }));
+    auto view = rules_as_owner(guest.rules(), guest.lobby().local(), guest.lobby().members());
+    CHECK(view.roster[kDefaultHuman].skin == FakeCharacters::skin(1));
+    view.score_limit = 25;
+    view.scenario = kTeamArenaScenario;
+    view.seed = 99;
+    view.roster[kDefaultHuman].team = Team::Phoenix;
+    view.roster[kDefaultHuman].skin = FakeCharacters::skin(5);  // picked in the setup screen
+    view.roster[kDefaultHuman].name_label = 0x105;
+    view.roster[kTcpArenaGuest].team = Team::MI6;
+    guest.propose(kTcpArenaBotTestMap, view);
+    REQUIRE(lobby_until(party, [&] { return all_playing(party); }));
+    CHECK(host.setup() == guest.setup());
+    CHECK(host.setup().level == kTcpArenaBotTestMap && host.setup().input_delay_ticks == delay);
+    CHECK(host.rules().score_limit == 25 && host.rules().seed == 99u);
+    CHECK(host.rules().roster[kTcpArenaGuest].skin == FakeCharacters::skin(5));
+    CHECK(host.rules().roster[kTcpArenaGuest].team == Team::Phoenix);
+    CHECK(host.rules().roster[kDefaultHuman].skin == FakeCharacters::skin(kHostCharacter));
+    CHECK(host.lobby_call() == LobbyCall::None && guest.lobby_call() == LobbyCall::None);
+    check_session_starts(party);
+
+    // And back again, with the first host.
+    host.enter_lobby(LeaveReason::Quit);
+    guest.enter_lobby(LeaveReason::Quit);
+    host.lobby().claim();
+    host.propose(kTcpArenaSkyrail, rules_as_owner(host.rules(), kDefaultHuman, host.lobby().members()));
+    REQUIRE(lobby_until(party, [&] { return all_playing(party); }));
+    CHECK(host.setup() == guest.setup());
+    check_session_starts(party);
+}
+
+TEST(arena_lobby_keeps_the_others_when_a_player_disconnects) {
+    const FakeCharacters characters;
+    auto party = connect(3);
+    REQUIRE(party.size() == 3);
+    check_session_starts(party);
+    // The first guest closes the game. The host notices and takes the other one to the lobby.
+    party[1].reset();
+    REQUIRE(eventually([&] {
+        try {
+            party[0]->session().poll(Clock::now());
+            return false;
+        } catch (const std::runtime_error&) {
+            return true;
+        }
+    }));
+    CHECK(party[0]->still_connected());
+    party[0]->enter_lobby(LeaveReason::PlayerLeft);
+    REQUIRE(eventually([&] { party[2]->pump_loading(); return party[2]->lobby_call() != LobbyCall::None; }));
+    party[2]->enter_lobby(LeaveReason::PlayerLeft);
+    const unsigned left = slot_bit(kDefaultHuman) | slot_bit(party[2]->session().local_slot());
+    REQUIRE(lobby_until(party, [&] { return party[2]->lobby().members() == left; }));
+
+    auto& guest = *party[2];
+    guest.lobby().claim();
+    REQUIRE(lobby_until(party, [&] { return guest.lobby().owner() == guest.lobby().local(); }));
+    guest.propose(kTcpArenaSkyrail, rules_as_owner(guest.rules(), guest.lobby().local(), left));
+    REQUIRE(lobby_until(party, [&] { return all_playing(party); }));
+    CHECK(party[0]->rules().human_slots() == left);
+    party.erase(party.begin() + 1);
+    check_session_starts(party);
+
+    // With nobody else left, the connection is over.
+    party[0]->enter_lobby(LeaveReason::Quit);
+    party[1].reset();
+    bool ended = false;
+    CHECK(eventually([&] {
+        try {
+            party[0]->poll_lobby(Clock::now());
+        } catch (const std::runtime_error&) {
+            ended = true;
+        }
+        return ended;
+    }));
 }

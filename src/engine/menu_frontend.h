@@ -165,6 +165,7 @@ int32_t C_GONIGHTFIRE_Handler(uint8_t index, M_CONTROL* c, uint32_t id, uint32_t
 int32_t C_GOMULTIPLAYER_Handler(uint8_t index, M_CONTROL* c, uint32_t id, uint32_t message, int32_t a, int32_t b);
 void Menu_PortSetArenaPicker(bool available);
 bool Menu_PortTakeArenaPickerRequest();
+void Menu_PortOpenArenaPicker();  // without a request from the menu: the lobby of an online Arena
 void Menu_PortCloseArenaPicker();
 int32_t C_GOCODENAMES_Handler(uint8_t index, M_CONTROL* c, uint32_t id, uint32_t message, int32_t a, int32_t b);
 int32_t P_FMV_Handler(uint8_t index, M_CONTROL* c, uint32_t id, uint32_t message, int32_t a, int32_t b);

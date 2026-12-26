@@ -13,7 +13,7 @@
 namespace nf::arena_net {
 namespace {
 
-constexpr uint32_t kProtocol = 0x4e464a14;
+constexpr uint32_t kProtocol = 0x4e464a15;
 constexpr size_t kMapNameWords = 8;
 constexpr uint32_t kHello = 1;
 constexpr uint32_t kSetup = 2;
@@ -484,15 +484,63 @@ RoutedPacket encode_routed(const RoutedMessage& routed) {
     return packet;
 }
 
-RoutedMessage decode_routed(const RoutedPacket& packet) {
+std::pair<int, int> decode_route(const RoutedPacket& packet) {
     const int from = packet[0];
     const int to = packet[1];
     if (!solo_arena::human_slot(from) || !solo_arena::human_slot(to) || from == to) {
         throw std::runtime_error("Invalid Arena message route.");
     }
+    return {from, to};
+}
+
+RoutedMessage decode_routed(const RoutedPacket& packet) {
+    const auto [from, to] = decode_route(packet);
     Packet payload;
     std::copy(packet.begin() + 2, packet.end(), payload.begin());
     return {from, to, decode_message(payload)};
+}
+
+// A lobby message has the kind bits of a match message at zero, which no match message uses.
+bool is_lobby_packet(const RoutedPacket& packet) {
+    return (get(std::span(packet).subspan(2), 0) & kKindMask) == 0;
+}
+
+RoutedPacket encode_lobby(int from, int to, const LobbyMessage& message) {
+    if (!solo_arena::human_slot(from) || !solo_arena::human_slot(to) || from == to) {
+        throw std::runtime_error("Invalid Arena message route.");
+    }
+    if (message.match == 0 || message.match > (UINT32_MAX >> kKindBits)) throw std::runtime_error("Invalid Arena match number.");
+    RoutedPacket packet{uint8_t(from), uint8_t(to)};
+    const auto payload = std::span(packet).subspan(2);
+    put(payload, 0, message.match << kKindBits);
+    put(payload, 1, uint32_t(message.kind));
+    put(payload, 2, message.a);
+    put(payload, 3, message.b);
+    for (size_t i = 0; i < message.data.size(); ++i) put(payload, 4 + i, message.data[i]);
+    return packet;
+}
+
+LobbyMessage decode_lobby(const RoutedPacket& packet) {
+    const auto payload = std::span(packet).subspan(2);
+    const uint32_t kind = get(payload, 1);
+    LobbyMessage message{LobbyKind(kind), get(payload, 0) >> kKindBits, get(payload, 2), get(payload, 3)};
+    if (!is_lobby_packet(packet) || message.match == 0 || kind == 0 || kind > uint32_t(LobbyKind::Start)) {
+        throw std::runtime_error("Invalid Arena lobby message.");
+    }
+    for (size_t i = 0; i < message.data.size(); ++i) message.data[i] = get(payload, 4 + i);
+    return message;
+}
+
+std::array<uint32_t, kLobbyWords> setup_part(const SetupPacket& packet, size_t index) {
+    std::array<uint32_t, kLobbyWords> data{};
+    const size_t first = index * kLobbyWords;
+    for (size_t i = 0; i < data.size() && (first + i) * sizeof(uint32_t) < packet.size(); ++i) data[i] = get(packet, first + i);
+    return data;
+}
+
+void store_setup_part(SetupPacket& packet, size_t index, const std::array<uint32_t, kLobbyWords>& data) {
+    const size_t first = index * kLobbyWords;
+    for (size_t i = 0; i < data.size() && (first + i) * sizeof(uint32_t) < packet.size(); ++i) put(packet, first + i, data[i]);
 }
 
 }  // namespace nf::arena_net

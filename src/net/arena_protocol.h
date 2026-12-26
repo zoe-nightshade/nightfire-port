@@ -74,6 +74,30 @@ using Packet = std::array<uint8_t, (2 + kActMenuStart + 6) * sizeof(uint32_t)>;
 using SetupPacket = std::array<uint8_t, 576>;
 using RoutedPacket = std::array<uint8_t, Packet{}.size() + 2>;
 
+// What the connected players send each other between matches (net/arena_lobby.h).
+// `match` counts the matches of the connection from 1. A lobby belongs to the match before it.
+enum class LobbyKind : uint32_t {
+    Leave = 1,  // to everyone: the sender left the match for the lobby; a = LeaveReason
+    Claim,      // guest to host: wants to set up the next match
+    Release,    // guest to host: gave that up
+    Character,  // guest to host: a = character ID
+    State,      // host to guests: a = owner slot + 1 or 0, b = members, data = character IDs
+    SetupPart,  // owner to host, then host to guests: a = part index, b = proposal number
+    Accept,     // guest to host: a = proposal number, b = whether this computer can play it
+    Cancel,     // host to guests: a = CancelReason
+    Start,      // host to guests: everyone accepted
+};
+inline constexpr size_t kLobbyWords = Packet{}.size() / sizeof(uint32_t) - 4;
+struct LobbyMessage {
+    LobbyKind kind = LobbyKind::Leave;
+    uint32_t match = 0;
+    uint32_t a = 0;
+    uint32_t b = 0;
+    std::array<uint32_t, kLobbyWords> data{};
+    bool operator==(const LobbyMessage&) const = default;
+};
+inline constexpr size_t kSetupParts = (SetupPacket{}.size() / sizeof(uint32_t) + kLobbyWords - 1) / kLobbyWords;
+
 struct RoutedMessage {
     int from;
     int to;
@@ -96,6 +120,14 @@ Packet encode_message(const Message& message);
 Message decode_message(const Packet& packet);
 RoutedPacket encode_routed(const RoutedMessage& message);
 RoutedMessage decode_routed(const RoutedPacket& packet);
+// Lobby messages travel as routed packets too, on the same ordered stream.
+std::pair<int, int> decode_route(const RoutedPacket& packet);
+bool is_lobby_packet(const RoutedPacket& packet);
+RoutedPacket encode_lobby(int from, int to, const LobbyMessage& message);
+LobbyMessage decode_lobby(const RoutedPacket& packet);
+// One of the kSetupParts pieces of an encoded setup.
+std::array<uint32_t, kLobbyWords> setup_part(const SetupPacket& packet, size_t index);
+void store_setup_part(SetupPacket& packet, size_t index, const std::array<uint32_t, kLobbyWords>& data);
 // Encodes as many leading inputs as fit and reports the count.
 std::vector<uint8_t> encode_input_batch(int from, int to, const InputBatch& batch, size_t* encoded = nullptr);
 // Reads only the route, for the host's relay.

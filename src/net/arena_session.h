@@ -43,13 +43,16 @@ struct PeerTiming {
 
 // Drives a host-assigned roster through ready, lockstep play, and unanimous rematch.
 // The caller provides monotonic time and owns the transport and the game.
+// Rounds are numbered from `previous_round` + 1, so that a later match on the same connection
+// can tell its messages from late ones of an earlier match.
 class ArenaSession {
 public:
     using Time = std::chrono::steady_clock::time_point;
     static constexpr uint32_t kMaxInputLeadTicks = 32;
 
     ArenaSession(ArenaTransport& transport, int local_slot, unsigned human_slots,
-                 uint32_t input_delay_ticks = 0, std::chrono::milliseconds test_send_delay = {});
+                 uint32_t input_delay_ticks = 0, std::chrono::milliseconds test_send_delay = {},
+                 uint32_t previous_round = 0);
     ArenaSession(const ArenaSession&) = delete;
     ArenaSession& operator=(const ArenaSession&) = delete;
 
@@ -148,6 +151,7 @@ private:
     static std::optional<double> local_lead(const Peer& peer);
     void discard_leads(Time valid_at);
     void send(int slot, Time now);
+    bool started() const { return round_ != previous_round_; }
     bool peer_closed() const;
     Checkpoint& checkpoint(uint32_t tick);
     void verify_checkpoints(Time now);
@@ -167,7 +171,8 @@ private:
     static constexpr uint32_t kHistorySize = 256;
     std::array<TickInputs, kHistorySize> history_{};
     uint32_t history_count_ = 0;
-    uint32_t round_ = 0;
+    const uint32_t previous_round_;
+    uint32_t round_;
     uint32_t first_ = 0;
     uint32_t next_local_ = 0;
     uint32_t next_play_ = 0;

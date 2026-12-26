@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -12,6 +13,7 @@
 #include "engine/solo_arena.h"
 #include "net/arena_connect_status.h"
 #include "net/arena_invite.h"
+#include "net/arena_lobby.h"
 #include "net/arena_protocol.h"
 #include "platform/tcp_endpoint.h"
 
@@ -97,7 +99,16 @@ struct ArenaConnectOptions {
     std::function<std::optional<uint32_t>()> character_selection;
 };
 
-// Owns the host-relayed connection and deterministic session.
+// What the players who went back to the lobby want from one who is still in the match or its results.
+enum class LobbyCall {
+    None,
+    Waiting,  // somebody is in the lobby, so the match cannot go on or start again
+    Needed,   // somebody wants to set up or start the next match
+};
+
+// Owns the host-relayed connection and the deterministic session of the current match. The
+// connection outlives the match: enter_lobby() ends the match and keeps the players together
+// until one of them starts another.
 class NetworkArena {
 public:
     NetworkArena(ArenaTransportKind transport, bool host, nf::TcpEndpoint endpoint, const nf::arena_net::Setup& setup,
@@ -111,6 +122,21 @@ public:
     const Rules& rules() const;
     nf::arena_net::ArenaSession& session();
     void pump_loading();
+    LobbyCall lobby_call() const;
+    // Why the first player to leave went to the lobby.
+    std::optional<nf::arena_net::LeaveReason> peer_leave_reason() const;
+    // Whether anyone is left to play with. On the host, forgets the players whose connection ended.
+    bool still_connected();
+    unsigned connected_slots() const;
+    void enter_lobby(nf::arena_net::LeaveReason reason);
+    bool in_lobby() const;
+    nf::arena_net::ArenaLobby& lobby();
+    // Proposes the next match as the owner sees it (net/arena_lobby.h, rules_as_owner). Throws if
+    // this computer cannot play it.
+    void propose(uint32_t level, const Rules& view);
+    // Exchanges lobby messages. True when the next match starts: setup() and session() are then
+    // the new ones. Throws when the connection ends.
+    bool poll_lobby(std::chrono::steady_clock::time_point now);
     // Adds a line to the attempt's log, for example when a round starts.
     void log_event(std::string_view text) const;
     void log_desync(const nf::arena_net::Desync& mismatch) const;

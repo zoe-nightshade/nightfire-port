@@ -113,12 +113,13 @@ PcText title(ArenaSetup::Page page) {
 
 void ArenaSetup::open(std::vector<Entry> maps, std::vector<Entry> scenarios, std::vector<Entry> characters,
                       std::vector<Entry> weapon_sets, RespawnChoices respawn_choices, solo_arena::Launch resume,
-                      WeaponPreview preview, bool online) {
+                      WeaponPreview preview, bool online, bool connected) {
     maps_ = std::move(maps);
     scenarios_ = std::move(scenarios);
     characters_ = std::move(characters);
     character_picker_ = false;
     online_ = online;
+    connected_ = connected;
     weapon_sets_ = std::move(weapon_sets);
     weapon_preview_ = std::move(preview);
     catalog_choices_.clear();
@@ -128,7 +129,8 @@ void ArenaSetup::open(std::vector<Entry> maps, std::vector<Entry> scenarios, std
     history_.clear();
     setup_ = {};
     setup_.rules.custom_weapons = weapon_preview_.saved;
-    page_ = Page::Players;
+    page_ = connected_ ? Page::Map : Page::Players;
+    if (connected_) setup_.rules.roster = resume.rules.roster;
     focus_ = first_ = bot_slot_ = 0;
     nav_.reset();
     if (online_) std::erase_if(scenarios_, [](const Entry& entry) { return entry.id == kQuickGame; });
@@ -145,7 +147,8 @@ void ArenaSetup::open(std::vector<Entry> maps, std::vector<Entry> scenarios, std
     setup_ = resume;
     if (resume.rules.weapon_set != kCustomPickupSet) setup_.rules.custom_weapons = weapon_preview_.saved;
     set_weapon_set(find_weapon_set(resume.rules));
-    go(Page::Map, int(map - maps_.begin()));
+    if (connected_) show(Page::Map, int(map - maps_.begin()));
+    else go(Page::Map, int(map - maps_.begin()));
     go(Page::Scenario, int(scenario - scenarios_.begin()));
     if (resume.rules.team_game()) go(Page::Team, resume.rules.roster[nf::solo_arena::kDefaultHuman].team == Team::MI6 ? 0 : 1);
     const auto& player = setup_.rules.roster[solo_arena::kDefaultHuman];
@@ -239,7 +242,7 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
             const bool waiting_for_opponent = needs_opponent && !competitive;
             const PcText missing_opponent = rules.team_game() ? PcText::ArenaNeedsOpponent : PcText::ArenaNeedsBot;
             const PcText launch = competitive ? PcText::ArenaStart : PcText::ArenaExplore;
-            return {{online_ ? L"Open lobby" : text(launch), waiting_for_opponent ? Locked : Start,
+            return {{connected_ ? text(PcText::ArenaStartMatch) : online_ ? L"Open lobby" : text(launch), waiting_for_opponent ? Locked : Start,
                      waiting_for_opponent ? text(PcText::ArenaUnavailable) : L"",
                      waiting_for_opponent ? text(missing_opponent) : L""},
                     {text(PcText::ArenaBots), ravine ? Locked : Bots, ravine ? L"" : bot_count,

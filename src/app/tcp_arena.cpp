@@ -117,6 +117,20 @@ void check_map_plugin(const Setup& setup) {
     throw std::runtime_error("Your copy of " + wanted + " is not the same as the host's. Ask the host for their copy of the plugin.");
 }
 
+bool is_character(const ParticipantConfig& player, const ArenaMenuChoice& entry) {
+    return entry.skin != 0 && player.skin == entry.skin && player.name_label == entry.name_label;
+}
+
+void check_characters(const Rules& rules) {
+    for (int slot = 0; slot < kAgentCount; ++slot) {
+        if (rules.occupied(slot) && std::ranges::none_of(arena_characters(), [&](const auto& entry) {
+                return is_character(rules.roster[slot], entry);
+            })) {
+            throw std::runtime_error("The match uses a character that is not on this disc.");
+        }
+    }
+}
+
 const ArenaMenuChoice& get_character(uint32_t choice) {
     const auto& characters = arena_characters();
     const auto found = std::find_if(characters.begin(), characters.end(), [choice](const ArenaMenuChoice& character) {
@@ -129,6 +143,16 @@ const ArenaMenuChoice& get_character(uint32_t choice) {
 void set_character(ParticipantConfig& player, const ArenaMenuChoice& character) {
     player.skin = character.skin;
     player.name_label = character.name_label;
+}
+
+void set_bot_characters(Rules& rules, bool preserve) {
+    constexpr std::array<uint32_t, kMaxBots> defaults{1, 3, 2, 4};
+    for (int slot = kFirstBot; slot < kAgentCount; ++slot) {
+        if (!rules.occupied(slot)) continue;
+        auto& bot = rules.roster[slot];
+        if (preserve && std::ranges::any_of(arena_characters(), [&](const auto& entry) { return is_character(bot, entry); })) continue;
+        set_character(bot, get_character(defaults[bot_index(slot)]));
+    }
 }
 
 void transfer(ArenaWire& wire, WireLink& link, std::span<uint8_t> packet, bool write, Deadline deadline,
@@ -251,15 +275,7 @@ public:
         local_ = kDefaultHuman;
         slots_ = selected.rules.human_slots();
         set_character(selected.rules.roster[local_], get_character(choice));
-        constexpr std::array<uint32_t, kMaxBots> bot_characters{1, 3, 2, 4};
-        for (int slot = kFirstBot; slot < kAgentCount; ++slot) {
-            if (!selected.rules.occupied(slot)) continue;
-            auto& bot = selected.rules.roster[slot];
-            if (online.preserve_bot_characters && std::ranges::any_of(arena_characters(), [&](const auto& entry) {
-                    return entry.skin != 0 && entry.skin == bot.skin && entry.name_label == bot.name_label;
-                })) continue;
-            set_character(bot, get_character(bot_characters[bot_index(slot)]));
-        }
+        set_bot_characters(selected.rules, online.preserve_bot_characters);
         ArenaLobbyUpdate update{.status = "Waiting for players", .connected = 1, .expected = std::popcount(slots_)};
         std::optional<InviteToken> token;
         std::optional<Invitation> invited;
@@ -522,26 +538,34 @@ public:
             for (size_t i = 0; i < kMaxQueuedPackets; ++i) {
                 RoutedPacket packet;
                 if (!link->read(packet)) break;
-                const auto routed = decode_routed(packet);
-                if (!remote(routed.from) || !(slots_ & slot_bit(routed.to)) ||
-                    (local_ == kDefaultHuman ? routed.from != slot : routed.to != local_)) {
+                const auto [from, to] = decode_route(packet);
+                // Sent before the sender heard that a player had left.
+                if ((departed_ & slot_bit(from)) || (departed_ & slot_bit(to))) continue;
+                if (!remote(from) || !(slots_ & slot_bit(to)) ||
+                    (local_ == kDefaultHuman ? from != slot : to != local_)) {
                     throw std::runtime_error("Unexpected Arena message route.");
                 }
-                if (routed.to == local_) {
-                    auto& inbox = incoming_[routed.from];
-                    if (inbox.size() >= kMaxQueuedPackets) throw std::runtime_error("Arena receive queue is full.");
-                    inbox.push_back(routed.message);
+                if (to != local_) {
+                    enqueue(to, packet);
+                } else if (is_lobby_packet(packet)) {
+                    const auto message = decode_lobby(packet);
+                    if (message.match < match_) continue;
+                    if (lobby_inbox_.size() >= kMaxQueuedPackets) throw std::runtime_error("Arena receive queue is full.");
+                    lobby_inbox_.emplace_back(from, message);
                 } else {
-                    auto& queue = forwarding_[routed.to];
-                    if (queue.size() >= kMaxQueuedPackets) throw std::runtime_error("Arena relay queue is full.");
-                    queue.push_back(packet);
+                    const auto message = decode_routed(packet).message;
+                    if (stale(message.round)) continue;
+                    auto& inbox = incoming_[from];
+                    if (inbox.size() >= kMaxQueuedPackets) throw std::runtime_error("Arena receive queue is full.");
+                    inbox.push_back(message);
                 }
             }
         }
         bool relayed = false;
         for (int slot = 0; slot < kMaxHumans; ++slot) {
             auto& queue = forwarding_[slot];
-            while (!queue.empty() && links_[slot]->send(queue.front()) == Send::Sent) {
+            if (links_[slot] && links_[slot]->closed()) queue.clear();
+            while (!queue.empty() && links_[slot] && links_[slot]->send(queue.front()) == Send::Sent) {
                 queue.pop_front();
                 relayed = true;
             }
@@ -552,14 +576,17 @@ public:
                 // A lobby probe can arrive after the setup.
                 if (decode_probe(*packet)) continue;
                 const auto [from, to] = decode_batch_route(*packet);
+                if ((departed_ & slot_bit(from)) || (departed_ & slot_bit(to))) continue;
                 if (!remote(from) || !(slots_ & slot_bit(to)) ||
                     (local_ == kDefaultHuman ? from != slot : to != local_)) {
                     throw std::runtime_error("Unexpected Arena message route.");
                 }
                 if (to == local_) {
+                    auto batch = decode_input_batch(*packet);
+                    if (stale(batch.round)) continue;
                     auto& inbox = incoming_inputs_[from];
                     if (inbox.size() >= kMaxQueuedPackets) inbox.pop_front();
-                    inbox.push_back(decode_input_batch(*packet));
+                    inbox.push_back(std::move(batch));
                 } else {
                     links_[to]->send_datagram(*packet);
                     relayed = true;
@@ -594,6 +621,8 @@ public:
 
     Send send(int peer, const Message& message) override {
         if (!remote(peer)) return Send::Disconnected;
+        // Queued packets go first, so that a peer sees the end of the lobby before the match.
+        if (!forwarding_[link_slot(peer)].empty()) return link_to(peer).closed() ? Send::Disconnected : Send::Blocked;
         return link_to(peer).send(encode_routed({local_, peer, message}));
     }
 
@@ -612,7 +641,96 @@ public:
 
     void flush() override { wire_->flush(); }
 
+    // The current match, or the one before the current lobby. The first is 1.
+    uint32_t match() const { return match_; }
+    uint32_t previous_round() const { return (match_ - 1) * kRoundsPerMatch; }
+
+    void send_lobby(int peer, const LobbyMessage& message) {
+        if (remote(peer)) enqueue(link_slot(peer), encode_lobby(local_, peer, message));
+    }
+
+    // Tells everyone that this player's match is over. From here on, its late messages are dropped.
+    void leave_match(LeaveReason reason) {
+        playing_ = false;
+        for (auto& inbox : incoming_) std::erase_if(inbox, [&](const Message& message) { return stale(message.round); });
+        for (auto& inbox : incoming_inputs_) std::erase_if(inbox, [&](const InputBatch& batch) { return stale(batch.round); });
+        for (int slot = 0; slot < kMaxHumans; ++slot) {
+            if (remote(slot)) send_lobby(slot, {LobbyKind::Leave, match_, uint32_t(reason)});
+        }
+    }
+
+    // Messages of the new match can already be waiting: a player who heard the start first may load faster.
+    void start_match() {
+        ++match_;
+        playing_ = true;
+        announced_ = 0;
+        std::erase_if(lobby_inbox_, [&](const auto& entry) { return entry.second.match < match_; });
+        for (auto& inbox : incoming_) std::erase_if(inbox, [&](const Message& message) { return stale(message.round); });
+        for (auto& inbox : incoming_inputs_) std::erase_if(inbox, [&](const InputBatch& batch) { return stale(batch.round); });
+    }
+
+    LobbyCall lobby_call() const {
+        auto call = LobbyCall::None;
+        for (const auto& [from, message] : lobby_inbox_) {
+            if (message.match != match_) continue;
+            if (message.kind == LobbyKind::Claim || message.kind == LobbyKind::SetupPart) return LobbyCall::Needed;
+            call = LobbyCall::Waiting;
+        }
+        return call;
+    }
+
+    std::optional<LeaveReason> peer_leave_reason() const {
+        for (const auto& [from, message] : lobby_inbox_) {
+            if (message.match == match_ && message.kind == LobbyKind::Leave && message.a <= uint32_t(LeaveReason::Error)) {
+                return LeaveReason(message.a);
+            }
+        }
+        return std::nullopt;
+    }
+
+    std::optional<std::pair<int, LobbyMessage>> receive_lobby() {
+        if (lobby_inbox_.empty() || lobby_inbox_.front().second.match != match_) return std::nullopt;
+        const auto entry = lobby_inbox_.front();
+        lobby_inbox_.pop_front();
+        return entry;
+    }
+
+    // The players whose connection ended, or everybody on a guest whose host is gone.
+    unsigned remove_closed() {
+        unsigned removed = 0;
+        for (int slot = 0; slot < kMaxHumans; ++slot) {
+            if (!links_[slot] || !links_[slot]->closed()) continue;
+            removed |= local_ == kDefaultHuman ? slot_bit(slot) : slots_ & ~slot_bit(local_);
+            links_[slot].reset();
+            forwarding_[slot].clear();
+        }
+        set_members(slots_ & ~removed);
+        return removed;
+    }
+
+    unsigned members() const { return slots_; }
+    void set_members(unsigned members) {
+        departed_ |= slots_ & ~members;
+        slots_ = members;
+    }
+
 private:
+    static constexpr uint32_t kRoundsPerMatch = 1u << 16;
+
+    // A message of a match that this player finished or left.
+    bool stale(uint32_t round) const {
+        const uint32_t match = (round - 1) / kRoundsPerMatch + 1;
+        return match < match_ || (match == match_ && !playing_);
+    }
+
+    int link_slot(int peer) const { return local_ == kDefaultHuman ? peer : kDefaultHuman; }
+
+    void enqueue(int link, const RoutedPacket& packet) {
+        auto& queue = forwarding_[link];
+        if (queue.size() >= kMaxQueuedPackets) throw std::runtime_error("Arena relay queue is full.");
+        queue.push_back(packet);
+    }
+
     // Fills every guest slot. A guest who leaves before the lobby is full frees the slot for the next one.
     GuestLinks seat_guests(Setup& selected, ArenaLobbyUpdate& update, const Compatibility& identity,
                            const std::optional<InviteToken>& token, const ArenaConnectOptions& online) {
@@ -765,7 +883,8 @@ private:
     }
 
     bool remote(int slot) const { return slot != local_ && (slots_ & slot_bit(slot)); }
-    WireLink& link_to(int peer) { return *links_[local_ == kDefaultHuman ? peer : kDefaultHuman]; }
+    // A link goes away only together with its slot (remove_closed), so every remote() slot has one.
+    WireLink& link_to(int peer) { return *links_[link_slot(peer)]; }
 
     std::unique_ptr<ArenaPortMapping> mapping_;
     std::unique_ptr<ArenaWire> wire_;
@@ -773,8 +892,12 @@ private:
     std::array<std::deque<RoutedPacket>, kMaxHumans> forwarding_;
     std::array<std::deque<Message>, kMaxHumans> incoming_;
     std::array<std::deque<InputBatch>, kMaxHumans> incoming_inputs_;
+    std::deque<std::pair<int, LobbyMessage>> lobby_inbox_;
     unsigned slots_ = 0;
+    unsigned departed_ = 0;  // left while others stayed
     unsigned announced_ = 0;
+    uint32_t match_ = 1;
+    bool playing_ = true;
     int local_ = kNoAgent;
 };
 
@@ -784,15 +907,46 @@ struct NetworkArena::State {
     std::shared_ptr<ArenaAttemptLog> log;
     RoutedArenaTransport transport;
     Setup setup;
-    ArenaSession session;
+    std::unique_ptr<ArenaSession> session;
+    std::unique_ptr<ArenaLobby> lobby;
+    std::chrono::milliseconds test_send_delay;
 
     State(ArenaTransportKind kind, bool host, TcpEndpoint endpoint, const Setup& selected,
           const Compatibility& identity, uint32_t character, unsigned delay_ms, const ArenaConnectOptions& online)
         : log(online.log), transport((kind == ArenaTransportKind::Enet ? make_enet_wire : make_tcp_wire)(
               host ? std::optional(endpoint) : std::nullopt)),
           setup(host ? transport.host(selected, identity, character, online) : transport.join(endpoint, identity, character, online)),
-          session(transport, transport.local_slot(), setup.rules.human_slots(), setup.input_delay_ticks,
-                  std::chrono::milliseconds(delay_ms)) {}
+          test_send_delay(delay_ms) {
+        make_session();
+    }
+
+    void make_session() {
+        session = std::make_unique<ArenaSession>(transport, transport.local_slot(), setup.rules.human_slots(),
+                                                 setup.input_delay_ticks, test_send_delay, transport.previous_round());
+    }
+
+    // The parts of a proposal the owner has no say in.
+    void prepare(Setup& next, unsigned members, const LobbyCharacters& characters) const {
+        next.test_duel = false;
+        next.input_delay_ticks = setup.input_delay_ticks;
+        next.rules.end_top_agent_on_solo_elimination = false;
+        for (int slot = 0; slot < kMaxHumans; ++slot) {
+            auto& player = next.rules.roster[slot];
+            player.enabled = (members & slot_bit(slot)) != 0;
+            next.rules.human_controls[slot].reset();
+            if (!player.enabled) continue;
+            set_character(player, get_character(characters[slot]));
+            next.rules.human_controls[slot] = HumanControlOptions{};
+        }
+        set_bot_characters(next.rules, true);
+        check(next);
+    }
+
+    static void check(const Setup& next) {
+        validate_setup(next);
+        check_map_plugin(next);
+        check_characters(next.rules);
+    }
 };
 
 const Rules& NetworkArena::rules() const { return setup().rules; }
@@ -812,8 +966,86 @@ NetworkArena::NetworkArena(ArenaTransportKind transport, bool host, TcpEndpoint 
 
 NetworkArena::~NetworkArena() = default;
 const Setup& NetworkArena::setup() const { return state_->setup; }
-ArenaSession& NetworkArena::session() { return state_->session; }
+ArenaSession& NetworkArena::session() { return *state_->session; }
 void NetworkArena::pump_loading() { state_->transport.pump(); }
+LobbyCall NetworkArena::lobby_call() const { return state_->transport.lobby_call(); }
+std::optional<LeaveReason> NetworkArena::peer_leave_reason() const { return state_->transport.peer_leave_reason(); }
+unsigned NetworkArena::connected_slots() const { return state_->transport.members(); }
+bool NetworkArena::in_lobby() const { return state_->lobby != nullptr; }
+ArenaLobby& NetworkArena::lobby() { return *state_->lobby; }
+
+bool NetworkArena::still_connected() {
+    const unsigned removed = state_->transport.remove_closed();
+    for (int slot = 0; slot < kMaxHumans; ++slot) {
+        if (!(removed & slot_bit(slot))) continue;
+        log_event("player " + std::to_string(player_number(slot)) + " disconnected");
+        if (state_->lobby) state_->lobby->remove(slot);
+    }
+    return std::popcount(state_->transport.members()) > 1;
+}
+
+void NetworkArena::enter_lobby(LeaveReason reason) {
+    if (in_lobby()) return;
+    auto& transport = state_->transport;
+    transport.leave_match(reason);
+    LobbyCharacters characters{};
+    for (int slot = 0; slot < kMaxHumans; ++slot) {
+        const auto& entries = arena_characters();
+        const auto found = std::ranges::find_if(entries, [&](const auto& entry) { return is_character(rules().roster[slot], entry); });
+        if (found != entries.end()) characters[slot] = found->value;
+    }
+    State& state = *state_;
+    state.lobby = std::make_unique<ArenaLobby>(transport.local_slot(), transport.members(), characters, transport.match(), ArenaLobby::Hooks{
+        [&transport](int peer, const LobbyMessage& message) { transport.send_lobby(peer, message); },
+        [&state](Setup& next, unsigned members, const LobbyCharacters& ids) { state.prepare(next, members, ids); },
+        [](const Setup& next) { State::check(next); }});
+    transport.pump();
+    transport.flush();
+    log_event("in the lobby after match " + std::to_string(transport.match()));
+}
+
+void NetworkArena::propose(uint32_t level, const Rules& view) {
+    auto& lobby = *state_->lobby;
+    Setup next;
+    next.level = level;
+    next.rules = rules_from_owner(view, lobby.local(), lobby.members());
+    // The setup screen includes this player's character.
+    const auto& entries = arena_characters();
+    const auto found = std::ranges::find_if(entries, [&](const auto& entry) {
+        return is_character(next.rules.roster[lobby.local()], entry);
+    });
+    if (found != entries.end()) lobby.choose_character(found->value);
+    next.map_plugin = map_plugin_of(level);
+    state_->prepare(next, lobby.members(), lobby.characters());
+    lobby.propose(next, std::chrono::steady_clock::now());
+}
+
+bool NetworkArena::poll_lobby(std::chrono::steady_clock::time_point now) {
+    auto& transport = state_->transport;
+    transport.pump();
+    auto& lobby = *state_->lobby;
+    while (!lobby.started()) {
+        const auto entry = transport.receive_lobby();
+        if (!entry) break;
+        lobby.receive(entry->first, entry->second, now);
+        transport.set_members(lobby.members());
+    }
+    // A match that everyone accepted starts even if a player has just left. The session reports it.
+    if (!lobby.started()) {
+        if (!still_connected()) throw std::runtime_error("The other player left the Arena lobby.");
+        lobby.poll(now);
+    }
+    transport.pump();
+    transport.flush();
+    if (!lobby.started()) return false;
+    state_->setup = *lobby.started();
+    state_->lobby.reset();
+    transport.start_match();
+    state_->make_session();
+    log_event("match " + std::to_string(transport.match()) + " started, loading the map");
+    return true;
+}
+
 void NetworkArena::log_event(std::string_view text) const { state_->log->note(text); }
 
 void NetworkArena::log_desync(const Desync& mismatch) const {
@@ -822,7 +1054,7 @@ void NetworkArena::log_desync(const Desync& mismatch) const {
     const unsigned participants = round().participants;
     std::fprintf(stderr, "arena_desync round=%u tick=%u local=%d peer=%d level=%08x seed=%08x scenario=%08x "
                          "score_limit=%d slots=%02x phase=%s local_hash=%016llx peer_hash=%016llx\n",
-                 mismatch.round, mismatch.tick, state_->session.local_slot(), mismatch.peer, config.level,
+                 mismatch.round, mismatch.tick, state_->session->local_slot(), mismatch.peer, config.level,
                  config.rules.seed.value_or(0), round().scenario, config.rules.score_limit, participants,
                  mismatch.initial ? "initial" : mismatch.final ? "final" : "play",
                  display(mismatch.local.combined()), display(mismatch.remote.combined()));
@@ -833,7 +1065,7 @@ void NetworkArena::log_desync(const Desync& mismatch) const {
                      kHashPartNames[i], local == peer ? "match" : "mismatch", display(local), display(peer));
     }
     const auto bits = [](float value) { return std::bit_cast<uint32_t>(value); };
-    for (const auto& record : state_->session.recent_inputs(mismatch.tick)) {
+    for (const auto& record : state_->session->recent_inputs(mismatch.tick)) {
         for (int slot = 0; slot < kMaxHumans; ++slot) {
             if (!(participants & slot_bit(slot))) continue;
             const auto& input = record.inputs[slot];

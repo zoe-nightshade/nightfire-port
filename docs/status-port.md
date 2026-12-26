@@ -42,6 +42,8 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   Each app checks the shared setup and verifies initial, periodic, and final state hashes.
   The bot component includes inventory, decision timers, pickup targets, and revenge state between lives.
   The objective and world components cover Uplink credit, strike script timing, destructible health, and mounted weapons.
+  Players stay connected between matches: from the lobby (`src/net/arena_lobby.cpp`) any of them can host the next one with
+  other settings (`tools/check_localhost_arena.py --lobby`). The original host keeps relaying.
   Rematches require a verified result and every player's agreement. Protocol deadlines cover startup,
   required input and sends, simulation progress, and checkpoints while the rematch vote stays open.
   Over UDP, inputs travel in unreliable packets that repeat what the peer has not acknowledged. The invitation host

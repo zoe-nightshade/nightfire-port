@@ -40,7 +40,7 @@ struct SetupInput {
 
 }  // namespace
 
-TEST(localhost_arena_results_offer_replay_then_wait_with_main_menu_available) {
+TEST(localhost_arena_results_offer_replay_the_lobby_and_the_main_menu) {
     nf::solo_arena::Round round;
     round.begin(nf::solo_arena::Rules{});
     ArenaResults results;
@@ -54,12 +54,32 @@ TEST(localhost_arena_results_offer_replay_then_wait_with_main_menu_available) {
         keys[nf::key::Return] = true;
         return results.frame(0.016f, input, canvas, default_tokens());
     };
-    results.follow(&round, ArenaResults::Mode::Verifying);
-    CHECK(select() == ArenaResults::Action::MainMenu);
+    const auto step = [&](int key) {
+        keys[key] = true;
+        const auto action = results.frame(0.016f, input, canvas, default_tokens());
+        keys[key] = false;
+        results.frame(0.016f, input, canvas, default_tokens());
+        return action;
+    };
+    // Every online result can go back to the lobby or leave for the main menu.
+    using Mode = ArenaResults::Mode;
+    for (const auto mode : {Mode::Verifying, Mode::WaitingForPeer, Mode::PeerInLobby}) {
+        results.follow(&round, mode);
+        CHECK(select() == ArenaResults::Action::Lobby);
+        results.follow(&round);
+        results.follow(&round, mode);
+        keys[nf::key::Return] = false;
+        results.frame(0.016f, input, canvas, default_tokens());
+        CHECK(step(nf::key::Right) == ArenaResults::Action::None);
+        CHECK(select() == ArenaResults::Action::MainMenu);
+        results.follow(&round);
+    }
     results.follow(&round, ArenaResults::Mode::Connected);
     CHECK(select() == ArenaResults::Action::Replay);
     results.follow(&round, ArenaResults::Mode::WaitingForPeer);
-    CHECK(select() == ArenaResults::Action::MainMenu);
+    keys[nf::key::Return] = false;
+    results.frame(0.016f, input, canvas, default_tokens());
+    CHECK(step(nf::key::Escape) == ArenaResults::Action::Lobby);
     results.follow(&round);
     CHECK(select() == ArenaResults::Action::Replay);
 }
@@ -183,6 +203,47 @@ TEST(arena_setup_ravine_and_back_keep_the_expected_flow) {
     CHECK(ui.press(nf::key::Return).level == 0 && ui.setup.page() == Page::Options);
     ui.press(nf::key::Up);
     CHECK(ui.press(nf::key::Return).level == nf::solo_arena::kRavine);
+}
+
+TEST(arena_setup_for_connected_players_keeps_the_match_and_skips_the_player_count) {
+    using Page = ArenaSetup::Page;
+    ArenaSetup setup;
+    nf::solo_arena::Launch last{0x07000024, {}};
+    last.rules.score_limit = 35;
+    last.rules.roster[2].enabled = true;
+    const auto open = [&](uint32_t level) {
+        last.level = level;
+        setup.open({{0x07000024, L"Skyrail", {}}}, {{0, L"Quick Game", {}}, {1, L"Arena", {}}},
+                   {{0, L"Bond", {}, 0, nf::solo_arena::kPlayerBondSkin}}, {{0, L"Normal", {}}}, {}, last, {}, true, true);
+    };
+    bool keys[256]{};
+    UiInput input{};
+    input.keys = keys;
+    const Canvas canvas = make_canvas(1280, 720);
+    const auto press = [&](int key) {
+        setup.frame(.016f, input, canvas, default_tokens());
+        keys[key] = true;
+        const auto launch = setup.frame(.016f, input, canvas, default_tokens());
+        keys[key] = false;
+        return launch;
+    };
+    open(0x07000024);
+    CHECK(setup.page() == Page::Options);
+    const auto again = press(nf::key::Return);
+    CHECK(again.level == last.level && again.rules.score_limit == 35 && again.rules.human_slots() == 0b0101);
+    // Backing out of every page ends at the map, without a match.
+    open(0x07000024);
+    while (setup.active() && setup.page() != Page::Map) CHECK(press(nf::key::Escape).level == 0);
+    CHECK(setup.active());
+    CHECK(press(nf::key::Escape).level == 0 && !setup.active());
+    // The last map can be gone from the list. The players are still the same.
+    open(0x07000099);
+    CHECK(setup.page() == Page::Map);
+    for (int i = 0; i < 10 && setup.page() != Page::Options; ++i) {
+        if (setup.page() == Page::Handicap) press(nf::key::Down);
+        press(nf::key::Return);
+    }
+    CHECK(press(nf::key::Return).rules.human_slots() == 0b0101);
 }
 
 TEST(arena_setup_online_ravine_starts_without_bots_or_vehicles) {

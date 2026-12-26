@@ -188,6 +188,36 @@ TEST(arena_online_ui_enables_start_after_lobby_readiness) {
     CHECK(press(nf::key::Return) == ArenaOnline::Action::Cancel);
 }
 
+TEST(arena_lobby_page_offers_the_next_match_to_everyone) {
+    using namespace nf::ui;
+    using Action = ArenaOnline::Action;
+    ArenaOnline menu;
+    bool keys[256]{};
+    UiInput input{};
+    input.keys = keys;
+    const Canvas canvas = make_canvas(1280, 720);
+    const auto press = [&](int key) {
+        menu.frame(.016f, input, canvas, default_tokens());
+        keys[key] = true;
+        const auto action = menu.frame(.016f, input, canvas, default_tokens());
+        keys[key] = false;
+        return action;
+    };
+    menu.show(ArenaOnline::Page::Lobby);
+    menu.update_lobby("Player 2 is setting up the next match.", L"", false, false);
+    CHECK(press(nf::key::Return) == Action::None);
+    menu.update_lobby("", L"", true, false);
+    CHECK(press(nf::key::Return) == Action::NextMatch);
+    press(nf::key::Down);
+    CHECK(press(nf::key::Return) == Action::ChangeCharacter);
+    menu.update_lobby("Starting", L"", false, true);
+    CHECK(press(nf::key::Return) == Action::None);
+    // Escape only points at Disconnect.
+    CHECK(press(nf::key::Escape) == Action::None);
+    CHECK(menu.active());
+    CHECK(press(nf::key::Return) == Action::Disconnect);
+}
+
 TEST(arena_port_mapping_failures_keep_the_strongest_evidence) {
     using enum PortMappingFailure;
     // The errors of the playtest: neither request could be sent.
