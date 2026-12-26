@@ -169,18 +169,25 @@ void ArenaSetup::open_character_picker(std::vector<Entry> characters) {
     open_ = !characters_.empty();
 }
 
+bool ArenaSetup::map_has_bots(const Entry& map) { return map.bots && map.id != solo_arena::kRavine; }
+
+bool ArenaSetup::bots_available() const {
+    const auto map = std::find_if(maps_.begin(), maps_.end(), [&](const Entry& e) { return e.id == setup_.level; });
+    return map == maps_.end() || map_has_bots(*map);
+}
+
 std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
     using enum Action;
     const auto& rules = setup_.rules;
-    const bool ravine = setup_.level == solo_arena::kRavine;
+    const bool no_bots = !bots_available();
+    // Online the other players are the opponents, so a plugin map keeps the modes that need one.
+    const bool modes_locked = no_bots && (!online_ || setup_.level == solo_arena::kRavine);
     const std::wstring later = text(PcText::ComingSoon);
     const auto choices = [&](const std::vector<Entry>& entries, Action action, uint32_t allowed) {
         std::vector<Row> list;
         for (const Entry& entry : entries) {
             if (action == Scenario && entry.id == kQuickGame) {
-                const bool available = std::any_of(maps_.begin(), maps_.end(), [](const Entry& map) {
-                    return map.id != solo_arena::kRavine;
-                });
+                const bool available = std::any_of(maps_.begin(), maps_.end(), map_has_bots);
                 list.push_back({entry.title, available ? Scenario : Locked, {}, text(PcText::ArenaQuickRule),
                                 entry.image, entry.id});
                 continue;
@@ -193,11 +200,11 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
                                      entry.id == kAssassinationScenario ||
                                      is_hill_scenario(entry.id));
             const bool character = action == Character || action == BotCharacter;
-            const bool enabled = needs_bots ? !ravine :
+            const bool enabled = needs_bots ? !modes_locked :
                                  action == Map || (character ? entry.skin != 0 : entry.id == allowed);
             list.push_back({entry.title, enabled ? action : Locked,
                             enabled ? L"" : (needs_bots ? text(PcText::ArenaUnavailable) : later),
-                            needs_bots && ravine ? text(PcText::ArenaNoBots) : entry.description, entry.image, entry.id});
+                            needs_bots && modes_locked ? text(PcText::ArenaNoBots) : entry.description, entry.image, entry.id});
         }
         return list;
     };
@@ -233,7 +240,7 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
         case Page::Options: {
             const int count = rules.bot_count();
             const auto bot_count = std::to_wstring(count) + L" / " + std::to_wstring(solo_arena::kMaxBots);
-            const unsigned available = rules.occupied_slots() & (ravine ? solo_arena::kHumanMask : ~0u);
+            const unsigned available = rules.occupied_slots() & (no_bots ? solo_arena::kHumanMask : ~0u);
             const bool competitive = rules.has_opponents(available);
             const bool needs_opponent = rules.team_game() || rules.hill_game() || rules.top_agent() || rules.assassination_game();
             const bool waiting_for_opponent = needs_opponent && !competitive;
@@ -242,10 +249,10 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
             return {{online_ ? L"Open lobby" : text(launch), waiting_for_opponent ? Locked : Start,
                      waiting_for_opponent ? text(PcText::ArenaUnavailable) : L"",
                      waiting_for_opponent ? text(missing_opponent) : L""},
-                    {text(PcText::ArenaBots), ravine ? Locked : Bots, ravine ? L"" : bot_count,
-                     ravine ? text(PcText::ArenaNoBots) : L""},
-                    {text(PcText::ArenaRules), ravine && !online_ ? Locked : Rules,
-                     ravine && !online_ ? L"" : text(rules.top_agent() ? PcText::ArenaLives : PcText::ArenaScoreLimit) +
+                    {text(PcText::ArenaBots), no_bots ? Locked : Bots, no_bots ? L"" : bot_count,
+                     no_bots ? text(PcText::ArenaNoBots) : L""},
+                    {text(PcText::ArenaRules), no_bots && !online_ ? Locked : Rules,
+                     no_bots && !online_ ? L"" : text(rules.top_agent() ? PcText::ArenaLives : PcText::ArenaScoreLimit) +
                                      L"  " + std::to_wstring(rules.top_agent() ? rules.lives : rules.score_limit)},
                     {text(PcText::ArenaPlayerMods), PlayerMods},
                     {text(PcText::ArenaEnvironment), Environment},
@@ -402,7 +409,7 @@ void ArenaSetup::randomize_bots() {
 solo_arena::Launch ArenaSetup::quick_game() {
     std::vector<uint32_t> maps;
     for (const Entry& map : maps_) {
-        if (map.id != solo_arena::kRavine) maps.push_back(map.id);
+        if (map_has_bots(map)) maps.push_back(map.id);
     }
     if (maps.empty()) return {};
     solo_arena::Launch launch{maps[Rand_Rand(uint32_t(maps.size()))], {}};
@@ -523,11 +530,13 @@ solo_arena::Launch ArenaSetup::choose(const Row& row) {
         case Start: {
             close();
             solo_arena::Launch launch = setup_;
-            if (online_ && launch.level == solo_arena::kRavine) {
-                // O bot padrão e os miniveículos não existem em Ravine, e a partida de rede os recusa.
+            if (online_ && !bots_available()) {
+                // O bot padrão não existe num mapa sem navegação, e a partida de rede o recusa.
                 for (int i = 0; i < solo_arena::kMaxBots; ++i) {
                     launch.rules.roster[solo_arena::bot_participant(i)].enabled = false;
                 }
+            }
+            if (online_ && launch.level == solo_arena::kRavine) {
                 launch.rules.mini_vehicles = solo_arena::MiniVehicles::Off;
             }
             return launch;

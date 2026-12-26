@@ -193,6 +193,59 @@ TEST(plugin_map_data_checks) {
     }
 }
 
+// Part 4 replaced with one navigation block that holds the given paths, as {flags, nodes}. No path has links.
+nf::Bytes with_navigation(const nf::Bytes& map, std::initializer_list<std::pair<uint32_t, uint32_t>> paths, uint32_t version = 8) {
+    const auto put = [](nf::Bytes& to, size_t at, uint32_t v) { std::memcpy(to.data() + at, &v, 4); };
+    nf::Bytes nav(0xc);
+    for (const auto& [flags, nodes] : paths) {
+        const size_t at = nav.size();
+        nav.resize(at + 0xac + nodes * ((flags & 1) != 0 ? 0x20 : 0x40) + 4);
+        put(nav, at + 0x80, flags);
+        put(nav, at + 0xa4, nodes);
+    }
+    put(nav, 0, 0x05000000u | uint32_t(nav.size()));
+    put(nav, 4, version);
+    put(nav, 8, uint32_t(paths.size()));
+    size_t start = 32;
+    for (size_t part = 0; part < 4; ++part) start += nf::u32(map, 8 + part * 4);
+    nf::Bytes out(map.begin(), map.begin() + ptrdiff_t(start));
+    out.insert(out.end(), nav.begin(), nav.end());
+    out.insert(out.end(), map.begin() + ptrdiff_t(start + nf::u32(map, 24)), map.end());
+    put(out, 24, uint32_t(nav.size()));
+    return out;
+}
+
+TEST(plugin_map_has_bots_only_with_a_path_they_can_walk) {
+    const nf::Bytes map = fixture_map();
+    const auto bots = [&](std::initializer_list<std::pair<uint32_t, uint32_t>> paths, uint32_t version = 8) {
+        const nf::Bytes data = with_navigation(map, paths, version);
+        nf::check_plugin_map_data(data);
+        return nf::plugin_map_has_bot_paths(data);
+    };
+    CHECK(!bots({}));
+    CHECK(bots({{0, 3}}));
+    CHECK(!bots({{0, 0}}));                          // no nodes
+    CHECK(!bots({{1, 4}}) && !bots({{4, 4}}) && !bots({{8, 4}}));  // boundaries and the paths of other uses
+    CHECK(bots({{1, 4}, {4, 2}, {2, 1}}));           // the ones before it are stepped over
+    CHECK(!bots({{0, 3}}, 7));                       // the game ignores other versions
+    nf::Bytes cut = with_navigation(map, {{1, 4}});
+    size_t nav = 32;
+    for (size_t part = 0; part < 4; ++part) nav += nf::u32(cut, 8 + part * 4);
+    cut[nav + 8] = 2;  // one path more than there is
+    CHECK(!error_of([&] { nf::plugin_map_has_bot_paths(cut); }).empty());
+
+    const fs::path d = fresh_dir("bots");
+    for (const bool with : {true, false}) {
+        const std::string id = with ? "with" : "without";
+        write(d / id / "plugin.json", bytes(manifest(id)));
+        write(d / id / "map.bin", with ? with_navigation(map, {{0, 3}}) : with_navigation(map, {}));
+    }
+    nf::PluginScan scan = nf::scan_plugins(d.wstring());
+    const auto maps = nf::read_plugin_maps(scan);
+    CHECK(maps.size() == 2);
+    for (const auto& m : maps) CHECK(m.bots == (m.plugin.id == "with"));
+}
+
 TEST(plugin_map_levels_and_files) {
     const uint32_t level = nf::plugin_map_level("lisbon");
     CHECK(ResetMap_IsPluginArena(level) && ResetMap_IsMultiplayerArena(level));

@@ -7,6 +7,7 @@
 #include <thread>
 
 #include "app/tcp_arena.h"
+#include "data/plugin_map.h"
 #include "game/menu_tables.h"
 #include "net/arena_session.h"
 #include "platform/arena_wire.h"
@@ -172,6 +173,26 @@ bool choosing(const Player& guest) {
 }
 
 }  // namespace
+
+TEST(arena_lobby_refuses_bots_on_a_plugin_map_without_navigation) {
+    FakeCharacters characters;
+    nf::PluginMap map;
+    map.level = nf::plugin_map_level("no-bots");
+    map.plugin.name = "Quiet";
+    nf::install_plugin_maps({map});
+    Setup setup = match(2);
+    setup.level = map.level;
+    setup.rules.roster[kFirstBot].enabled = true;
+    std::string error;
+    try {
+        NetworkArena(ArenaTransportKind::Enet, true, {nf::TcpEndpoint::kLoopback, 0}, setup,
+                     Compatibility{std::string(64, 'a'), {1, 2}}, kHostCharacter, 0, {});
+    } catch (const std::exception& e) {
+        error = player_text(e);
+    }
+    nf::install_plugin_maps({});
+    CHECK(error == "The Quiet map does not support bots. Turn them off and host again.");
+}
 
 TEST(arena_lobby_frees_the_slot_of_a_seated_guest_who_leaves) {
     InvitationLobby lobby(4);

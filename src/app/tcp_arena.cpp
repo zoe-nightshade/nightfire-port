@@ -86,6 +86,10 @@ void validate_setup(const Setup& setup) {
         throw std::runtime_error("Ravine does not support mini-vehicles.");
     }
     if (setup.level == kRavine && bots) throw std::runtime_error("Ravine does not support Arena bots.");
+    // MP_Start would leave the bots out, and the match would stop because its roster is incomplete.
+    if (const PluginMap* map = find_plugin_map(setup.level); map != nullptr && !map->bots && bots) {
+        throw std::runtime_error("The " + map->plugin.name + " map does not support bots. Turn them off and host again.");
+    }
     for (int slot = 0; slot < kMaxHumans; ++slot) {
         if (rules.occupied(slot) && !rules.human_controls[slot]) {
             throw std::runtime_error("Missing shared Arena player controls.");
@@ -98,6 +102,17 @@ MapPlugin map_plugin_of(uint32_t level) {
     const PluginMap* map = find_plugin_map(level);
     if (map == nullptr) throw std::runtime_error("The plugin of this map is not installed.");
     return {map->plugin.name, map->plugin.version_number, plugin_map_hash(*map)};
+}
+
+// For the log: a report about a match that failed needs to say what was being played.
+std::string setup_text(const Setup& setup) {
+    char match[80];
+    std::snprintf(match, sizeof(match), ", scenario %08x, %d players, bots: %d", setup.rules.scenario,
+                  std::popcount(setup.rules.human_slots()), setup.rules.bot_count());
+    char level[16];
+    std::snprintf(level, sizeof(level), "map %08x", setup.level);
+    const MapPlugin& plugin = setup.map_plugin;
+    return level + (plugin.name.empty() ? "" : " (" + plugin.name + " " + plugin_version_text(plugin.version) + ")") + match;
 }
 
 // The guest needs the host's exact map: any difference puts the players out of sync.
@@ -248,6 +263,7 @@ public:
     Setup host(Setup selected, const Compatibility& identity, uint32_t choice, const ArenaConnectOptions& online) {
         validate_setup(selected);
         selected.map_plugin = map_plugin_of(selected.level);
+        online.log->note(setup_text(selected));
         local_ = kDefaultHuman;
         slots_ = selected.rules.human_slots();
         set_character(selected.rules.roster[local_], get_character(choice));
@@ -469,6 +485,7 @@ public:
         Setup setup;
         try {
             setup = decode_setup(packet);
+            log.note(setup_text(setup));
             validate_setup(setup);
             check_map_plugin(setup);
             slots_ = setup.rules.human_slots();

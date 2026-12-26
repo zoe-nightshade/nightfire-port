@@ -652,7 +652,8 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   START), and with `[ui] launcher = 0` the game started directly unless Shift was held.
 - Maps from plugins (2026-12-25; docs/plugins.md): packages or folders in the plugins folder, checked at start, listed with
   the disc's arenas and built in memory from the disc's kit level. Online, the guest must have the host's exact map data.
-  The former built-in map is the Lisbon plugin. The Windows build has not been compiled with it yet.
+  The former built-in map is the Lisbon plugin. The Windows build has not been compiled with it yet. A map without bot
+  navigation has no bots in the menu or in the lobby (2026-12-26): the default bot used to stop its online matches.
 - Weapon sets from plugins (2026-12-26; docs/plugins.md, "Weapon sets"): a named choice of five weapons in the Arena's
   weapon set list. It plays as a custom set, so online only the host needs the plugin.
 - Launcher PLUGINS section (2026-12-25; docs/platform.md, "The PLUGINS section"): the installed maps, the folder picker and

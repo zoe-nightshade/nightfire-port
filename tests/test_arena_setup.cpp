@@ -13,9 +13,16 @@ struct SetupInput {
     Canvas canvas = make_canvas(1280, 720);
     ArenaSetup setup;
 
-    explicit SetupInput(bool online = false) {
+    static ArenaSetup::Entry ravine() { return {nf::solo_arena::kRavine, L"Ravine", {}}; }
+    static ArenaSetup::Entry plugin_without_bots() {
+        ArenaSetup::Entry map{0x0700d70f, L"Plugin", {}};
+        map.bots = false;
+        return map;
+    }
+
+    explicit SetupInput(bool online = false, ArenaSetup::Entry second_map = ravine()) {
         input.keys = keys;
-        setup.open({{0x07000024, L"Skyrail", {}}, {nf::solo_arena::kRavine, L"Ravine", {}}},
+        setup.open({{0x07000024, L"Skyrail", {}}, std::move(second_map)},
                    {{0, L"Quick Game", {}}, {1, L"Arena", {}}, {0x20000002, L"Team Arena", {}}, {0x20000004, L"Capture the Flag", {}},
                     {nf::solo_arena::kKingOfTheHillScenario, L"King of the Hill", {}},
                     {nf::solo_arena::kTeamKingOfTheHillScenario, L"Team King of the Hill", {}},
@@ -217,6 +224,45 @@ TEST(arena_setup_online_ravine_starts_without_bots_or_vehicles) {
         CHECK(launch.rules.mini_vehicles ==
               (ravine ? nf::solo_arena::MiniVehicles::Off : nf::solo_arena::MiniVehicles::Tanks));
         CHECK(launch.rules.human_slots() == (nf::solo_arena::slot_bit(0) | nf::solo_arena::slot_bit(2)));
+    }
+}
+
+TEST(arena_setup_online_plugin_map_without_navigation_has_no_bots) {
+    using Page = ArenaSetup::Page;
+    SetupInput ui(true, SetupInput::plugin_without_bots());
+    ui.press(nf::key::Return);  // Two players.
+    ui.press(nf::key::Down);
+    for (int page = 0; page < 3; ++page) ui.press(nf::key::Return);  // Map, Arena, character.
+    ui.press(nf::key::Down);
+    ui.press(nf::key::Return);
+    CHECK(ui.setup.page() == Page::Options);
+    ui.press(nf::key::Down);
+    CHECK(ui.press(nf::key::Return).level == 0 && ui.setup.page() == Page::Options);  // Bots are locked.
+    for (int row = 0; row < 3; ++row) ui.press(nf::key::Down);
+    ui.press(nf::key::Return);
+    CHECK(ui.setup.page() == Page::Environment);
+    for (int row = 0; row < 4; ++row) ui.press(nf::key::Down);
+    ui.press(nf::key::Right);  // Tanks: only Ravine refuses them.
+    ui.press(nf::key::Escape);
+    for (int row = 0; row < 4; ++row) ui.press(nf::key::Up);
+    const auto launch = ui.press(nf::key::Return);
+    CHECK(launch.level == 0x0700d70f && launch.rules.bot_count() == 0);
+    CHECK(launch.rules.human_slots() == (nf::solo_arena::slot_bit(0) | nf::solo_arena::slot_bit(2)));
+    CHECK(launch.rules.mini_vehicles == nf::solo_arena::MiniVehicles::Tanks);
+}
+
+// The modes need an opponent: a bot alone, another player online.
+TEST(arena_setup_plugin_map_without_navigation_locks_the_modes_only_offline) {
+    using Page = ArenaSetup::Page;
+    for (const bool online : {false, true}) {
+        SetupInput ui(online, SetupInput::plugin_without_bots());
+        ui.press(nf::key::Return);
+        ui.press(nf::key::Down);
+        ui.press(nf::key::Return);
+        CHECK(ui.setup.page() == Page::Scenario);
+        ui.press(nf::key::Down);  // Team Arena.
+        ui.press(nf::key::Return);
+        CHECK(ui.setup.page() == (online ? Page::Team : Page::Scenario));
     }
 }
 

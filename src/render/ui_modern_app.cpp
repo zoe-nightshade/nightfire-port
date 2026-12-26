@@ -392,6 +392,7 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
             if (const auto counts = arena_pickup_counts_.find(row.level); counts != arena_pickup_counts_.end()) {
                 arena.pickup_counts = counts->second;
             }
+            if (const PluginMap* map = find_plugin_map(row.level)) arena.bots = map->bots;
             maps.push_back(std::move(arena));
         }
         for (const auto& row : arena_scenarios()) {
