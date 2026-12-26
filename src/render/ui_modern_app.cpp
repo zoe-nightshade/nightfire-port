@@ -332,7 +332,40 @@ ui::ArenaResults::Action ModernUiApp::take_arena_result_action() {
 
 void ModernUiApp::open_arena_leave() { arena_leave_requested_ = true; }
 
-bool ModernUiApp::take_arena_leave() { return std::exchange(arena_leave_confirmed_, false); }
+ModernUiApp::Leave ModernUiApp::take_arena_leave() { return std::exchange(arena_leave_choice_, Leave::None); }
+
+void ModernUiApp::open_arena_lobby() {
+    close_arena_lobby();
+    arena_lobby_ = true;
+}
+
+void ModernUiApp::close_arena_lobby() {
+    if (!arena_lobby_) return;
+    arena_lobby_ = lobby_claimed_ = lobby_setup_ = lobby_character_ = online_setup_ = open_arena_setup_ = false;
+    lobby_view_ = {};
+    online_request_ = {};
+    arena_.close();
+    finish_arena_online();
+}
+
+void ModernUiApp::update_arena_lobby(ArenaLobbyView view) {
+    lobby_view_ = std::move(view);
+    // Someone else was faster, or the match starts without waiting for this screen.
+    if (!lobby_view_.is_owner && !lobby_view_.can_set_up) lobby_claimed_ = false;
+    if (lobby_setup_ && !lobby_view_.is_owner) arena_.close();
+    if (lobby_character_ && lobby_view_.starting) arena_.close();
+    if (arena_online_.page() != ui::ArenaOnline::Page::Lobby) return;
+    std::wstring details;
+    for (int i = 0; i < int(lobby_view_.present.size()); ++i) {
+        if (!lobby_view_.present[i]) continue;
+        if (!details.empty()) details += L"  ·  ";
+        const auto character = std::ranges::find(arena_characters(), lobby_view_.characters[i], &ArenaMenuChoice::value);
+        details += std::to_wstring(i + 1) + L". " +
+                   (character != arena_characters().end() ? arena_label(character->name_label) : std::wstring(L"Player"));
+        if (i == lobby_view_.local) details += L" (you)";
+    }
+    arena_online_.update_lobby(lobby_view_.status, std::move(details), lobby_view_.can_set_up && !lobby_claimed_, lobby_view_.starting);
+}
 
 bool ModernUiApp::active() const {
     return arena_.active() || arena_online_.active() || arena_results_active() || arena_leave_active() || pause_.active() || fail_.active() ||
@@ -384,8 +417,18 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
     if (arena_results_mode == ui::ArenaResults::Mode::Solo || solo_arena::finished()) arena_leave_ = {};
     const bool resume_arena = arena_setup_resume_.level != 0 && s.page == kMmFeMain;
     if (Menu_PortTakeArenaPickerRequest()) arena_online_.show(ui::ArenaOnline::Page::Entry);
+    if (arena_lobby_ && s.page == kMmFeMain && front_.active() && !front_.closing() && !arena_online_.active() && !arena_.active()) {
+        lobby_setup_ = lobby_character_ = online_setup_ = false;  // closed by update_arena_lobby()
+        Menu_PortOpenArenaPicker();
+        arena_online_.show(ui::ArenaOnline::Page::Lobby);
+    }
+    if (arena_lobby_active() && lobby_view_.is_owner && std::exchange(lobby_claimed_, false)) {
+        arena_setup_resume_ = lobby_view_.last;
+        lobby_setup_ = online_setup_ = open_arena_setup_ = true;
+        arena_online_.show(ui::ArenaOnline::Page::Closed);
+    }
     if (std::exchange(open_arena_setup_, false) || resume_arena) {
-        if (resume_arena) online_setup_ = false;
+        if (resume_arena && !lobby_setup_) online_setup_ = false;
         std::vector<ui::ArenaSetup::Entry> maps, scenarios;
         for (const auto& row : arena_entries_) {
             auto arena = arena_entry(row.level, row.name_label, row.description_label, row.image);
@@ -450,7 +493,7 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
             arena_entry(2, 0x1b2, 0x1000031, 0),
         };
         arena_.open(std::move(maps), std::move(scenarios), character_entries(), std::move(weapon_sets),
-                    std::move(respawn_choices), std::exchange(arena_setup_resume_, {}), std::move(preview), online_setup_);
+                    std::move(respawn_choices), std::exchange(arena_setup_resume_, {}), std::move(preview), online_setup_, lobby_setup_);
         if (!arena_.active()) Menu_PortCloseArenaPicker();
     }
     if (!active() && !open_arena_leave) {
@@ -479,14 +522,14 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
         if (open_arena_leave) {
             const auto text = [](PcText label) { return ui::widen(PcText_Utf8(label)); };
             arena_leave_.show(text(PcText::ArenaLeaveTitle), text(PcText::ArenaLeaveBody),
-                              {text(PcText::ArenaMainMenu), text(PcText::MdCancel)}, 1, frame);
+                              {text(PcText::ArenaLobby), text(PcText::ArenaDisconnect), text(PcText::MdCancel)}, 2, frame);
             arena_leave_nav_.reset();
         }
         auto& nav = arena_leave_nav_;
         nav.read(ui_in, cv, dt, tokens_, true);
         int focus = arena_leave_.focus;
-        if (nav.fire(ui::Nav::Left)) focus = 0;
-        if (nav.fire(ui::Nav::Right)) focus = 1;
+        if (nav.fire(ui::Nav::Left)) focus = std::max(0, focus - 1);
+        if (nav.fire(ui::Nav::Right)) focus = std::min(2, focus + 1);
         const int hit = nav.inside ? arena_leave_.hit(nav.mx, nav.my) : -1;
         if (hit >= 0 && (nav.moved || nav.pressed)) focus = hit;
         if (focus != arena_leave_.focus) {
@@ -496,7 +539,7 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
         }
         const bool cancel = nav.fire(ui::Nav::Back) || nav.back || nav.fire(ui::Nav::Start);
         if (cancel || nav.fire(ui::Nav::Select) || (hit >= 0 && nav.pressed)) {
-            arena_leave_confirmed_ = !cancel && focus == 0;
+            arena_leave_choice_ = cancel || focus == 2 ? Leave::None : focus == 0 ? Leave::Lobby : Leave::Disconnect;
             arena_leave_ = {};
         } else {
             arena_leave_.update(dt);
@@ -550,7 +593,25 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
             case Action::Start:
                 online_request_ = {.action = action};
                 break;
+            case Action::NextMatch:
+                lobby_claimed_ = true;
+                online_request_ = {.action = action};
+                break;
+            case Action::ChangeCharacter: {
+                auto characters = character_entries();
+                std::erase_if(characters, [](const auto& character) { return character.skin == 0; });
+                if (characters.empty()) break;
+                lobby_character_ = true;
+                arena_.open_character_picker(std::move(characters));
+                arena_online_.show(Page::Closed);
+                break;
+            }
+            case Action::Disconnect:
+                online_request_ = {.action = action};
+                break;
             case Action::Character:
+            case Action::Propose:
+            case Action::GiveUp:
             case Action::None:
                 break;
         }
@@ -573,7 +634,20 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
         if (!arena_.active()) {
             using Page = ui::ArenaOnline::Page;
             using Action = ui::ArenaOnline::Action;
-            if (std::exchange(online_character_, false)) {
+            if (std::exchange(lobby_character_, false)) {
+                if (const auto character = arena_.character_choice()) {
+                    online_request_ = {.action = Action::Character, .character = *character};
+                }
+                arena_online_.show(Page::Lobby);
+            } else if (std::exchange(lobby_setup_, false)) {
+                online_setup_ = false;
+                if (chosen_arena_.level != 0) {
+                    online_request_ = {.action = Action::Propose, .launch = std::exchange(chosen_arena_, {})};
+                } else {
+                    online_request_ = {.action = Action::GiveUp};
+                }
+                arena_online_.show(Page::Lobby);
+            } else if (std::exchange(online_character_, false)) {
                 if (const auto character = arena_.character_choice()) {
                     online_request_ = {.action = Action::Character, .character = *character};
                     arena_online_.show(Page::Joining);

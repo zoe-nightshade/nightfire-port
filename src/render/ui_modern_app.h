@@ -14,6 +14,7 @@
 // arte do título (desfocada nos menus pelo Renderer::blur_background), o véu, o logotipo, a imagem da missão e as
 // imagens do dossiê (psi_2d_texture_slot dá o índice de Tex e o tamanho de cada textura), e o resto. QUIT GAME pede para o main sair (take_quit).
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -51,6 +52,18 @@ struct ArenaOnlineRequest {
     solo_arena::Launch launch;
     uint32_t character = 0;
     std::string code;
+};
+
+// The lobby between two online matches (net/arena_lobby.h), as the menu shows it.
+struct ArenaLobbyView {
+    std::string status;
+    std::array<uint32_t, solo_arena::kMaxHumans> characters{};  // IDs, in join order
+    std::array<bool, solo_arena::kMaxHumans> present{};
+    int local = 0;            // in join order
+    bool can_set_up = false;  // nobody is setting up the next match
+    bool is_owner = false;    // this player is
+    bool starting = false;
+    solo_arena::Launch last;  // what the setup screen starts from, with this player in slot 0
 };
 
 class ModernUiApp {
@@ -95,10 +108,19 @@ public:
     void update_arena_return(std::string code, bool accepts) { arena_online_.set_return(std::move(code), accepts); }
     bool choose_arena_online_character();
     void finish_arena_online(std::string error = {});
+    // The lobby opens over the main menu once that has loaded. It stays until close_arena_lobby().
+    void open_arena_lobby();
+    void close_arena_lobby();
+    void update_arena_lobby(ArenaLobbyView view);
+    bool arena_lobby_active() const { return arena_lobby_ && arena_online_.page() == ui::ArenaOnline::Page::Lobby; }
+    const std::string& arena_online_status() const { return arena_online_.status(); }
+    int arena_results_focus() const { return arena_results_.focus(); }
+    bool arena_setup_active() const { return arena_.active(); }
     bool arena_results_active() const { return arena_results_.active(); }
     bool arena_leave_active() const { return arena_leave_.open; }
     void open_arena_leave();
-    bool take_arena_leave();
+    enum class Leave { None, Lobby, Disconnect };
+    Leave take_arena_leave();
     void arena_end_notice(PcText reason) { arena_end_notice_ = reason; }
     ui::ArenaResults::Action take_arena_result_action();
     void resume_arena_setup(solo_arena::Launch launch) { arena_setup_resume_ = launch; }
@@ -133,11 +155,16 @@ private:
     bool open_arena_setup_ = false;
     bool online_setup_ = false;
     bool online_character_ = false;
+    bool arena_lobby_ = false;
+    bool lobby_claimed_ = false;    // chose Host Next Match: the setup opens when the host agrees
+    bool lobby_setup_ = false;      // the setup screen is for the next match
+    bool lobby_character_ = false;  // the character screen came from the lobby
+    ArenaLobbyView lobby_view_;
     ui::ArenaResults arena_results_;
     ui::Dialog arena_leave_;
     ui::NavState arena_leave_nav_;
     bool arena_leave_requested_ = false;
-    bool arena_leave_confirmed_ = false;
+    Leave arena_leave_choice_ = Leave::None;
     std::optional<PcText> arena_end_notice_;
     ui::ArenaResults::Action arena_result_action_ = ui::ArenaResults::Action::None;
     solo_arena::Launch arena_setup_resume_;

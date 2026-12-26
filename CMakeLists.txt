@@ -490,7 +490,7 @@ set(NF_APP_SOURCES
     src/render/setup_app.cpp
 )
 add_library(nf_arena_net STATIC src/net/arena_assets.cpp src/net/arena_protocol.cpp src/net/arena_session.cpp
-    src/net/arena_invite.cpp src/net/arena_stun.cpp src/net/arena_connect_status.cpp)
+    src/net/arena_lobby.cpp src/net/arena_invite.cpp src/net/arena_stun.cpp src/net/arena_connect_status.cpp)
 target_include_directories(nf_arena_net PUBLIC src)
 target_link_libraries(nf_arena_net PRIVATE nf_platform)
 target_compile_options(nf_arena_net PRIVATE ${NF_OPTIONS})
@@ -736,6 +736,7 @@ add_executable(nf_tests
     tests/test_menu.cpp
     tests/test_input.cpp
     tests/test_arena_session.cpp
+    tests/test_arena_next_match.cpp
     tests/test_arena_online.cpp
     tests/test_pc_options.cpp
     tests/test_ui_hd.cpp

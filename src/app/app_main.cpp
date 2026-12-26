@@ -202,6 +202,7 @@
 #include <cstring>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -382,6 +383,7 @@ struct Options {
     bool arena_test_final_desync = false;
     bool arena_test_render_stall = false;
     bool arena_test_look = false;
+    bool arena_test_lobby = false;  // --arena-test-duel: continue through the lobby instead of a rematch
     ArenaStartupTest arena_startup_test = ArenaStartupTest::None;
     unsigned arena_delay_ms = 0;
     int arena_score_limit = nf::solo_arena::kScoreLimit;
@@ -1006,6 +1008,7 @@ Options parse_args(int argc, wchar_t** argv) {
         else if (a == L"--arena-test-final-desync") o.arena_test_final_desync = true;
         else if (a == L"--arena-test-render-stall") o.arena_test_render_stall = true;
         else if (a == L"--arena-test-look") o.arena_test_look = true;
+        else if (a == L"--arena-test-lobby") o.arena_test_lobby = true;
         else if (a == L"--arena-test-startup") {
             const auto test = next();
             if (test == L"slow") o.arena_startup_test = ArenaStartupTest::SlowLoad;
@@ -3087,6 +3090,16 @@ int nf_app_main(int argc, wchar_t** argv) {
         std::optional<PcText> desync_notice;
         bool injected_desync = false;
         bool network_arena_pause_down = false;
+        int lobby_test_stage = 0;  // --arena-test-lobby
+        uint32_t lobby_test_first_tick = 0;
+        std::deque<int> lobby_test_keys;
+        std::chrono::steady_clock::time_point lobby_test_at{};
+        std::chrono::steady_clock::time_point lobby_test_release{};
+        int lobby_test_frames = 0;
+        int lobby_test_release_frames = 0;
+        // The last match this player tried to start from the lobby, for another try after a refusal.
+        uint32_t arena_next_level = 0;
+        nf::solo_arena::Rules arena_next_rules;
         std::chrono::steady_clock::time_point localhost_result_at{};
         const auto log_arena_diagnostics = [&](const char* status) {
             if (!arena_diagnostics) return;
@@ -3158,6 +3171,7 @@ int nf_app_main(int argc, wchar_t** argv) {
         };
         const auto leave_network_arena = [&](std::optional<PcText> notice) {
             stop_network_arena_round();
+            modern.close_arena_lobby();
             release_network_arena();
             nf::solo_arena::set_local_human(nf::solo_arena::kDefaultHuman);
             window.release_mouse();
@@ -3168,6 +3182,50 @@ int nf_app_main(int argc, wchar_t** argv) {
             request_level(size_t(front - levels.begin()), 1);
             start_pending_level();
         };
+        // The next match of the players who are still connected starts from the lobby, over the main menu.
+        const bool arena_lobby_available = modern.available() && d3d9 == nullptr && (!test_localhost || opt.arena_test_lobby);
+        const auto enter_arena_lobby = [&](nf::arena_net::LeaveReason reason, std::string notice) {
+            if (!arena_lobby_available || !network_arena->still_connected()) return false;
+            const auto front = std::find(levels.begin(), levels.end(), "07000048");
+            if (front == levels.end()) return false;
+            stop_network_arena_round();
+            try {
+                network_arena->enter_lobby(reason);
+            } catch (const std::runtime_error& error) {
+                std::fprintf(stderr, "%s\n", error.what());
+                return false;
+            }
+            if (test_localhost) {
+                std::printf("localhost_lobby round=%u notice=%s\n", localhost_round, notice.c_str());
+            }
+            network_arena->lobby().set_notice(std::move(notice));
+            nf::solo_arena::set_local_human(nf::solo_arena::kDefaultHuman);
+            window.release_mouse();
+            modern.open_arena_lobby();
+            GameState.menu_page = kMmFeMain;
+            request_level(size_t(front - levels.begin()), 1);
+            start_pending_level();
+            return true;
+        };
+        // Follows a player who left the match for the lobby.
+        const auto follow_to_arena_lobby = [&] {
+            using enum nf::arena_net::LeaveReason;
+            const auto reason = network_arena->peer_leave_reason().value_or(Quit);
+            if (reason == Desync && network_arena_started) {
+                // This side has not compared the state in which the other one found the mismatch.
+                for (const auto& line : arena_states.lines(localhost_round, network_arena->session().verified_through())) {
+                    std::fputs(line.c_str(), stderr);
+                }
+            }
+            const char* notice = reason == PlayerLeft ? "A player left the match." :
+                                 reason == Desync ? PcText_Get(PcText::ArenaDesync) :
+                                 reason == Error ? "The match ended because of a problem on another computer." :
+                                 nf::solo_arena::finished() ? "" : "A player ended the match.";
+            return enter_arena_lobby(reason, notice);
+        };
+        const auto leave_arena_match = [&](nf::arena_net::LeaveReason reason, PcText notice) {
+            if (!enter_arena_lobby(reason, PcText_Get(notice))) leave_network_arena(notice);
+        };
         const auto recover_arena_connection = [&](const std::runtime_error& error) {
             std::fprintf(stderr, "%s\n", error.what());
             if (network_arena_started && !network_arena->session().final_verified()) {
@@ -3176,9 +3234,62 @@ int nf_app_main(int argc, wchar_t** argv) {
                     std::fputs(line.c_str(), stderr);
                 }
             }
+            // The match is over, but whoever is still connected can play another.
+            if (!network_arena->in_lobby()) {
+                if (network_arena->lobby_call() != nf::solo_arena::LobbyCall::None && follow_to_arena_lobby()) return;
+                const unsigned players = std::popcount(network_arena->rules().human_slots());
+                if (network_arena->still_connected()) {
+                    const bool left = std::popcount(network_arena->connected_slots()) < int(players);
+                    using enum nf::arena_net::LeaveReason;
+                    if (enter_arena_lobby(left ? PlayerLeft : Error, left ? "A player left the match." : error.what())) return;
+                }
+            }
             const bool unverified_result = network_arena && nf::solo_arena::finished() &&
                                            !network_arena->session().final_verified();
             leave_network_arena(unverified_result ? PcText::ArenaUnverifiedResult : PcText::ArenaConnectionLost);
+        };
+
+        const auto find_arena_level = [&](uint32_t level) {
+            char hash[9];
+            std::snprintf(hash, sizeof(hash), "%08x", level);
+            return std::find(levels.begin(), levels.end(), hash);
+        };
+        const auto load_network_arena = [&](auto level) {
+            nf::solo_arena::set_local_human(network_arena->session().local_slot());
+            network_arena_pause_down = false;
+            request_level(size_t(level - levels.begin()), 1, true, network_arena->rules());
+            start_pending_level();
+        };
+        const auto update_arena_lobby = [&] {
+            auto& lobby = network_arena->lobby();
+            nf::ArenaLobbyView view;
+            for (int i = 0; i < nf::solo_arena::kMaxHumans; ++i) {
+                const int slot = nf::solo_arena::kTcpArenaSlots[i];
+                view.present[i] = (lobby.members() & nf::solo_arena::slot_bit(slot)) != 0;
+                view.characters[i] = lobby.characters()[slot];
+                if (slot == lobby.local()) view.local = i;
+            }
+            const int owner = lobby.owner();
+            view.starting = lobby.starting();
+            view.is_owner = owner == lobby.local();
+            view.can_set_up = owner == nf::solo_arena::kNoAgent && !view.starting;
+            view.last = {arena_next_level ? arena_next_level : network_arena->setup().level,
+                         nf::arena_net::rules_as_owner(arena_next_level ? arena_next_rules : network_arena->rules(),
+                                                       lobby.local(), lobby.members())};
+            const auto& characters = nf::arena_characters();
+            const auto character = std::ranges::find(characters, lobby.characters()[lobby.local()], &nf::ArenaMenuChoice::value);
+            if (character != characters.end()) {
+                auto& player = view.last.rules.roster[nf::solo_arena::kDefaultHuman];
+                player.skin = character->skin;
+                player.name_label = character->name_label;
+            }
+            const auto player = [](int slot) { return "Player " + std::to_string(nf::arena_net::player_number(slot)); };
+            view.status = view.starting ? "Starting the match. Waiting for every player." :
+                          lobby.claiming() ? "Asking the other players." :
+                          owner != nf::solo_arena::kNoAgent && !view.is_owner ? player(owner) + " is setting up the next match." :
+                          !lobby.notice().empty() ? lobby.notice() :
+                          "You are still connected. Any player can host the next match.";
+            modern.update_arena_lobby(std::move(view));
         };
 
         while (window.pump()) {
@@ -3224,39 +3335,53 @@ int nf_app_main(int argc, wchar_t** argv) {
                             arena.reset();
                         }));
                     } else {
-                        char hash[9];
-                        std::snprintf(hash, sizeof(hash), "%08x", connected->setup().level);
-                        const auto level = std::find(levels.begin(), levels.end(), hash);
+                        const auto level = find_arena_level(connected->setup().level);
                         if (level == levels.end()) throw std::runtime_error("The host's map is unavailable on this disc.");
                         network_arena = std::move(connected);
-                        nf::solo_arena::set_local_human(network_arena->session().local_slot());
                         localhost_round = 0;
-                        network_arena_pause_down = false;
                         modern.finish_arena_online();
-                        request_level(size_t(level - levels.begin()), 1, true, network_arena->rules());
-                        start_pending_level();
+                        load_network_arena(level);
                     }
                 } catch (const std::exception& error) {
                     if (!cancelled) modern.finish_arena_online(nf::arena_net::player_text(error));
                 }
                 online_job.reset();
             }
-            auto* arena_session = network_arena ? &network_arena->session() : nullptr;
+            if (network_arena && network_arena->in_lobby()) {
+                try {
+                    if (network_arena->poll_lobby(now)) {
+                        const auto level = find_arena_level(network_arena->setup().level);
+                        if (level == levels.end()) throw std::runtime_error("The next Arena map is unavailable on this disc.");
+                        arena_next_level = 0;
+                        modern.close_arena_lobby();
+                        load_network_arena(level);
+                    } else {
+                        update_arena_lobby();
+                    }
+                } catch (const std::runtime_error& error) {
+                    std::fprintf(stderr, "%s\n", error.what());
+                    leave_network_arena(PcText::ArenaConnectionLost);
+                    continue;
+                }
+            }
+            const bool in_arena_match = network_arena && !network_arena->in_lobby();
+            auto* arena_session = in_arena_match ? &network_arena->session() : nullptr;
             // A carga roda um tick antes da partida: sem isto ele leria o mouse e as teclas desta máquina, e cada
             // lado começaria num estado diferente.
-            if (network_arena && !network_arena_started) {
+            if (in_arena_match && !network_arena_started) {
                 Input_SetTickSource([](uint32_t, TickInputs&) {});
                 arena_input_held = true;
             } else if (std::exchange(arena_input_held, false) && !network_arena_started) {
                 Input_SetTickSource(nullptr);
             }
-            if (network_arena && !network_arena_started) {
+            if (in_arena_match && !network_arena_started) {
                 try {
                     network_arena->pump_loading();
                 } catch (const std::runtime_error& error) {
                     recover_arena_connection(error);
                     continue;
                 }
+                if (network_arena->lobby_call() != nf::solo_arena::LobbyCall::None && follow_to_arena_lobby()) continue;
             }
             if (test_localhost && !network_arena && loaded && GameState.level_file == 0x07000048 &&
                 modern.front().active() && GameState.ticks - loaded_frame >= 30) {
@@ -3269,7 +3394,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                 std::printf("localhost_main_menu rounds=%u\n", localhost_round);
                 break;
             }
-            if (arena_session && !network_arena_started && loaded && GameFlow_GetState() == GF_WAIT_START) {
+            if (arena_session && !network_arena_started && loaded && pending_level == SIZE_MAX && GameFlow_GetState() == GF_WAIT_START) {
                 if (!nf::solo_arena::active() ||
                     nf::solo_arena::round().participants != network_arena->rules().occupied_slots()) {
                     recover_arena_connection(std::runtime_error("The Arena map could not load the requested roster."));
@@ -3331,7 +3456,14 @@ int nf_app_main(int argc, wchar_t** argv) {
                 }, [](uint32_t tick) { return g_arena_session->ready(tick); });
                 ++localhost_round;
                 network_arena->log_event("round " + std::to_string(localhost_round) + " started");
-                if (test_localhost) {
+                lobby_test_first_tick = first_tick;
+                if (opt.arena_test_lobby) {
+                    const auto& setup = network_arena->setup();
+                    std::printf("localhost_match round=%u level=%08x score_limit=%d seed=%08x slots=%02x delay=%u\n", localhost_round,
+                                setup.level, setup.rules.score_limit, setup.rules.seed.value_or(0), setup.rules.human_slots(),
+                                setup.input_delay_ticks);
+                }
+                if (network_arena->setup().test_duel) {
                     const auto& rules = nf::solo_arena::rules();
                     localhost_duel.emplace(first_tick, test_players, rules.bot_count());
                     std::printf("localhost_round %u\n", localhost_round);
@@ -3363,8 +3495,14 @@ int nf_app_main(int argc, wchar_t** argv) {
                         std::fputs(line.c_str(), stderr);
                     }
                     desync_notice = mismatch->initial ? PcText::ArenaInitialMismatch : PcText::ArenaDesync;
-                    leave_network_arena(desync_notice);
+                    leave_arena_match(nf::arena_net::LeaveReason::Desync, *desync_notice);
                     continue;
+                }
+                // The results stay up until this player is needed, unless they wait for something that will not come.
+                if (const auto call = network_arena->lobby_call(); call != nf::solo_arena::LobbyCall::None) {
+                    const bool reading_results = nf::solo_arena::finished() && arena_session->final_verified() &&
+                                                 !arena_session->rematch_pending();
+                    if ((!reading_results || call == nf::solo_arena::LobbyCall::Needed) && follow_to_arena_lobby()) continue;
                 }
                 if (const auto verified = arena_session->verified_through();
                     test_localhost && verified && verified != logged_checkpoint) {
@@ -3639,11 +3777,64 @@ int nf_app_main(int argc, wchar_t** argv) {
                 const int local = arena_session->local_slot();
                 // Over a slow link the result can be verified after the delay. Repeat the press so the menu sees one.
                 const bool press = arena_session->final_verified() && (elapsed / 200ms) % 2 == 0;
-                if (localhost_round == 1) {
+                if (opt.arena_test_lobby) {
+                    // The lobby script below takes over.
+                } else if (localhost_round == 1) {
                     const auto delay = opt.arena_host ? 250ms : 850ms;
                     g_psi_keyboard_mouse.down[key::Return] = press && elapsed >= delay && !arena_session->rematch_pending();
                 } else if (local == test_exit_slot) {
-                    g_psi_keyboard_mouse.down[key::Escape] = press && elapsed >= 400ms;
+                    g_psi_keyboard_mouse.down[modern.arena_results_focus() == 2 ? key::Return : key::Right] = press && elapsed >= 400ms;
+                }
+            }
+            // --arena-test-lobby: the guest goes to the lobby after the duel and hosts a match with another score
+            // limit, the host quits that one and hosts the third, and the guest disconnects from it.
+            if (opt.arena_test_lobby && test_localhost) {
+                using namespace std::chrono_literals;
+                constexpr auto kKeyTime = 100ms;
+                const auto played = [&](unsigned round) {
+                    return network_arena_started && localhost_round == round && GameState.frame >= lobby_test_first_tick + 150;
+                };
+                const auto open_lobby = [&] { return modern.arena_lobby_active() && network_arena->lobby().owner() == nf::solo_arena::kNoAgent; };
+                const auto play = [&](bool when, std::initializer_list<int> keys) {
+                    if (!when) return;
+                    lobby_test_keys = keys;
+                    lobby_test_at = now + 300ms;
+                    lobby_test_frames = 0;
+                    ++lobby_test_stage;
+                };
+                if (lobby_test_keys.empty()) {
+                    const bool result = network_arena_started && nf::solo_arena::finished() && arena_session->final_verified();
+                    if (!opt.arena_host) {
+                        switch (lobby_test_stage) {
+                            case 0: play(result && localhost_round == 1, {key::Right, key::Return}); break;
+                            case 1: play(open_lobby(), {key::Return}); break;
+                            case 2: play(modern.arena_setup_active(), {key::Down, key::Down, key::Return, key::Right, key::Escape,
+                                                                       key::Up, key::Up, key::Return}); break;
+                            case 3: play(played(3), {key::Escape, key::Left, key::Return}); break;
+                            default: break;
+                        }
+                    } else {
+                        switch (lobby_test_stage) {
+                            case 0: play(played(2), {key::Escape, key::Left, key::Left, key::Return}); break;
+                            case 1: play(open_lobby(), {key::Return}); break;
+                            case 2: play(modern.arena_setup_active(), {key::Return}); break;
+                            default: break;
+                        }
+                    }
+                } else if (now >= lobby_test_at) {
+                    // Both the time and the frames: a slow frame must not hide a whole press or release.
+                    constexpr int kKeyFrames = 3;
+                    const bool pressing = lobby_test_frames < kKeyFrames || now < lobby_test_at + kKeyTime;
+                    if (pressing) {
+                        g_psi_keyboard_mouse.down[lobby_test_keys.front()] = true;
+                        ++lobby_test_frames;
+                        lobby_test_release = now;
+                        lobby_test_release_frames = 0;
+                    } else if (++lobby_test_release_frames >= kKeyFrames && now >= lobby_test_release + kKeyTime) {
+                        lobby_test_keys.pop_front();
+                        lobby_test_at = now;
+                        lobby_test_frames = 0;
+                    }
                 }
             }
             if (network_arena_started) {
@@ -3701,13 +3892,19 @@ int nf_app_main(int argc, wchar_t** argv) {
                 auto result_mode = ArenaResultMode::Solo;
                 if (arena_session) {
                     result_mode = !arena_session->final_verified() ? ArenaResultMode::Verifying :
+                                  network_arena->lobby_call() != nf::solo_arena::LobbyCall::None ? ArenaResultMode::PeerInLobby :
                                   arena_session->rematch_pending() ? ArenaResultMode::WaitingForPeer : ArenaResultMode::Connected;
                 }
                 modern.frame(ui_dt, mi, video.live().menu_style == nf::MenuStyle::Modern,
                              d3d9 == nullptr && (!network_arena || network_arena_started), result_mode);
                 using ArenaResultAction = nf::ui::ArenaResults::Action;
                 const auto result_action = modern.take_arena_result_action();
-                if (network_arena && (modern.take_arena_leave() || result_action == ArenaResultAction::MainMenu)) {
+                const auto leave = modern.take_arena_leave();
+                if (in_arena_match && (leave == ModernUiApp::Leave::Lobby || result_action == ArenaResultAction::Lobby)) {
+                    if (!enter_arena_lobby(nf::arena_net::LeaveReason::Quit, {})) leave_network_arena(PcText::ArenaConnectionLost);
+                    continue;
+                }
+                if (in_arena_match && (leave == ModernUiApp::Leave::Disconnect || result_action == ArenaResultAction::MainMenu)) {
                     leave_network_arena(std::nullopt);
                     continue;
                 }
@@ -3730,7 +3927,28 @@ int nf_app_main(int argc, wchar_t** argv) {
                 }
                 using OnlineAction = nf::ui::ArenaOnline::Action;
                 auto online_request = modern.take_online_request();
-                if (online_request.action == OnlineAction::Paste) {
+                if (network_arena && network_arena->in_lobby()) {
+                    auto& lobby = network_arena->lobby();
+                    if (online_request.action == OnlineAction::Disconnect) {
+                        leave_network_arena(std::nullopt);
+                        continue;
+                    }
+                    if (online_request.action == OnlineAction::NextMatch) lobby.claim();
+                    else if (online_request.action == OnlineAction::GiveUp) lobby.release();
+                    else if (online_request.action == OnlineAction::Character) lobby.choose_character(online_request.character);
+                    else if (online_request.action == OnlineAction::Propose) {
+                        auto& launch = online_request.launch;
+                        launch.rules.seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count());
+                        arena_next_level = launch.level;
+                        arena_next_rules = nf::arena_net::rules_from_owner(launch.rules, lobby.local(), lobby.members());
+                        try {
+                            network_arena->propose(launch.level, launch.rules);
+                        } catch (const std::runtime_error& error) {
+                            lobby.release();
+                            lobby.set_notice(error.what());
+                        }
+                    }
+                } else if (online_request.action == OnlineAction::Paste) {
                     modern.paste_arena_invitation(window.clipboard_text());
                 } else if (online_request.action == OnlineAction::PasteReturn) {
                     if (online_job) online_job->submit_return_code(window.clipboard_text());

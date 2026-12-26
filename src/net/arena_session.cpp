@@ -48,9 +48,11 @@ static_assert(kMaxInputDelayTicks < ArenaSession::kMaxInputLeadTicks &&
 }  // namespace
 
 ArenaSession::ArenaSession(ArenaTransport& transport, int local_slot, unsigned human_slots,
-                           uint32_t input_delay_ticks, std::chrono::milliseconds test_send_delay)
+                           uint32_t input_delay_ticks, std::chrono::milliseconds test_send_delay,
+                           uint32_t previous_round)
     : transport_(transport), local_slot_(local_slot), remote_slots_(human_slots & ~slot_bit(local_slot)),
-      input_delay_ticks_(input_delay_ticks), test_send_delay_(test_send_delay) {
+      input_delay_ticks_(input_delay_ticks), test_send_delay_(test_send_delay),
+      previous_round_(previous_round), round_(previous_round) {
     if (!human_slot(local_slot) || !(human_slots & slot_bit(local_slot)) || (human_slots & ~kHumanMask) ||
         remote_slots_ == 0) {
         throw std::runtime_error("Invalid Arena session roster.");
@@ -59,7 +61,7 @@ ArenaSession::ArenaSession(ArenaTransport& transport, int local_slot, unsigned h
 }
 
 void ArenaSession::start(uint32_t first_tick, const solo_arena::SimulationHashes& initial, Time now) {
-    if (round_ != 0 && !rematch_ready()) throw std::runtime_error("The Arena rematch has not been agreed.");
+    if (started() && !rematch_ready()) throw std::runtime_error("The Arena rematch has not been agreed.");
     ++round_;
     first_ = next_play_ = first_tick;
     next_local_ = first_tick + input_delay_ticks_;
@@ -398,7 +400,7 @@ void ArenaSession::flush(Time now) {
 }
 
 void ArenaSession::poll(Time now) {
-    if (round_ == 0 || desync_) return;
+    if (!started() || desync_) return;
     if (last_poll_ && now - *last_poll_ >= kFreeze) discard_leads(std::max(leads_valid_at_, now + kFreezeSettle));
     last_poll_ = now;
     transport_.pump();
@@ -450,7 +452,7 @@ void ArenaSession::check_progress(Time now) {
             if (now - *pending.reported_at >= (initial ? kLoadTimeout : kProgressTimeout)) {
                 if (initial) {
                     if (pending.sent != remote_slots_) throw std::runtime_error("Timed out sending the initial Arena state.");
-                    if (round_ > 1) throw std::runtime_error("Timed out loading the Arena rematch and verifying its initial state.");
+                    if (round_ > previous_round_ + 1) throw std::runtime_error("Timed out loading the Arena rematch and verifying its initial state.");
                     throw std::runtime_error("Timed out waiting for the other player to load Arena and verify its initial state.");
                 }
                 if (pending.tick == final_tick_) throw std::runtime_error("Timed out verifying the final Arena result.");
@@ -579,7 +581,7 @@ void ArenaSession::verify_checkpoints(Time now) {
 }
 
 bool ArenaSession::should_hash(uint32_t tick) const {
-    return round_ != 0 && !final_tick_ && tick == next_hash_ && tick + 1 == next_play_;
+    return started() && !final_tick_ && tick == next_hash_ && tick + 1 == next_play_;
 }
 
 void ArenaSession::report_hash(uint32_t tick, const solo_arena::SimulationHashes& hashes, Time now) {

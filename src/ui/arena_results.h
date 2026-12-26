@@ -7,8 +7,9 @@ namespace nf::ui {
 
 class ArenaResults {
 public:
-    enum class Action { None, Replay, MatchOptions, MainMenu };
-    enum class Mode { Solo, Connected, Verifying, WaitingForPeer };
+    enum class Action { None, Replay, MatchOptions, MainMenu, Lobby };
+    // PeerInLobby: another player went back to the lobby, so there is no rematch.
+    enum class Mode { Solo, Connected, Verifying, WaitingForPeer, PeerInLobby };
 
     void follow(const solo_arena::Round* round, Mode mode = Mode::Solo);
     Action frame(float dt, const UiInput& input, const Canvas& canvas, const Tokens& tokens);

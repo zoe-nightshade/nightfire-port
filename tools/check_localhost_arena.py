@@ -101,7 +101,7 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
              desync: str | None, startup: str | None, players: int, characters: list[int],
              fps: list[int] | None, render_stall: bool, input_delay_ticks: int | None,
              look_preview: str | None, bots: int, mode: str, vehicles: str, transport: str, invite: bool, natpmp_test: bool,
-             link: list[float] | None = None, link_seed: int = 1, late: str | None = None) -> None:
+             link: list[float] | None = None, link_seed: int = 1, late: str | None = None, lobby: bool = False) -> None:
     bind_address = str(address) if address else "127.0.0.1"
     socket_type = socket.SOCK_DGRAM if transport == "enet" else socket.SOCK_STREAM
     with socket.socket(socket.AF_INET, socket_type) as listener:
@@ -127,6 +127,9 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
                             "--width", str(720 + 80 * number), "--fov", str(66 + 6 * number)]))
     for (_, args), character in zip(peers, characters):
         args.extend(["--arena-character", str(character)])
+    if lobby:
+        for _, args in peers:
+            args.append("--arena-test-lobby")
     if fps:
         for (_, args), cap in zip(peers, fps):
             args.extend(["--fps-cap", str(cap)])
@@ -265,6 +268,35 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
             natpmp.close()
 
     print(f"Ran {players} instances using {bind_address}:{port}")
+
+
+def verify_lobby(logs: Path) -> None:
+    """The duel, a match hosted by the guest and one hosted by the host, all over one connection."""
+    runs = [(logs / f"{name}.log").read_text(errors="replace") for name in ("host", "guest")]
+    matches = [re.findall(r"^localhost_match round=(\d+) (level=\S+ score_limit=(\d+) seed=(\S+) slots=05 delay=\d+)$", run, re.MULTILINE)
+               for run in runs]
+    if matches[0] != matches[1] or [match[0] for match in matches[0]] != ["1", "2", "3"]:
+        raise RuntimeError(f"The peers did not play the same three matches: {matches}")
+    limits = [int(match[2]) for match in matches[0]]
+    if limits[1] != limits[0] + 1 or limits[2] != limits[1]:
+        raise RuntimeError(f"The guest's change to the score limit was not kept: {limits}")
+    if len({match[3] for match in matches[0]}) != 3:
+        raise RuntimeError("The matches reused a seed")
+    for run in runs:
+        lobbies = re.findall(r"^localhost_lobby round=(\d+)", run, re.MULTILINE)
+        if lobbies != ["1", "2"]:
+            raise RuntimeError(f"Expected a lobby after the first two matches, got {lobbies}")
+        for number in ("1", "2", "3"):
+            verified = re.findall(rf"^localhost_verified round={number} tick=\d+", run, re.MULTILINE)
+            if len(verified) < 4:
+                raise RuntimeError(f"Match {number} was not verified while it was played")
+        if "arena_desync round=" in run or "localhost_main_menu rounds=3" not in run:
+            raise RuntimeError("The matches did not end in the main menu without a desync")
+        if re.search(r"connected to the host|a guest connected", run[run.index("localhost_match round=1"):]):
+            raise RuntimeError("The players connected again after the first match")
+    if "localhost_final_verified round=1" not in runs[0] or "A player ended the match." not in runs[1]:
+        raise RuntimeError("The players did not leave the matches as scripted")
+    print("Three matches over one connection: the duel, one the guest hosted with a new score limit, and one the host hosted.")
 
 
 def verify_desync(runs: list[str], phase: str) -> None:
@@ -573,6 +605,7 @@ def main() -> None:
     parser.add_argument("--compare-only", action="store_true", help="Compare existing host.log and guest.log")
     fault = parser.add_mutually_exclusive_group()
     fault.add_argument("--desync", action="store_true", help="Verify detection of a deliberate guest-side state change")
+    fault.add_argument("--lobby", action="store_true", help="Play two more matches from the lobby instead of a rematch, each hosted by another player")
     fault.add_argument("--final-desync", action="store_true", help="Inject a guest-side state change on the final tick")
     parser.add_argument("--transport", choices=("tcp", "enet"), default="tcp")
     parser.add_argument("--invite", action="store_true", help="Join with the same-computer invitation and exercise a local fake STUN server")
@@ -600,6 +633,8 @@ def main() -> None:
         parser.error("--link simulates a loopback ENet connection")
     if not 0 <= args.delay_ms <= 500:
         parser.error("--delay-ms must be between 0 and 500")
+    if args.lobby and (args.players != 2 or args.mode != "arena" or args.bots or args.vehicles != "off" or args.compare_only):
+        parser.error("--lobby uses a two-player Arena duel")
     desync = "final" if args.final_desync else ("play" if args.desync else None)
     if args.final_desync and (args.mode != "arena" or args.bots or args.vehicles != "off"):
         parser.error("The final mismatch fixture uses a standard Arena duel")
@@ -633,7 +668,7 @@ def main() -> None:
             run_duel(args.app_executable.resolve(), args.disc.resolve(), logs, args.delay_ms, args.address,
                      desync, args.startup, args.players, characters, args.fps, args.render_stall, args.input_delay_ticks,
                      args.look_preview, args.bots, args.mode, args.vehicles, args.transport, args.invite, args.fake_natpmp,
-                     args.link, args.link_seed, args.late)
+                     args.link, args.link_seed, args.late, args.lobby)
         if args.late:
             waited = {}
             for name in ("host", "guest"):
@@ -642,6 +677,9 @@ def main() -> None:
             print(f"First round loading waits in ticks: {waited}")
             if waited[args.late] >= waited["guest" if args.late == "host" else "host"]:
                 raise RuntimeError(f"The {args.late} did not finish loading last")
+        if args.lobby:
+            verify_lobby(logs)
+            return
         verify_logs(logs, args.delay_ms, desync, args.startup, args.players, characters, args.fps, args.render_stall,
                     args.input_delay_ticks, args.diagnostics or not args.compare_only, args.look_preview, args.bots, args.mode, args.vehicles,
                     current_run=not args.compare_only)

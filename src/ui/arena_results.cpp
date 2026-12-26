@@ -11,9 +11,20 @@
 namespace nf::ui {
 namespace {
 
-constexpr std::array kActions{ArenaResults::Action::Replay, ArenaResults::Action::MatchOptions,
-                               ArenaResults::Action::MainMenu};
-constexpr std::array kLabels{PcText::ArenaReplay, PcText::ArenaOptions, PcText::ArenaMainMenu};
+// Online players are numbered in the order they joined, as in the lobby.
+int join_number(int slot) {
+    const auto& slots = solo_arena::kNetworkHumanSlots;
+    return int(std::ranges::find(slots, slot) - slots.begin()) + 1;
+}
+
+PcText label(ArenaResults::Action action) {
+    switch (action) {
+        case ArenaResults::Action::Replay: return PcText::ArenaReplay;
+        case ArenaResults::Action::MatchOptions: return PcText::ArenaOptions;
+        case ArenaResults::Action::Lobby: return PcText::ArenaLobby;
+        default: return PcText::ArenaMainMenu;
+    }
+}
 
 std::wstring text(PcText label) { return widen(PcText_Utf8(label)); }
 
@@ -53,13 +64,13 @@ void ArenaResults::follow(const solo_arena::Round* round, Mode mode) {
 }
 
 int ArenaResults::button_count() const {
-    if (mode_ == Mode::Verifying || mode_ == Mode::WaitingForPeer) return 1;
-    return mode_ == Mode::Connected ? 2 : int(kActions.size());
+    return mode_ == Mode::Solo || mode_ == Mode::Connected ? 3 : 2;
 }
 
 ArenaResults::Action ArenaResults::action_at(int index) const {
-    if (button_count() == 1 || (mode_ == Mode::Connected && index == 1)) return Action::MainMenu;
-    return kActions[index];
+    if (index == button_count() - 1) return Action::MainMenu;
+    if (mode_ == Mode::Solo) return index == 0 ? Action::Replay : Action::MatchOptions;
+    return mode_ == Mode::Connected && index == 0 ? Action::Replay : Action::Lobby;
 }
 
 Rect ArenaResults::button(const Canvas& canvas, int index) const {
@@ -75,7 +86,7 @@ ArenaResults::Action ArenaResults::frame(float dt, const UiInput& input, const C
     nav_.read(input, canvas, dt, tokens, true);
     if (nav_.fire(Nav::Back) || nav_.back) {
         dismissed_ = true;
-        return mode_ == Mode::Solo ? Action::MatchOptions : Action::MainMenu;
+        return mode_ == Mode::Solo ? Action::MatchOptions : Action::Lobby;
     }
     if (nav_.fire(Nav::Left)) focus_ = std::max(0, focus_ - 1);
     if (nav_.fire(Nav::Right)) focus_ = std::min(button_count() - 1, focus_ + 1);
@@ -158,7 +169,7 @@ void ArenaResults::draw(DrawList& list, const Frame& frame) const {
         const bool bot = round.kind(slot) == ParticipantKind::Bot;
         const std::wstring controller = slot == local_human() ? text(PcText::ArenaYou) :
                                         bot ? L"Bot " + std::to_wstring(bot_index(slot) + 1) :
-                                              text(PcText::ArenaPlayer) + L" " + std::to_wstring(slot + 1);
+                                              text(PcText::ArenaPlayer) + L" " + std::to_wstring(join_number(slot));
         std::wstring name = widen(agent_name(slot)) + L" (" + controller + L")";
         if (round.team_game()) name += L" · " + widen(team_name(round.teams[slot]));
         draw_hairline(list, frame, left, right, y, 0.7f);
@@ -168,8 +179,9 @@ void ArenaResults::draw(DrawList& list, const Frame& frame) const {
         if (objective) cell(points_x, right, y, std::to_wstring(round.standing_score(slot)), tk.type.label, color,
                             Align::Centre, row_height);
     }
-    if (mode_ == Mode::WaitingForPeer) {
-        list.text({left, 747.0f, right, 798.0f}, text(PcText::ArenaWaitingForRematch), tk.type.body,
+    if (mode_ == Mode::WaitingForPeer || mode_ == Mode::PeerInLobby) {
+        const auto note = mode_ == Mode::PeerInLobby ? PcText::ArenaPeerInLobby : PcText::ArenaWaitingForRematch;
+        list.text({left, 747.0f, right, 798.0f}, text(note), tk.type.body,
                   tk.color.text_2, Align::Centre);
     }
     for (int i = 0; i < button_count(); ++i) {
@@ -177,8 +189,8 @@ void ArenaResults::draw(DrawList& list, const Frame& frame) const {
         const bool focused = i == focus_;
         list.fill(row, tk.color.accent.with_alpha(focused ? 0.25f : 0.07f), 4.0f);
         list.stroke(row, focused ? tk.color.accent : tk.color.hairline_2, 1.0f, 4.0f);
-        const std::wstring label = text(action_at(i) == Action::MainMenu ? PcText::ArenaMainMenu : kLabels[i]);
-        list.text(row, label, fit_style(frame, label, tk.type.label, row.w() - 14.0f, 17.0f),
+        const std::wstring name = text(label(action_at(i)));
+        list.text(row, name, fit_style(frame, name, tk.type.label, row.w() - 14.0f, 17.0f),
                   focused ? tk.color.accent_hi : tk.color.text, Align::Centre);
     }
 }

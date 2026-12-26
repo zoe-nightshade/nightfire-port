@@ -25,7 +25,7 @@ Rect button_rect(const Rect& panel, int index, size_t count) {
 void ArenaOnline::show(Page page) {
     page_ = page;
     focus_ = 0;
-    ready_ = paste_down_ = accepts_return_ = returning_ = false;
+    ready_ = paste_down_ = accepts_return_ = returning_ = can_set_up_ = starting_ = false;
     return_code_.clear();
     if (page == Page::Closed || page == Page::Entry) code_.clear();
     status_.clear();
@@ -57,6 +57,13 @@ void ArenaOnline::set_return(std::string code, bool accepts) {
     returning_ |= !return_code_.empty();
 }
 
+void ArenaOnline::update_lobby(std::string status, std::wstring details, bool can_set_up, bool starting) {
+    status_ = std::move(status);
+    details_ = std::move(details);
+    can_set_up_ = can_set_up;
+    starting_ = starting;
+}
+
 std::vector<ArenaOnline::Button> ArenaOnline::buttons() const {
     switch (page_) {
         case Page::Entry:
@@ -75,6 +82,9 @@ std::vector<ArenaOnline::Button> ArenaOnline::buttons() const {
                 return {{L"Copy Return Code", Action::CopyReturn, !return_code_.empty()}, {L"Cancel", Action::Cancel}};
             }
             return {{L"Cancel", Action::Cancel}};
+        case Page::Lobby:
+            return {{L"Host Next Match", Action::NextMatch, can_set_up_ && !starting_},
+                    {L"Change Character", Action::ChangeCharacter, !starting_}, {L"Disconnect", Action::Disconnect}};
         case Page::Error:
             return {{L"Back", Action::Back}};
         case Page::Closed:
@@ -87,6 +97,11 @@ ArenaOnline::Action ArenaOnline::frame(float dt, const UiInput& input, const Can
     if (!active()) return Action::None;
     nav_.read(input, canvas, dt, tokens, true);
     if (nav_.fire(Nav::Back) || nav_.back) {
+        // Leaving the others takes a deliberate choice.
+        if (page_ == Page::Lobby) {
+            focus_ = int(buttons().size()) - 1;
+            return Action::None;
+        }
         return page_ == Page::Hosting || page_ == Page::Joining ? Action::Cancel : Action::Back;
     }
     const auto* keys = input.keys;
@@ -117,6 +132,7 @@ void ArenaOnline::draw(DrawList& list, const Frame& frame) const {
     const float right = box.x1 - 38;
     const std::wstring title = page_ == Page::Entry ? L"Multiplayer" :
                                page_ == Page::Hosting ? L"Host Online Game" : page_ == Page::Error ? L"Connection" :
+                               page_ == Page::Lobby ? L"Lobby" :
                                L"Join Online Game";
     list.text({left, 185, right, 275}, title, fit_style(frame, title, tk.type.page_title, right - left, 34), tk.color.text);
     if (!details_.empty()) {
