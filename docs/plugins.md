@@ -90,16 +90,16 @@ name and description.
 {
   "format": 1,
   "type": "weapon-set",
-  "id": "sharpshooter",
-  "name": "Sharpshooter",
+  "id": "special-ops",
+  "name": "Special Ops",
   "version": "1.0.0",
-  "description": "Sniper rifles and heavy pistols.",
+  "description": "State of the Art without the satchel charges and tripbombs.",
   "weapon-set": {
-    "starting": "wolfram-p2k",
-    "common": "raptor-magnum",
-    "standard": "winter-covert-sniper",
-    "specialist": "winter-tactical-sniper",
-    "signature": "golden-gun"
+    "starting": "aims-20",
+    "common": "sg5-commando",
+    "standard": "phoenix-samurai",
+    "specialist": "militek-mgl",
+    "signature": "at-420-sentinel"
   }
 }
 ```
