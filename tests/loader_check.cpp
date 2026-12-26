@@ -36,6 +36,7 @@
 #include "data/map_item.h"
 #include "data/pack_images.h"
 #include "data/plugin_map.h"
+#include "data/plugin_weapon_set.h"
 #include "platform/os.h"
 #include "data/texture_pack.h"
 #include "engine/sound.h"
@@ -2780,6 +2781,7 @@ int main_body(int argc, char** argv) {
             nf::PluginScan scan = nf::scan_plugins(nf::os::from_utf8(i + 1 < argc ? argv[++i] : ""));
             nf::install_plugin_maps(nf::read_plugin_maps(scan));
             for (const auto& map : nf::plugin_maps()) std::printf("plugin %08x %s\n", map.level, map.plugin.name.c_str());
+            for (const auto& set : nf::read_plugin_weapon_sets(scan)) std::printf("plugin conjunto %s\n", set.plugin.name.c_str());
             for (const auto& p : scan.problems) std::printf("plugin com problema: %s\n", p.reason.c_str());
         } else if (a == "--arena-participants") {
             arena_participants = true;
@@ -3543,6 +3545,34 @@ int main_body(int argc, char** argv) {
         std::printf("\nroda de armas: %d classes com imagem, nomes batem %d de %d, imagens no 07000048 %zu de %d (%d "
                     "quadradas)%s%s",
                     classes, named, classes, found.size(), n, square, bad.empty() ? "" : "; nomes sem par:", bad.c_str());
+    }
+    // Só do port: os nomes das armas dos plugins (data/plugin_weapon_set.h) contra as armas que o disco deixa num conjunto.
+    if (SelLang == TXTLANG_USA && Bank != nullptr) {
+        const auto slug = [](const char* s) {
+            std::string out;
+            for (; s != nullptr && *s != 0; ++s) {
+                const unsigned char ch = static_cast<unsigned char>(*s);
+                if (std::isalnum(ch) != 0) out.push_back(char(std::tolower(ch)));
+                else if (!out.empty() && out.back() != '-') out.push_back('-');
+            }
+            while (!out.empty() && out.back() == '-') out.pop_back();
+            return out;
+        };
+        const auto list = nf::plugin_weapons();
+        int allowed = 0;
+        std::string bad;
+        for (int c = 1; c < kWeaponSlots; ++c) {
+            const bool on_disc = Pickup_CanCustomizeWeapon(c, 1);
+            const auto w = std::find_if(list.begin(), list.end(), [c](const auto& x) { return x.klass == c; });
+            allowed += on_disc;
+            const std::string name = on_disc ? slug(Txt_BindLabel(weapon_def(c)->name_label, 0)) : "";
+            if (on_disc == (w != list.end()) && (!on_disc || (w->starting == Pickup_CanCustomizeWeapon(c, 0) && w->name.starts_with(name)))) continue;
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), " %02x \"%s\"", c, name.c_str());
+            bad += buf;
+        }
+        std::printf("\narmas dos plugins: %zu nomes para %d armas do disco%s%s", list.size(), allowed, bad.empty() ? "" : "; ERRO:", bad.c_str());
+        failures += !bad.empty();
     }
     std::printf("\n%d fases carregadas pelo carregador original, %d com diferenças\n", levels, failures);
     psiFileShutdown();

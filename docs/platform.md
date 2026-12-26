@@ -131,14 +131,14 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   mostrar mudou | disco` and `tela_entrada motivo monitor modos`. Tests: `tests/test_launcher.cpp`, the disc rows in
   `tests/test_disc.cpp`.
   The PLUGINS section (docs/plugins.md) exists only when the host gives `SetupOptions::scan_plugins`. Its row shows the
-  number of maps, in gold with the number of problems when there are any; the description names the folder, then lists
+  number of plugins, in gold with the number of problems when there are any; the description names the folder, then lists
   problems and plugins, each list cut with "and N more" to fit the panel. Selecting the row opens the system folder picker
   (`FilePicker` with `FilePickerMode::Folder`); it works without a disc. While a folder is chosen, a "Use the default
   folder" row below it clears the choice. The scan runs on a worker thread at open and after each folder change
   ("Scanning…"); a result for a folder that is no longer the chosen one is dropped, and `run_setup` returns only after the
   running scan ends. The choice is in `LauncherSettings::plugins_folder` (empty: the default), so only PLAY stores it, as
   `[plugins] folder`; empty removes the key. Captures: `--setup-pick` also answers the folder picker, the script's clock
-  waits for the scan, and the `configuracao` line ends with `| plugins mapas problemas procurando pasta escolhida`.
+  waits for the scan, and the `configuracao` line ends with `| plugins total problemas procurando pasta escolhida`.
 - Release zip (`tools/make_release.py`): x86 `nightfire.exe` + `nightfire.pdb` (the default), x64 as `nightfire64.exe` +
   `nightfire64.pdb` (CMake names the x64 PDB so; experimental in the readme), `msvcp140.dll` + `vcruntime140.dll` (x86 is
   `/MD`; x64 is `/MT`), the tracked `hd_ui` files, `tools/release/README.txt` and `LICENSES.txt`; it refuses game files

@@ -619,6 +619,67 @@ TEST(custom_weapon_set_edits_each_slot_and_commits_the_draft_only_on_confirm) {
     CHECK(launch.rules.custom_weapons == expected);
 }
 
+TEST(plugin_weapon_set_plays_as_a_custom_set_and_keeps_the_players_own) {
+    using namespace nf::key;
+    using namespace nf::solo_arena;
+    const CustomWeaponSet own{6, 28, 30, 25, 44}, plugin{2, 66, 66, 66, 42};
+    // Browsing (the full-screen page) and the plain list, which has no Custom set.
+    for (const bool browse : {true, false}) {
+        const auto open = [&](SetupInput& ui, Launch resume) {
+            std::vector<ArenaSetup::Entry> sets{{0, L"Normal", {}}, {kRandomPickupSet, L"Random", {}},
+                                                {kCustomPickupSet + 1, L"Gold rush", L"Golden Guns everywhere."}};
+            sets.back().weapons = plugin;
+            ArenaSetup::WeaponPreview preview;
+            if (browse) {
+                sets.push_back({kCustomPickupSet, L"Custom", {}});
+                preview.sets.resize(sets.size());
+                preview.sets[2][1] = {L"Golden Gun", 7, 66, true};
+                preview.catalog = {{L"Wolfram P2K", 3, 6, true}};
+                preview.saved = own;
+            }
+            ui.setup.open({{0x07000024, L"Skyrail", {}}}, {{kArenaScenario, L"Arena", {}}}, {}, std::move(sets), {},
+                          std::move(resume), std::move(preview));
+            for (int row = 0; row < 3; ++row) ui.press(Down);
+            ui.press(Return);
+            ui.press(Down);
+        };
+        const auto drawn = [](SetupInput& ui, const wchar_t* text) {
+            const auto tokens = default_tokens();
+            DrawList list;
+            ui.setup.draw(list, Frame{tokens, ui.canvas, estimate_width});
+            return list.find_text(text);
+        };
+        SetupInput ui;
+        open(ui, {.level = 0x07000024});
+        if (browse) {
+            ui.press(Return);
+            ui.press(Right);
+            ui.press(Right);
+            CHECK(drawn(ui, L"Gold rush") && drawn(ui, L"Golden Guns everywhere.") && drawn(ui, L"Golden Gun"));
+            ui.press(Return);
+        } else {
+            ui.press(Right);
+            ui.press(Right);
+        }
+        CHECK(drawn(ui, L"Gold rush"));
+        CHECK(!ui.setup.take_custom_set().has_value());  // the player's saved set is not replaced
+        if (browse) {
+            ui.press(Return);
+            ui.press(Right);  // Custom still holds the player's own weapons
+            CHECK(drawn(ui, L"Wolfram P2K") && !drawn(ui, L"Golden Gun"));
+            ui.press(Escape);
+        }
+        ui.press(Escape);
+        for (int row = 0; row < 3; ++row) ui.press(Up);
+        const Launch launch = ui.press(Return);
+        CHECK(launch.rules.weapon_set == kCustomPickupSet && launch.rules.custom_weapons == plugin);
+
+        SetupInput again;  // back from the match, the plugin's set is still the chosen one
+        open(again, launch);
+        CHECK(drawn(again, L"Gold rush"));
+    }
+}
+
 TEST(quick_game_starts_timed_arena_with_three_bots_on_a_supported_map) {
     using namespace nf::key;
     using namespace nf::solo_arena;

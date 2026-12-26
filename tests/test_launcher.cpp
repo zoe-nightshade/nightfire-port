@@ -405,14 +405,14 @@ TEST(launcher_plugins_row_and_default_folder) {
     v.plugins.folder = L"/default/plugins";
     h.s.set_view(v);
     CHECK(h.s.value_text(Row::Plugins) == L"None");
-    v.plugins.maps = 1;
+    v.plugins.count = 1;
     v.plugins.names = {L"Lisbon 1.0.0"};
     h.s.set_view(v);
-    CHECK(h.s.value_text(Row::Plugins) == L"1 map");
-    v.plugins.maps = 2;
+    CHECK(h.s.value_text(Row::Plugins) == L"1 plugin");
+    v.plugins.count = 2;
     v.plugins.problems = {L"broken.nfplugin: the manifest is missing."};
     h.s.set_view(v);
-    CHECK(h.s.value_text(Row::Plugins) == L"2 maps · 1 problem");
+    CHECK(h.s.value_text(Row::Plugins) == L"2 plugins · 1 problem");
     h.go_to(Row::Plugins);
     h.run(nf::ui::Nav::Select);
     CHECK(h.s.take_request().action == nf::ui::SetupAction::BrowsePlugins);
@@ -453,7 +453,7 @@ TEST(launcher_plugins_description_fits) {
     nf::ui::SetupView v = ready_view();
     v.plugins_available = true;
     v.plugins.folder = L"/Users/someone/plugins";
-    v.plugins.maps = 40;
+    v.plugins.count = 40;
     for (int i = 0; i < 40; ++i) v.plugins.names.push_back(L"Map" + std::to_wstring(i) + L" 1.0.0");
     for (int i = 0; i < 12; ++i) {
         v.plugins.problems.push_back(L"a-very-long-package-name-without-any-space-in-it-at-all-" + std::to_wstring(i) +

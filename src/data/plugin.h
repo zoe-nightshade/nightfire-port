@@ -1,6 +1,6 @@
 #pragma once
 // Plugins: content added by files in a folder (docs/plugins.md). This part knows the packages and the manifest, and nothing
-// about what each type of plugin adds (data/plugin_map.h has the maps). Port only.
+// about what each type of plugin adds (data/plugin_map.h has the maps, data/plugin_weapon_set.h the weapon sets). Port only.
 
 #include <memory>
 #include <string>
@@ -21,6 +21,10 @@ public:
 };
 std::shared_ptr<const PluginFiles> open_plugin_folder(const std::wstring& path);
 std::shared_ptr<const PluginFiles> open_plugin_package(const std::wstring& path);
+
+// The types this version knows. A scan reports a plugin of any other type.
+inline constexpr const char* kPluginTypeMap = "map";
+inline constexpr const char* kPluginTypeWeaponSet = "weapon-set";
 
 struct Plugin {
     std::wstring path;

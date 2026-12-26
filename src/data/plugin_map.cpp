@@ -305,8 +305,8 @@ void check_plugin_map_data(ByteView data) {
 std::vector<PluginMap> read_plugin_maps(PluginScan& scan) {
     std::vector<PluginMap> maps;
     for (const Plugin& p : scan.plugins) {
+        if (p.type != kPluginTypeMap) continue;
         try {
-            if (p.type != "map") throw FormatError("this version of the game does not know the plugin type \"" + p.type + "\"");
             PluginMap map = read_map(p);
             const auto same = std::find_if(maps.begin(), maps.end(), [&](const PluginMap& m) { return m.level == map.level; });
             if (same != maps.end()) throw FormatError("its id clashes with the id of " + same->plugin.name + "; one of them must change");

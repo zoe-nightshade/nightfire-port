@@ -15,6 +15,7 @@
 #include "data/files_bin.h"
 #include "data/level_pak.h"
 #include "data/plugin_map.h"
+#include "data/plugin_weapon_set.h"
 #include "data/pack_images.h"
 #include "engine/menu_frontend.h"
 #include "engine/menu_modern.h"
@@ -403,9 +404,14 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
                                                                 0, 0, 0, 0, 0x1000327};
         std::vector<ui::ArenaSetup::Entry> weapon_sets;
         for (uint32_t i = 0; i < names.size(); ++i) weapon_sets.push_back(arena_entry(i, names[i], descriptions[i], 0));
+        for (const PluginWeaponSet& set : plugin_weapon_sets()) {
+            ui::ArenaSetup::Entry entry{uint32_t(kCustomPickupSet + 1), ui::widen(set.plugin.name), ui::widen(set.plugin.description)};
+            entry.weapons = Pickup_ValidateCustomSet(set.weapons);
+            weapon_sets.push_back(std::move(entry));
+        }
         ui::ArenaSetup::WeaponPreview preview{};
         if (weapon_set_preview_) {
-            preview.sets.resize(kPickupSets + 1);
+            preview.sets.resize(weapon_sets.size() + 1);
             preview.saved = custom_weapon_set_;
             const auto weapon_entry = [&](int klass) -> ui::ArenaSetup::Weapon {
                 uint32_t image = weapon_wheel_icon(klass);
@@ -420,6 +426,10 @@ void ModernUiApp::frame(float dt, const ModernUiInput& in, bool enabled, bool ar
                     const int klass = weapon_def(item)->klass;
                     if (klass > 0 && klass < kWeaponSlots) preview.sets[set][slot] = weapon_entry(klass);
                 }
+            }
+            for (size_t set = 0; set < weapon_sets.size(); ++set) {
+                if (!weapon_sets[set].weapons) continue;
+                for (int slot = 0; slot < kPickupSlotsPerSet; ++slot) preview.sets[set][slot] = weapon_entry((*weapon_sets[set].weapons)[slot]);
             }
             for (int klass = 1; klass < kWeaponSlots; ++klass) {
                 if (!Pickup_CanCustomizeWeapon(klass, 1)) continue;

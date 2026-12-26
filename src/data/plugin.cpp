@@ -238,6 +238,9 @@ PluginScan scan_plugins(const std::wstring& folder) {
             Plugin p = parse_plugin_manifest(files->read("plugin.json", kMaxManifest));
             p.path = c.path;
             p.files = std::move(files);
+            if (p.type != kPluginTypeMap && p.type != kPluginTypeWeaponSet) {
+                throw FormatError(p.name + ": this version of the game does not know the plugin type \"" + p.type + "\"");
+            }
             const auto same = std::find_if(scan.plugins.begin(), scan.plugins.end(), [&](const Plugin& q) { return q.id == p.id; });
             if (same != scan.plugins.end()) {
                 throw FormatError("another copy of " + same->name + " (" + same->version + ") is used instead");

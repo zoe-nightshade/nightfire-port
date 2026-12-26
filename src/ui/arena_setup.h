@@ -22,6 +22,7 @@ public:
         uint32_t skin = 0;
         uint32_t name_label = 0;
         std::optional<PickupCounts> pickup_counts{};
+        std::optional<CustomWeaponSet> weapons{};  // a plugin's weapon set: a match plays it as a custom set
     };
 
     struct Weapon {
@@ -95,6 +96,8 @@ private:
     void back();
     solo_arena::Launch choose(const Row& row);
     solo_arena::Launch quick_game();
+    int find_weapon_set(const solo_arena::Rules& rules) const;
+    void set_weapon_set(int index);
     void randomize_bots();
     static bool adjustable(Action action);
     void adjust(Action action, int direction);
@@ -116,6 +119,7 @@ private:
     int focus_ = 0;
     int first_ = 0;
     int bot_slot_ = 0;
+    int weapon_set_ = 0;  // in weapon_sets_; the rules hold the set's number
     int preview_weapon_set_ = 0;
     int catalog_slot_ = 0;
     bool open_ = false;
