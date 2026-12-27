@@ -138,6 +138,8 @@ void View_SetDrawInOtherViewsOnly(obj_tag* obj, uint32_t index);
 void View_DrawInThisViewOnly(obj_tag* obj, uint32_t index);
 void View_SetDrawInNoViews(obj_tag* obj);
 void View_SetDrawInAllViews(obj_tag* obj);
+// Port only: the shape every peer of a seeded Arena match simulates with, whatever its window.
+inline constexpr float kArenaMatchAspect = 1.77777779f;
 // Ponto do mundo na tela da câmera (pixels do PS2); 1 na frente, -1 atrás, 0 sem câmera.
 int32_t View_3DPoint2Screen(const _VECTOR* in, _VECTOR* out, uint16_t index);
 // Port only: the same projection from the player's eyes, without the camera's shake, underwater wobble or mode. Those

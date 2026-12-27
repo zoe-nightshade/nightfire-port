@@ -4206,6 +4206,9 @@ int nf_app_main(int argc, wchar_t** argv) {
             // movimento. Jogando, a câmera é a do jogo; só o campo de visão e a proporção são da
             // janela (no PS2 Camera_CalcViewAngles fixa 60 graus e 4:3 ou 16:9). O Game_Draw registra
             // em g_psi_frame o que desenhar.
+            // Checked again here: on the frame that loads the match, seeded_arena is still false from before the tick. The
+            // window's shape would then stay in this player's camera, which the other computers simulate as 16:9.
+            const bool match_camera = ResetMap_IsSoloArena() && nf::solo_arena::rules().seed.has_value();
             if (view0 != nullptr && free_cam) {
                 // Só no port: na câmera livre o corpo do jogador aparece (o jogo o esconde da câmera
                 // dele; Player_Update volta a esconder a cada tick).
@@ -4216,7 +4219,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                 Camera_Update(uint16_t(presented_player()));
                 view0->updater = updater;
                 Camera_CheckLocation(uint16_t(presented_player()));
-            } else if (view0 != nullptr && !seeded_arena) {
+            } else if (view0 != nullptr && !match_camera) {
                 view0->fov = XMConvertToRadians(fov);
                 view0->aspect = aspect;
             }
@@ -4233,7 +4236,7 @@ int nf_app_main(int argc, wchar_t** argv) {
             }
             if (draw_requested && (!interp_mode || tick_to_draw || !frame_ready)) {
                 const double draw_t0 = bench.started ? now_seconds() : 0.0;
-                if (seeded_arena && view0 != nullptr && !free_cam) {
+                if (match_camera && view0 != nullptr && !free_cam) {
                     Game_DrawWithWindowProjection(*view0, XMConvertToRadians(fov), aspect);
                 } else {
                     Game_Draw();

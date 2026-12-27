@@ -5,7 +5,7 @@
 //
 // Uso: nf_loader_check [pasta com ACTION.ELF e FILES.BIN] [hash da fase]
 //       nf_loader_check <disco> --arena-participants
-//       nf_loader_check <disco> --arena-tick-trace <duel|ctf|skirmish|protection|vehicle> <0|2>
+//       nf_loader_check <disco> --arena-tick-trace <duel|ctf|skirmish|protection|vehicle|grapple> <0|2>
 
 #include <filesystem>
 #include <algorithm>
@@ -219,11 +219,14 @@ struct ArenaProbeInput {
     int moving = -1;
     int firing = -1;
     int using_action = -1;
+    int selecting = -1;  // pede o gancho (0x50)
     float forward = 1.0f;
     float look_y = 0.0f;
 };
 ArenaProbeInput arena_probe_input;
-enum class ArenaTrace { Duel, CaptureFlag, Skirmish, Protection, Vehicle };
+enum class ArenaTrace { Duel, CaptureFlag, Skirmish, Protection, Vehicle, Grapple };
+constexpr int kGrappleWeapon = 0x50;
+uint32_t arena_grapple_map = 0x07000024;
 int arena_trace_local = -1;
 ArenaTrace arena_trace = ArenaTrace::Duel;
 bool arena_perturb_input = false;
@@ -246,6 +249,9 @@ void arena_probe_actions(uint32_t, TickInputs& inputs) {
     }
     if (const int slot = arena_probe_input.using_action; nf::solo_arena::human_slot(slot)) {
         inputs[slot].actions[kActUse] = 1.0f;
+    }
+    if (const int slot = arena_probe_input.selecting; nf::solo_arena::human_slot(slot)) {
+        inputs[slot].weapon = kGrappleWeapon;
     }
 }
 
@@ -894,6 +900,50 @@ void arena_probe_vehicle(int local) {
                       "minitanque reaparece na posição original");
     arena_probe_check(anim_of(driver)->weapon == weapon, "arma anterior fica equipada");
     std::puts("Arena: minitanque dirigido pelo segundo humano, com disparos e reaparecimento.");
+}
+
+// Os dois humanos disparam o gancho em cada ponto de gancho do mapa, de vários lados. A bala sai entre os olhos e o cano
+// da arma na mão, que só o computador do dono desenha.
+void arena_probe_grapple(int local) {
+    using namespace nf::solo_arena;
+    load_arena_probe(arena_grapple_map, local, arena_probe_rules());
+    arena_probe_tick(8);
+    std::vector<obj_tag*> points;
+    for (obj_tag* obj = control_first_object(); obj != nullptr; obj = obj->next) {
+        if (obj->type == 0x51) points.push_back(obj);
+    }
+    arena_probe_check(!points.empty(), "pontos de gancho no mapa");
+    int shots = 0;
+    const uint32_t pulls = g_traverse_stats.grapples;
+    for (obj_tag* point : points) {
+        for (int side = 0; side < 4; ++side) {
+            for (int shooter : {kDefaultHuman, 2}) {
+                obj_tag* player = live_agent(shooter);
+                if (player == nullptr) continue;
+                const float angle = 0.4f + float(side) * 1.5707964f;
+                _VECTOR pos{point->pos.x + std::sin(angle) * 5.0f, point->pos.y - 3.0f, point->pos.z + std::cos(angle) * 5.0f, 1.0f};
+                _VECTOR rot{0.0f, angle + 3.0f, 0.0f, 0.0f};
+                Player_StandAtNewPosition(player, &pos, &rot, 0);
+                arena_probe_input = {.selecting = shooter};
+                arena_probe_tick();
+                arena_probe_input = {};
+                arena_probe_tick(60);
+                if (live_agent(shooter) != player || anim_of(player)->weapon != kGrappleWeapon) continue;
+                const float dx = point->pos.x - player->pos.x, dz = point->pos.z - player->pos.z;
+                BLData* aim = bloke_of(player);
+                player->rot.y = std::atan2(dx, dz) + 0.05f;
+                aim->pitch = aim->pitch_target =
+                    std::atan2(point->pos.y - player->pos.y - aim->eye_height, std::hypot(dx, dz)) / 1.5707964f;
+                arena_probe_input = {.moving = shooter, .firing = shooter, .forward = side % 2 == 0 ? 0.0f : 1.0f};
+                arena_probe_tick(30);
+                arena_probe_input = {};
+                arena_probe_tick(30);
+                ++shots;
+            }
+        }
+    }
+    std::printf("Arena: gancho em %zu pontos, %d disparos, %u puxadas.\n", points.size(), shots, g_traverse_stats.grapples - pulls);
+    arena_probe_check(g_traverse_stats.grapples != pulls, "o gancho prende e puxa");
 }
 
 void arena_probe_helicopter_pitch() {
@@ -2789,9 +2839,9 @@ int main_body(int argc, char** argv) {
             const std::string scenario = i + 1 < argc ? argv[++i] : "";
             const std::string slot = i + 1 < argc ? argv[++i] : "";
             if ((scenario != "duel" && scenario != "ctf" && scenario != "skirmish" && scenario != "protection" &&
-                 scenario != "vehicle") ||
+                 scenario != "vehicle" && scenario != "grapple") ||
                 (slot != "0" && slot != "2")) {
-                std::fprintf(stderr, "Use --arena-tick-trace <duel|ctf|skirmish|protection|vehicle> <0|2>.\n");
+                std::fprintf(stderr, "Use --arena-tick-trace <duel|ctf|skirmish|protection|vehicle|grapple> <0|2>.\n");
                 return 2;
             }
             arena_trace_local = slot == "0" ? 0 : 2;
@@ -2799,6 +2849,9 @@ int main_body(int argc, char** argv) {
             if (scenario == "skirmish") arena_trace = ArenaTrace::Skirmish;
             if (scenario == "protection") arena_trace = ArenaTrace::Protection;
             if (scenario == "vehicle") arena_trace = ArenaTrace::Vehicle;
+            if (scenario == "grapple") arena_trace = ArenaTrace::Grapple;
+        } else if (a == "--arena-grapple-map") {
+            arena_grapple_map = i + 1 < argc ? uint32_t(std::stoul(argv[++i], nullptr, 16)) : arena_grapple_map;
         } else if (a == "--arena-bot-stall") {
             // Diagnóstico: --arena-bot-stall <fase hex> [segundos] [semente hex].
             stall_map = i + 1 < argc ? uint32_t(std::stoul(argv[++i], nullptr, 16)) : 0x07000026u;
@@ -2908,6 +2961,7 @@ int main_body(int argc, char** argv) {
                     case ArenaTrace::Skirmish: arena_probe_skirmish(arena_trace_local); break;
                     case ArenaTrace::Protection: arena_probe_protection(arena_trace_local); break;
                     case ArenaTrace::Vehicle: arena_probe_vehicle(arena_trace_local); break;
+                    case ArenaTrace::Grapple: arena_probe_grapple(arena_trace_local); break;
                 }
                 Input_SetTickSource(nullptr);
                 return 0;
