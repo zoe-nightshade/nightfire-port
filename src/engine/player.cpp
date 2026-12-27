@@ -49,7 +49,7 @@
 #include "engine/parsemap.h"
 #include "engine/pickup.h"
 #include "engine/resetmap.h"
-#include "engine/arena_extra.h"
+#include "engine/arena_modifiers.h"
 #include "engine/vecmath.h"
 #include "engine/view.h"
 #include "engine/door.h"
@@ -1093,7 +1093,7 @@ void Player_Update(obj_tag* obj) {
         Player_WeaponRecoil(obj);
         Player_Weapon(obj);
         Player_WeaponFiring(obj, 0);
-        nf::arena_extra::shift(obj);  // só do port
+        nf::arena_modifiers::action(obj);  // só do port
         if (PlayerSetting[b->player].unknown_0b == 0) {
             b->unknown_8bc = 1.0f;
         } else {
@@ -1656,7 +1656,7 @@ void Camera_Shear(viewer_tag* v) {
 // 07000007, antes do canal 0x48, só toca um som. jump = 1 subindo: bater no teto passa para 2;
 // jump 1 ou 2: ao tocar o chão (descendo) volta a 0 com o som de pouso.
 void Player_HandleJump(obj_tag* obj, BLData* b, _VECTOR* gravity) {
-    if (nf::arena_extra::advance(obj, *gravity)) return;  // só do port
+    if (nf::arena_modifiers::jump(obj, *gravity)) return;  // só do port
     ANIMOBJ_tag* anim = anim_of(obj);
     const int8_t state = b->jump;
     if (state == 1) {
@@ -1780,7 +1780,6 @@ void Player_Collision(obj_tag* obj) {
             }
             break;
     }
-    nf::arena_extra::update(obj);  // só do port
     float len = 0.0f;
     _VECTOR axis = up;
     switch (sub) {
@@ -1916,7 +1915,7 @@ void Player_CollisionHandler(obj_tag* obj) {
             case 14:
             case 15:
                 b->fall_time = 0.0f;
-                nf::arena_extra::settle(obj, true);  // só do port
+                nf::arena_modifiers::land(obj, true);  // só do port
                 break;
             default:
                 break;
@@ -1927,7 +1926,7 @@ void Player_CollisionHandler(obj_tag* obj) {
             else b->fall_time += FRAME_RATE_MUL;
             if (GameState.level_file == 0x7000012 && obj->pos.y < -10.0f) switch_channels[0x7c] = 1;
         } else {
-            const bool settled = nf::arena_extra::settle(obj, false);  // só do port
+            const bool settled = nf::arena_modifiers::land(obj, false);  // só do port
             if (60.0f < b->fall_time && !settled) {
                 const float over = b->fall_time - 60.0f;
                 const int32_t damage = int16_t(int32_t(0.0f < over ? over : 0.0f));
@@ -2165,7 +2164,6 @@ uint8_t Player_Activate(obj_tag* obj, BLData* b) {
         }
     }
     if (ResetMap_IsSoloArena() && Car_TryActivate(obj)) return 1;
-    if (nf::arena_extra::activate(obj)) return 1;
     _VECTOR head, dir;
     Player_GetHeadPos(&head, obj, nullptr);
     Mat_GetDir(&dir, &glb_viewer[b->player]->camera);

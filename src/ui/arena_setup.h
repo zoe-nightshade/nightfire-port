@@ -41,7 +41,7 @@ public:
     };
 
     enum class Page { Players, Map, Scenario, Team, Character, Handicap, Options, Bots, BotCharacter, BotSettings,
-                      Rules, PlayerMods, Environment, WeaponSets, WeaponCatalog, SpecialFeatures };
+                      Rules, PlayerMods, Environment, WeaponSets, WeaponCatalog, GameplayModifiers };
 
     using RespawnChoices = std::array<Entry, solo_arena::kSpawnModeCount>;
 
@@ -63,10 +63,10 @@ public:
 private:
     enum class Action { Locked, Next, ChangeMap, ChangeScenario, Map, Scenario, PlayerTeam, Character, Bots, BotSlot, BotCharacter, RandomizeBots,
                         Rules, PlayerMods,
-                        Environment, SpecialFeatures, Start, BrowseWeaponSets, PlayerHealth, BotEnabled, BotHealth, BotTeam, BotMoveSpeed, BotPersonality, BotAggression, BotAccuracy,
+                        Environment, GameplayModifiers, Start, BrowseWeaponSets, PlayerHealth, BotEnabled, BotHealth, BotTeam, BotMoveSpeed, BotPersonality, BotAggression, BotAccuracy,
                         BotReaction, BotRecovery, ScoreLimit, Duration, Lives, FriendlyFire, Professional,
                         LocationDamage, TeamId, WeaponSet, Respawn, FixedGuns, ExplosiveScenery, Grapple, MiniVehicles,
-                        WobblyPelican, DizzyWalrus, FuzzyTeapot, SleepyCactus, JollyPickle };
+                        ToggleModifier };
     struct Row {
         std::wstring label;
         Action action;
@@ -105,7 +105,7 @@ private:
     void set_weapon_set(int index);
     void randomize_bots();
     static bool adjustable(Action action);
-    void adjust(Action action, int direction);
+    void adjust(Action action, int direction, uint32_t id = 0);
     const Entry* selected_map() const;
     const Entry& bot_character(const solo_arena::ParticipantConfig& settings) const;
 

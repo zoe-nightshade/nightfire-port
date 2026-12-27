@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "engine/pc_text.h"
+#include "data/plugin_modifier.h"
 #include "engine/view.h"
 
 namespace nf::ui {
@@ -104,7 +105,7 @@ PcText title(ArenaSetup::Page page) {
         case Page::WeaponSets: return PcText::ArenaWeaponSet;
         case Page::WeaponCatalog: return PcText::ArenaPickWeapon;
         case Page::Environment: return PcText::ArenaEnvironment;
-        case Page::SpecialFeatures: return PcText::ArenaSpecialFeatures;
+        case Page::GameplayModifiers: return PcText::ArenaGameplayModifiers;
     }
     return PcText::ArenaMultiplayer;
 }
@@ -262,7 +263,8 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
                                      L"  " + std::to_wstring(rules.top_agent() ? rules.lives : rules.score_limit)},
                     {text(PcText::ArenaPlayerMods), PlayerMods},
                     {text(PcText::ArenaEnvironment), Environment},
-                    {text(PcText::ArenaSpecialFeatures), SpecialFeatures}};
+                    {text(PcText::ArenaGameplayModifiers), plugin_modifiers().empty() ? Locked : GameplayModifiers, L"",
+                     plugin_modifiers().empty() ? text(PcText::ArenaNoModifiers) : L""}};
             if (connected_) {
                 const auto scenario = std::ranges::find(scenarios_, rules.scenario, &Entry::id);
                 const Entry* map = selected_map();
@@ -353,17 +355,17 @@ std::vector<ArenaSetup::Row> ArenaSetup::rows() const {
                     {text(PcText::ArenaMiniVehicles), MiniVehicles, text(kMiniVehicleLabels[int(rules.mini_vehicles)]),
                      text(PcText::ArenaMiniVehiclesHelp)}};
         }
-        case Page::SpecialFeatures:
-            return {{text(PcText::ArenaWobblyPelican), WobblyPelican, toggle(rules.wobbly_pelican),
-                     text(PcText::ArenaSpecialFeatureHelp)},
-                    {text(PcText::ArenaDizzyWalrus), DizzyWalrus, toggle(rules.dizzy_walrus),
-                     text(PcText::ArenaSpecialFeatureHelp)},
-                    {text(PcText::ArenaFuzzyTeapot), FuzzyTeapot, toggle(rules.fuzzy_teapot),
-                     text(PcText::ArenaSpecialFeatureHelp)},
-                    {text(PcText::ArenaSleepyCactus), SleepyCactus, toggle(rules.sleepy_cactus),
-                     text(PcText::ArenaSpecialFeatureHelp)},
-                    {text(PcText::ArenaJollyPickle), JollyPickle, toggle(rules.jolly_pickle),
-                     text(PcText::ArenaSpecialFeatureHelp)}};
+        case Page::GameplayModifiers: {
+            std::vector<Row> rows;
+            const auto& installed = plugin_modifiers();
+            for (size_t i = 0; i < installed.size(); ++i) {
+                const auto& plugin = installed[i];
+                const bool selected = std::ranges::find(rules.modifiers, plugin.identity) != rules.modifiers.end();
+                rows.push_back({widen(plugin.plugin.name), selected || rules.modifiers.size() < kMaxMatchModifiers ? ToggleModifier : Locked,
+                    toggle(selected), widen(plugin.plugin.description), 0, uint32_t(i)});
+            }
+            return rows;
+        }
     }
     return {};
 }
@@ -568,7 +570,7 @@ solo_arena::Launch ArenaSetup::choose(const Row& row) {
             go(Page::WeaponSets);
             break;
         case Environment: go(Page::Environment); break;
-        case SpecialFeatures: go(Page::SpecialFeatures); break;
+        case GameplayModifiers: go(Page::GameplayModifiers); break;
         case Start: {
             close();
             solo_arena::Launch launch = setup_;
@@ -583,14 +585,14 @@ solo_arena::Launch ArenaSetup::choose(const Row& row) {
             }
             return launch;
         }
-        default: adjust(row.action, 1); break;
+        default: adjust(row.action, 1, row.id); break;
     }
     return {};
 }
 
 bool ArenaSetup::adjustable(Action action) { return action >= Action::PlayerHealth; }
 
-void ArenaSetup::adjust(Action action, int direction) {
+void ArenaSetup::adjust(Action action, int direction, uint32_t id) {
     auto& rules = setup_.rules;
     auto& bot = rules.bots[bot_slot_];
     auto& agent = rules.roster[solo_arena::bot_participant(bot_slot_)];
@@ -625,11 +627,16 @@ void ArenaSetup::adjust(Action action, int direction) {
             break;
         }
         case Action::Grapple: rules.grapple = !rules.grapple; break;
-        case Action::WobblyPelican: rules.wobbly_pelican = !rules.wobbly_pelican; break;
-        case Action::DizzyWalrus: rules.dizzy_walrus = !rules.dizzy_walrus; break;
-        case Action::FuzzyTeapot: rules.fuzzy_teapot = !rules.fuzzy_teapot; break;
-        case Action::SleepyCactus: rules.sleepy_cactus = !rules.sleepy_cactus; break;
-        case Action::JollyPickle: rules.jolly_pickle = !rules.jolly_pickle; break;
+        case Action::ToggleModifier: {
+            const auto& installed = plugin_modifiers();
+            if (id >= installed.size()) break;
+            const auto& identity = installed[id].identity;
+            const auto found = std::lower_bound(rules.modifiers.begin(), rules.modifiers.end(), identity.id,
+                [](const auto& modifier, const auto& name) { return modifier.id < name; });
+            if (found != rules.modifiers.end() && found->id == identity.id) rules.modifiers.erase(found);
+            else if (rules.modifiers.size() < kMaxMatchModifiers) rules.modifiers.insert(found, identity);
+            break;
+        }
         case Action::LocationDamage: rules.location_damage = !rules.location_damage; break;
         case Action::TeamId: rules.team_id = !rules.team_id; break;
         case Action::WeaponSet: {
@@ -803,7 +810,7 @@ solo_arena::Launch ArenaSetup::frame(float dt, const UiInput& in, const Canvas& 
             if (click) {
                 const float value_left = row_rect(tokens, i).x1 - kValueWidth - kArrowWidth;
                 if (adjustable(list[i].action) && nav_.mx >= value_left - kArrowWidth) {
-                    adjust(list[i].action, nav_.mx < value_left ? -1 : 1);
+                    adjust(list[i].action, nav_.mx < value_left ? -1 : 1, list[i].id);
                     return {};
                 }
                 return choose(list[i]);
@@ -811,8 +818,8 @@ solo_arena::Launch ArenaSetup::frame(float dt, const UiInput& in, const Canvas& 
             break;
         }
     }
-    if (nav_.fire(Nav::Left)) adjust(list[focus_].action, -1);
-    if (nav_.fire(Nav::Right)) adjust(list[focus_].action, 1);
+    if (nav_.fire(Nav::Left)) adjust(list[focus_].action, -1, list[focus_].id);
+    if (nav_.fire(Nav::Right)) adjust(list[focus_].action, 1, list[focus_].id);
     return nav_.fire(Nav::Select) ? choose(list[focus_]) : solo_arena::Launch{};
 }
 
@@ -1063,7 +1070,7 @@ void ArenaSetup::draw(DrawList& dl, const Frame& f) const {
 
 std::string ArenaSetup::describe() const {
     static const char* const pages[] = {"players", "map", "scenario", "team", "character", "handicap", "options", "bots",
-                                      "bot_character", "bot_settings", "rules", "player_mods", "environment", "weapon_sets", "weapon_catalog", "special_features"};
+                                      "bot_character", "bot_settings", "rules", "player_mods", "environment", "weapon_sets", "weapon_catalog", "gameplay_modifiers"};
     std::string preview = page_ == Page::WeaponSets ? " preview " + std::to_string(preview_weapon_set_) : "";
     if (page_ == Page::WeaponCatalog) {
         preview = " slot " + std::to_string(catalog_slot_) + " choices " + std::to_string(catalog_choices_.size());

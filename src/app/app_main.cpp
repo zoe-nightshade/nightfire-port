@@ -55,8 +55,7 @@
 //   --arena-round-minutes <1-60>: duração de cada round de Demolition ou Protection
 //   --arena-mini-vehicles <off|tanks|helicopters|random>: veículos definidos pelo host
 //   --arena-friendly-fire: permite dano entre membros da mesma equipe
-//   --arena-wobbly-pelican, --arena-dizzy-walrus, --arena-fuzzy-teapot, --arena-sleepy-cactus,
-//   --arena-jolly-pickle: ligam as opções experimentais de mesmo nome (do host)
+//   --arena-modifier <id>: enable an installed gameplay modifier (repeatable, host only)
 //   --arena-bots <0|1|2|3|4>: bots na partida, definidos pelo host (padrão 0)
 //   --arena-input-delay-ticks <0-15>: atraso de entrada em ticks definido pelo host (padrão 0)
 //   --arena-character <id>: escolhe um personagem da Arena sem abrir a tela
@@ -215,6 +214,7 @@
 #include "data/files_bin.h"
 #include "data/plugin_map.h"
 #include "data/plugin_weapon_set.h"
+#include "data/plugin_modifier.h"
 #include "app/arena_diagnostics.h"
 #include "app/arena_online_job.h"
 #include "app/arena_look_preview.h"
@@ -368,11 +368,7 @@ struct Options {
     std::optional<int> arena_bots;
     std::optional<uint32_t> arena_mode;
     bool arena_friendly_fire = false;
-    bool arena_wobbly_pelican = false;
-    bool arena_dizzy_walrus = false;
-    bool arena_fuzzy_teapot = false;
-    bool arena_sleepy_cactus = false;
-    bool arena_jolly_pickle = false;
+    std::vector<std::string> arena_modifiers;
     std::optional<int> arena_round_minutes;
     std::optional<int> arena_lives;
     std::optional<nf::solo_arena::MiniVehicles> arena_mini_vehicles;
@@ -933,11 +929,7 @@ Options parse_args(int argc, wchar_t** argv) {
             o.arena_mini_vehicles = nf::solo_arena::MiniVehicles(match - nf::solo_arena::kTcpMiniVehicles.begin());
         }
         else if (a == L"--arena-friendly-fire") o.arena_friendly_fire = true;
-        else if (a == L"--arena-wobbly-pelican") o.arena_wobbly_pelican = true;
-        else if (a == L"--arena-dizzy-walrus") o.arena_dizzy_walrus = true;
-        else if (a == L"--arena-fuzzy-teapot") o.arena_fuzzy_teapot = true;
-        else if (a == L"--arena-sleepy-cactus") o.arena_sleepy_cactus = true;
-        else if (a == L"--arena-jolly-pickle") o.arena_jolly_pickle = true;
+        else if (a == L"--arena-modifier") o.arena_modifiers.push_back(narrow(next()));
         else if (a == L"--arena-bots") {
             const auto count = next();
             if (count.size() != 1 || count.front() < L'0' || count.front() > L'0' + nf::solo_arena::kMaxBots) {
@@ -1188,8 +1180,7 @@ Options parse_args(int argc, wchar_t** argv) {
             throw std::runtime_error("--arena-input-delay-ticks must be set by the Arena host.");
         }
         if (!o.arena_host && o.arena_bots) throw std::runtime_error("--arena-bots must be set by the Arena host.");
-        if (!o.arena_host && (o.arena_players || o.arena_mode || o.arena_friendly_fire || o.arena_wobbly_pelican || o.arena_dizzy_walrus ||
-             o.arena_fuzzy_teapot || o.arena_sleepy_cactus || o.arena_jolly_pickle ||
+        if (!o.arena_host && (o.arena_players || o.arena_mode || o.arena_friendly_fire || !o.arena_modifiers.empty() ||
                              o.arena_round_minutes || o.arena_lives || o.arena_mini_vehicles || o.solo_arena != 0 || o.arena_seed || o.arena_test_duel ||
                              o.arena_score_limit != nf::solo_arena::kScoreLimit)) {
             throw std::runtime_error("The Arena host chooses the map, seed, and match rules.");
@@ -1205,8 +1196,7 @@ Options parse_args(int argc, wchar_t** argv) {
         o.can_save_settings = false;
         nf::g_controls_persist = false;
     } else if (o.arena_transport != nf::solo_arena::ArenaTransportKind::Tcp || o.arena_players || o.arena_bots || o.arena_mode || o.arena_friendly_fire ||
-               o.arena_wobbly_pelican || o.arena_dizzy_walrus || o.arena_fuzzy_teapot || o.arena_sleepy_cactus ||
-               o.arena_jolly_pickle ||
+               !o.arena_modifiers.empty() ||
                o.arena_round_minutes || o.arena_lives || o.arena_mini_vehicles || o.arena_character || o.arena_input_delay_ticks || o.arena_seed ||
                o.arena_test_duel || o.arena_test_desync || o.arena_test_final_desync ||
                o.arena_test_render_stall || o.arena_test_look ||
@@ -1330,10 +1320,10 @@ void write_frame_report(const std::wstring& png, const std::string& level, size_
     if (ResetMap_IsSoloArena()) {
         const auto& rules = nf::solo_arena::rules();
         using namespace nf::solo_arena;
-        std::fprintf(f, "arena rules score_limit %d player_health %d bots %d professional %d location_damage %d weapon_set %d grapple %d team_id %d wobbly_pelican %d dizzy_walrus %d fuzzy_teapot %d sleepy_cactus %d jolly_pickle %d\n",
+        std::fprintf(f, "arena rules score_limit %d player_health %d bots %d professional %d location_damage %d weapon_set %d grapple %d team_id %d\n",
                      rules.score_limit, rules.roster[local_human()].health, rules.bot_count(), rules.professional,
-                     rules.location_damage, rules.weapon_set, rules.grapple, rules.team_id, rules.wobbly_pelican,
-                     rules.dizzy_walrus, rules.fuzzy_teapot, rules.sleepy_cactus, rules.jolly_pickle);
+                     rules.location_damage, rules.weapon_set, rules.grapple, rules.team_id);
+        for (const auto& modifier : rules.modifiers) std::fprintf(f, "arena modifier %s %u\n", modifier.id.c_str(), modifier.version);
         const auto& match = round();
         std::fprintf(f, "arena spawn mode %d points %d player %d\n",
                      int(rules.spawn_mode), spawn_point_count(), match.spawn_index[local_human()]);
@@ -2271,12 +2261,14 @@ int nf_app_main(int argc, wchar_t** argv) {
             nf::PluginScan scan = nf::scan_plugins(plugins_folder());
             nf::install_plugin_maps(nf::read_plugin_maps(scan));
             nf::install_plugin_weapon_sets(nf::read_plugin_weapon_sets(scan));
+            nf::install_plugin_modifiers(nf::read_plugin_modifiers(scan));
             for (const auto& map : nf::plugin_maps()) {
                 std::printf("Plugin: map %s %s (%08x).\n", map.plugin.name.c_str(), map.plugin.version.c_str(), map.level);
             }
             for (const auto& set : nf::plugin_weapon_sets()) {
                 std::printf("Plugin: weapon set %s %s.\n", set.plugin.name.c_str(), set.plugin.version.c_str());
             }
+            for (const auto& modifier : nf::plugin_modifiers()) std::printf("Plugin: modifier %s %s.\n", modifier.plugin.name.c_str(), modifier.plugin.version.c_str());
             for (const auto& p : scan.problems) std::fprintf(stderr, "Plugin %s: %s.\n", to_utf8(p.path).c_str(), p.reason.c_str());
             if (!install_files(*game_files)) throw std::runtime_error("não consegui abrir o FILES.BIN");
             std::string tables_error;
@@ -2299,11 +2291,6 @@ int nf_app_main(int argc, wchar_t** argv) {
             rules.scenario = opt.arena_mode.value_or(kArenaScenario);
             rules.mini_vehicles = opt.arena_mini_vehicles.value_or(MiniVehicles::Off);
             rules.friendly_fire = opt.arena_friendly_fire;
-            rules.wobbly_pelican = opt.arena_wobbly_pelican;
-            rules.dizzy_walrus = opt.arena_dizzy_walrus;
-            rules.fuzzy_teapot = opt.arena_fuzzy_teapot;
-            rules.sleepy_cactus = opt.arena_sleepy_cactus;
-            rules.jolly_pickle = opt.arena_jolly_pickle;
             rules.seed = opt.arena_seed.value_or(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()));
             const int player_count = opt.arena_players.value_or(2);
             const auto assign_team = [&](int slot, int order) {
@@ -2331,6 +2318,13 @@ int nf_app_main(int argc, wchar_t** argv) {
             rules.score_limit = opt.arena_test_duel ? tcp_arena_test_score(rules) : opt.arena_score_limit;
             try {
                 install_disc(found.source);
+                for (const auto& id : opt.arena_modifiers) {
+                    const auto* modifier = nf::find_plugin_modifier(id);
+                    if (!modifier) throw std::runtime_error("Gameplay modifier not installed: " + id);
+                    rules.modifiers.push_back(modifier->identity);
+                }
+                std::sort(rules.modifiers.begin(), rules.modifiers.end(), [](const auto& a, const auto& b) { return a.id < b.id; });
+                nf::check_plugin_modifiers(rules.modifiers);
                 uint32_t character = opt.arena_character.value_or(0);
                 if (!opt.arena_character && !opt.arena_test_duel && !opt.arena_test_desync &&
                     !opt.arena_test_render_stall && !opt.arena_test_look &&
@@ -2531,6 +2525,7 @@ int nf_app_main(int argc, wchar_t** argv) {
                 };
                 for (const auto& map : nf::read_plugin_maps(scan)) add(map.plugin);
                 for (const auto& set : nf::read_plugin_weapon_sets(scan)) add(set.plugin);
+                for (const auto& modifier : nf::read_plugin_modifiers(scan)) add(modifier.plugin);
                 for (const auto& p : scan.problems) {
                     const size_t slash = p.path.find_last_of(nf::os::kPathSep);
                     view.problems.push_back((slash == std::wstring::npos ? p.path : p.path.substr(slash + 1)) + L": " + from_utf8(p.reason) + L".");

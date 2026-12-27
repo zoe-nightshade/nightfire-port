@@ -25,6 +25,7 @@ std::shared_ptr<const PluginFiles> open_plugin_package(const std::wstring& path)
 // The types this version knows. A scan reports a plugin of any other type.
 inline constexpr const char* kPluginTypeMap = "map";
 inline constexpr const char* kPluginTypeWeaponSet = "weapon-set";
+inline constexpr const char* kPluginTypeModifier = "modifier";
 
 struct Plugin {
     std::wstring path;

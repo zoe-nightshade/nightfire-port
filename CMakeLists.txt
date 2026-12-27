@@ -298,7 +298,8 @@ add_library(nf_engine STATIC
     src/engine/scenery.cpp
     src/engine/gunimp.cpp
     src/engine/mini_vehicle.cpp
-    src/engine/arena_extra.cpp
+    src/engine/arena_modifiers.cpp
+    src/engine/modifier_script.cpp
     src/engine/space_station.cpp
     src/engine/turret.cpp
     src/engine/copter.cpp
@@ -367,7 +368,24 @@ add_library(nf_engine STATIC
     src/engine/sound.cpp
     src/engine/music.cpp
 )
-target_link_libraries(nf_engine PUBLIC nf_platform)
+# Lua is built into every platform, including headless tests. No standard libraries are opened by the modifier VM.
+enable_language(C)
+include(FetchContent)
+FetchContent_Declare(lua
+    URL https://www.lua.org/ftp/lua-5.4.8.tar.gz
+    URL_HASH SHA256=4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae
+)
+FetchContent_MakeAvailable(lua)
+set(LUA_SRC "${lua_SOURCE_DIR}/src")
+add_library(nf_lua STATIC
+    ${LUA_SRC}/lapi.c ${LUA_SRC}/lauxlib.c ${LUA_SRC}/lcode.c ${LUA_SRC}/lctype.c
+    ${LUA_SRC}/ldebug.c ${LUA_SRC}/ldo.c ${LUA_SRC}/ldump.c ${LUA_SRC}/lfunc.c
+    ${LUA_SRC}/lgc.c ${LUA_SRC}/llex.c ${LUA_SRC}/lmem.c ${LUA_SRC}/lobject.c
+    ${LUA_SRC}/lopcodes.c ${LUA_SRC}/lparser.c ${LUA_SRC}/lstate.c ${LUA_SRC}/lstring.c
+    ${LUA_SRC}/ltable.c ${LUA_SRC}/ltm.c ${LUA_SRC}/lundump.c ${LUA_SRC}/lvm.c ${LUA_SRC}/lzio.c
+)
+target_include_directories(nf_lua PUBLIC "${LUA_SRC}")
+target_link_libraries(nf_engine PUBLIC nf_platform PRIVATE nf_lua)
 target_compile_options(nf_engine PRIVATE ${NF_OPTIONS})
 if(NOT MSVC)
     # A pontuação conta com o arredondamento do EE (nf::RoundTowardZero, platform/compiler.h): o GCC ignora o
@@ -388,6 +406,7 @@ add_library(nf_data STATIC
     src/data/plugin.cpp
     src/data/plugin_map.cpp
     src/data/plugin_weapon_set.cpp
+    src/data/plugin_modifier.cpp
     src/data/level_pak.cpp
     src/data/map_item.cpp
     src/data/pack_images.cpp
@@ -483,7 +502,6 @@ set(NF_APP_SOURCES
     src/app/tcp_arena.cpp
     src/app/localhost_duel.cpp
     src/render/runtime_gfx.cpp
-    src/render/mesh_extra.cpp
     src/render/ui_hd_app.cpp
     src/render/ui_hd_game.cpp
     src/render/ui_modern_app.cpp
@@ -514,8 +532,6 @@ string(SHA256 NF_ARENA_SIM_ID "${NF_ARENA_SIM_MANIFEST}")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/arena_build_id.h"
     CONTENT "#pragma once\n#define NF_ARENA_SIM_ID \"${NF_ARENA_SIM_ID}\"\n")
 if(NOT NF_HEADLESS)
-enable_language(C)
-include(FetchContent)
 FetchContent_Declare(enet
     URL https://codeload.github.com/lsalzman/enet/tar.gz/refs/tags/v1.3.18
     URL_HASH SHA256=28603c895f9ed24a846478180ee72c7376b39b4bb1287b73877e5eae7d96b0dd

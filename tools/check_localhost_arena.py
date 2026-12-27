@@ -101,7 +101,8 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
              desync: str | None, startup: str | None, players: int, characters: list[int],
              fps: list[int] | None, render_stall: bool, input_delay_ticks: int | None,
              look_preview: str | None, bots: int, mode: str, vehicles: str, transport: str, invite: bool, natpmp_test: bool,
-             link: list[float] | None = None, link_seed: int = 1, late: str | None = None, lobby: bool = False) -> None:
+             link: list[float] | None = None, link_seed: int = 1, late: str | None = None, lobby: bool = False,
+             plugins: Path | None = None, modifiers: tuple[str, ...] = ()) -> None:
     bind_address = str(address) if address else "127.0.0.1"
     socket_type = socket.SOCK_DGRAM if transport == "enet" else socket.SOCK_STREAM
     with socket.socket(socket.AF_INET, socket_type) as listener:
@@ -115,6 +116,10 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
             "--arena-transport", transport]
     peers = [("host", ["--arena-host", endpoint, "--arena-test-duel", "--arena-seed", "0x52cb9df2", "--width", "640",
                        "--arena-players", str(players)])]
+    if plugins is not None:
+        base.extend(["--plugins", str(plugins.resolve())])
+    for modifier in modifiers:
+        peers[0][1].extend(["--arena-modifier", modifier])
     if vehicles != "off":
         peers[0][1].extend(["--arena-mini-vehicles", vehicles])
     if mode != "arena":
@@ -602,6 +607,8 @@ def main() -> None:
     parser.add_argument("app_executable", type=Path, nargs="?")
     parser.add_argument("disc", type=Path, nargs="?")
     parser.add_argument("--logs", type=Path, required=True)
+    parser.add_argument("--plugins", type=Path, help="Plugin folder used by all peers")
+    parser.add_argument("--modifier", action="append", default=[], help="Enable a gameplay modifier on the host (repeatable)")
     parser.add_argument("--delay-ms", type=int, default=110)
     parser.add_argument("--input-delay-ticks", type=int, choices=range(16), help="Fixed input delay set by the Arena host")
     parser.add_argument("--address", type=IPv4Address, help="IPv4 address assigned to this machine for a two-process test")
@@ -671,7 +678,7 @@ def main() -> None:
             run_duel(args.app_executable.resolve(), args.disc.resolve(), logs, args.delay_ms, args.address,
                      desync, args.startup, args.players, characters, args.fps, args.render_stall, args.input_delay_ticks,
                      args.look_preview, args.bots, args.mode, args.vehicles, args.transport, args.invite, args.fake_natpmp,
-                     args.link, args.link_seed, args.late, args.lobby)
+                     args.link, args.link_seed, args.late, args.lobby, args.plugins, tuple(args.modifier))
         if args.late:
             waited = {}
             for name in ("host", "guest"):

@@ -11,6 +11,7 @@
 #include "data/plugin.h"
 #include "data/plugin_map.h"
 #include "data/plugin_weapon_set.h"
+#include "data/plugin_modifier.h"
 #include "engine/resetmap.h"
 #include "test_framework.h"
 
@@ -323,4 +324,50 @@ TEST(plugin_weapon_sets_name_five_weapons) {
     for (size_t i = 0; i < weapons.size(); ++i) {
         for (size_t k = 0; k < i; ++k) CHECK(weapons[i].name != weapons[k].name && weapons[i].klass != weapons[k].klass);
     }
+}
+
+TEST(plugin_modifier_loads_and_checks_script_identity) {
+    const auto folder = fresh_dir("modifier");
+    const auto manifest_text = R"({"format":1,"type":"modifier","id":"demo","name":"Demo","version":"1.0.0","modifier":{"api":1,"script":"main.lua"}})";
+    write(folder / "plugin.json", bytes(manifest_text));
+    write(folder / "main.lua", bytes("return {jump = function(p,s) return 1 end}"));
+    auto scan = nf::scan_plugins(folder.wstring());
+    auto plugins = nf::read_plugin_modifiers(scan);
+    CHECK(plugins.size() == 1 && scan.problems.empty());
+    const auto identity = plugins.front().identity;
+    nf::install_plugin_modifiers(std::move(plugins));
+    CHECK(error_of([&] { nf::check_plugin_modifiers({identity}); }).empty());
+    write(folder / "main.lua", bytes("return {jump = function(p,s) return 2 end}"));
+    scan = nf::scan_plugins(folder.wstring());
+    nf::install_plugin_modifiers(nf::read_plugin_modifiers(scan));
+    CHECK(has(error_of([&] { nf::check_plugin_modifiers({identity}); }), "demo"));
+    write(folder / "main.lua", bytes("while true do end"));
+    scan = nf::scan_plugins(folder.wstring());
+    CHECK(nf::read_plugin_modifiers(scan).empty());
+    CHECK(scan.problems.size() == 1 && has(scan.problems[0].reason, "instruction limit"));
+}
+
+TEST(plugin_modifier_callbacks_have_only_explicit_persistent_state) {
+    using namespace nf::modifiers;
+    const Script script = load_script(R"(
+        local hidden = 0
+        return {jump = function(p,s)
+            hidden = hidden + 1
+            s[1] = s[1] + p.ticks
+            return hidden
+        end}
+    )");
+    State state{};
+    Context context{.ticks = 2};
+    CHECK(invoke(script, Event::Jump, context, state) == 1);
+    CHECK(invoke(script, Event::Jump, context, state) == 1);
+    CHECK(state[0] == 4);
+    CHECK(invoke(script, Event::Land, context, state) == 0);
+    const Script bad = load_script("return {jump = function(p,s) s[1] = 100; return 0/0 end}");
+    CHECK(has(error_of([&] { invoke(bad, Event::Jump, context, state); }), "finite"));
+    CHECK(state[0] == 4);
+    const Script sandbox = load_script("return {jump = function(p,s) return os.time() end}");
+    CHECK(!error_of([&] { invoke(sandbox, Event::Jump, context, state); }).empty());
+    const Script runaway = load_script("return {jump = function(p,s) while true do end end}");
+    CHECK(has(error_of([&] { invoke(runaway, Event::Jump, context, state); }), "instruction limit"));
 }

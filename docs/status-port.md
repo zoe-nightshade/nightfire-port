@@ -660,6 +660,12 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   navigation has no bots in the menu or in the lobby (2026-12-26): the default bot used to stop its online matches.
 - Weapon sets from plugins (2026-12-26; docs/plugins.md, "Weapon sets"): a named choice of five weapons in the Arena's
   weapon set list. It plays as a custom set, so online only the host needs the plugin.
+- Arena gameplay modifier plugins (2026-12-26; docs/plugins.md): embedded Lua 5.4.8, versioned callback API, dynamic
+  menu, explicit per-player state and online compatibility checks. The companion repository supplies Double Jump, Aim
+  Teleport and Missile Chain Reaction. The two retired experiments and their map-specific render paths were removed.
+  macOS arm64: 1,158 shuffled unit tests passed, and a localhost match with all three plugins enabled verified 1,518 matching
+  simulation ticks over two rounds. The individual scripts passed their callback checks. Windows and actual use of every
+  ability in a network match still need a playtest.
 - Launcher PLUGINS section (2026-12-25; docs/platform.md, "The PLUGINS section"): the installed maps, the folder picker and
   the way back to the default folder. The Windows folder picker has not been compiled or tried yet.
 - Platform interfaces and backends (stage 2 of macOS, 2026-10-12; see "Platform interfaces and backends" in the

@@ -1,6 +1,7 @@
 #include "test_framework.h"
 
 #include "platform/keys.h"
+#include "data/plugin_modifier.h"
 #include "ui/arena_results.h"
 #include "ui/arena_setup.h"
 
@@ -362,11 +363,16 @@ TEST(arena_setup_plugin_map_without_navigation_locks_the_modes_only_offline) {
     }
 }
 
-TEST(arena_setup_special_features_are_off_until_the_host_turns_them_on) {
+TEST(arena_setup_gameplay_modifiers_are_off_until_the_host_turns_them_on) {
     using Page = ArenaSetup::Page;
-    CHECK(!nf::solo_arena::Rules{}.wobbly_pelican && !nf::solo_arena::Rules{}.dizzy_walrus &&
-          !nf::solo_arena::Rules{}.fuzzy_teapot && !nf::solo_arena::Rules{}.sleepy_cactus &&
-          !nf::solo_arena::Rules{}.jolly_pickle);
+    CHECK(nf::solo_arena::Rules{}.modifiers.empty());
+    std::vector<nf::PluginModifier> plugins;
+    for (const auto* id : {"aim-teleport", "double-jump", "missile-chain-reaction"}) {
+        nf::Plugin plugin;
+        plugin.name = id;
+        plugins.push_back({plugin, {id, 1, 42}, {}});
+    }
+    nf::install_plugin_modifiers(std::move(plugins));
     SetupInput ui;
     ui.press(nf::key::Return);
     ui.press(nf::key::Down);  // Ravine.
@@ -379,9 +385,9 @@ TEST(arena_setup_special_features_are_off_until_the_host_turns_them_on) {
     CHECK(ui.setup.page() == Page::Options);
     for (int row = 0; row < 5; ++row) ui.press(nf::key::Down);
     ui.press(nf::key::Return);
-    CHECK(ui.setup.page() == Page::SpecialFeatures);
+    CHECK(ui.setup.page() == Page::GameplayModifiers);
     for (int key : {nf::key::Return, nf::key::Left, nf::key::Right}) ui.press(key);  // On, off, on.
-    for (int row = 0; row < 4; ++row) {
+    for (int row = 0; row < 2; ++row) {
         ui.press(nf::key::Down);
         ui.press(nf::key::Right);
     }
@@ -389,8 +395,10 @@ TEST(arena_setup_special_features_are_off_until_the_host_turns_them_on) {
     CHECK(ui.setup.page() == Page::Options);
     for (int row = 0; row < 5; ++row) ui.press(nf::key::Up);
     const auto launch = ui.press(nf::key::Return);
-    CHECK(launch.level == nf::solo_arena::kRavine && launch.rules.wobbly_pelican && launch.rules.dizzy_walrus &&
-          launch.rules.fuzzy_teapot && launch.rules.sleepy_cactus && launch.rules.jolly_pickle);
+    CHECK(launch.level == nf::solo_arena::kRavine && launch.rules.modifiers.size() == 3);
+    CHECK(launch.rules.modifiers[0].id == "aim-teleport");
+    CHECK(launch.rules.modifiers[1].id == "double-jump");
+    CHECK(launch.rules.modifiers[2].id == "missile-chain-reaction");
 }
 
 TEST(arena_setup_enables_an_independent_bot_slot_and_character) {

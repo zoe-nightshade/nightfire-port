@@ -13,7 +13,7 @@
 namespace nf::arena_net {
 namespace {
 
-constexpr uint32_t kProtocol = 0x4e464a15;
+constexpr uint32_t kProtocol = 0x4e464a16;
 constexpr size_t kMapNameWords = 8;
 constexpr uint32_t kHello = 1;
 constexpr uint32_t kSetup = 2;
@@ -90,6 +90,7 @@ void validate_rules(const solo_arena::Rules& rules) {
         unsigned(rules.spawn_mode) >= kSpawnModeCount || unsigned(rules.mini_vehicles) >= kMiniVehicleModeCount) {
         throw std::runtime_error("Invalid Arena match rules.");
     }
+    if (!valid_modifiers(rules.modifiers)) throw std::runtime_error("Invalid Arena gameplay modifiers.");
     for (const auto& player : rules.roster) {
         if (unsigned(player.team) > unsigned(Team::None) || player.health < 1 || player.health > 150) {
             throw std::runtime_error("Invalid Arena participant settings.");
@@ -163,8 +164,16 @@ SetupPacket encode_setup(const Setup& setup) {
     }
     out.write(rules.end_top_agent_on_solo_elimination, rules.professional, rules.location_damage, rules.team_id,
               rules.fixed_gun_emplacements, rules.explosive_scenery, rules.grapple, rules.friendly_fire,
-              rules.mini_vehicles, rules.weapon_set, rules.spawn_mode, rules.wobbly_pelican,
-              rules.dizzy_walrus, rules.fuzzy_teapot, rules.sleepy_cactus, rules.jolly_pickle);
+              rules.mini_vehicles, rules.weapon_set, rules.spawn_mode);
+    out.write(rules.modifiers.size());
+    for (const auto& modifier : rules.modifiers) {
+        out.write(modifier.version, uint32_t(modifier.hash), uint32_t(modifier.hash >> 32), modifier.id.size());
+        for (size_t i = 0; i < 40; i += 4) {
+            uint32_t word = 0;
+            for (size_t j = 0; j < 4 && i + j < modifier.id.size(); ++j) word |= uint32_t(modifier.id[i + j]) << (j * 8);
+            out.write(word);
+        }
+    }
     for (const auto weapon : rules.custom_weapons) out.write(weapon);
     const auto& map = setup.map_plugin;
     if (map.name.size() >= kMapNameWords * sizeof(uint32_t)) throw std::runtime_error("The Arena map's name is too long.");
@@ -212,11 +221,19 @@ Setup decode_setup(const SetupPacket& packet) {
     rules.mini_vehicles = MiniVehicles(in.bounded(kMiniVehicleModeCount - 1));
     rules.weapon_set = in.number();
     rules.spawn_mode = SpawnMode(in.bounded(kSpawnModeCount - 1));
-    rules.wobbly_pelican = in.flag();
-    rules.dizzy_walrus = in.flag();
-    rules.fuzzy_teapot = in.flag();
-    rules.sleepy_cactus = in.flag();
-    rules.jolly_pickle = in.flag();
+    const auto count = in.bounded(kMaxMatchModifiers);
+    for (uint32_t i = 0; i < count; ++i) {
+        ModifierIdentity modifier;
+        modifier.version = in.word();
+        modifier.hash = in.word();
+        modifier.hash |= uint64_t(in.word()) << 32;
+        const size_t size = in.bounded(40);
+        for (size_t j = 0; j < 40; j += 4) {
+            const uint32_t word = in.word();
+            for (size_t k = 0; k < 4 && j + k < size; ++k) modifier.id += char(word >> (k * 8));
+        }
+        rules.modifiers.push_back(std::move(modifier));
+    }
     for (auto& weapon : rules.custom_weapons) weapon = int16_t(in.bounded(kWeaponSlots - 1));
     auto& map = setup.map_plugin;
     map.version = in.word();
