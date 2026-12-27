@@ -100,7 +100,7 @@ constexpr int kMaxKeyBinds = 2;  // teclado/mouse por comando (o resto é do con
 enum PortAction : int8_t {
     kPortReload = 0,
     kPortGadget1 = 1,  // ... kPortGadget1 + 4 = o quinto
-    kPortExtra = 6,  // opções experimentais da Arena (engine/arena_extra.h)
+    kPortExtra = 6,  // Arena modifier extra action
     // A roda de armas (engine/weapon_wheel.h): o main.cpp a lê segurada a cada quadro de vídeo (command_value); a ação
     // existe para um botão do controle religado nela sair do controle do PS2, como os das outras.
     kPortWeaponWheel = 7,

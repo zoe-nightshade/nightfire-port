@@ -1,6 +1,6 @@
 # Mods da comunidade (plano)
 
-**Feito (2026-12-25): os plugins de mapas, em [plugins.md](plugins.md) (a pasta, o manifesto, os pacotes, a linha no
+**Feito (2026-12-25/26): os plugins de mapas, conjuntos de armas e modificadores Lua da Arena, em [plugins.md](plugins.md) (a pasta, o manifesto, os pacotes, a linha no
 launcher). O resto deste plano pode usar o mesmo formato, com outros tipos.**
 
 Plano para dar suporte a mods feitos pela comunidade. O resto não está feito ainda; o pedido veio do fórum
@@ -77,11 +77,9 @@ carro e o multiplayer; a fase 1 é pequena e pode vir logo depois da 3d.
 - **Um guia de modding.** Os formatos (`docs/formats.md`), os exportadores e importadores, os hashes de cada fase, como
   testar um mod.
 
-### Fase 4: mais adiante
+### Fase 4: scripts (iniciada)
 
-- **Scripts** num ambiente isolado (Lua, por exemplo), com eventos do jogo (fase carregada, a cada tick, item pego,
-  inimigo morto) e acesso só de leitura ao estado, mais uma lista curta de ações. O determinismo das capturas fica de
-  fora: scripts nunca rodam nelas.
+- **Scripts**: implemented for Arena modifiers using Lua with a restricted, deterministic callback API; see [plugins.md](plugins.md). Broader game and level events can be added as required.
 - **Fases novas.** Exigem salas, portais, colisão, a rede de navegação da IA e os pacotes: ferramentas grandes, só se a
   comunidade quiser.
 - **Multiplayer**: arenas e modos, depois que o multiplayer existir.

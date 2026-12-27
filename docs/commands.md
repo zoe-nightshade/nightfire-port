@@ -7,6 +7,7 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
 `docs/README.md` maps every name to its file._
 
 The [Arena guide](solo-arena-plan.md#developer-notes) lists commands for local and network matches, deterministic tick checks, and the standalone connectivity probe.
+The localhost Arena checker accepts `--plugins <folder>` and repeated `--modifier <id>` to test an enabled Lua modifier on both peers.
 
 ```bash
 # Release build into build/Release (CMake + Ninja). From Git Bash, go through PowerShell:

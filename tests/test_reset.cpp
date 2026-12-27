@@ -67,6 +67,8 @@
 #include "engine/sensor.h"
 #include "engine/simple_script.h"
 #include "engine/solo_arena.h"
+#include "engine/arena_modifiers.h"
+#include "data/plugin_modifier.h"
 #include "engine/sound.h"
 #include "engine/space_station.h"
 #include "engine/sprite.h"
@@ -143,6 +145,8 @@ void reset_engine_state() {
     GS_SetRefreshRate(60, 60);
     nf::solo_arena::configure({});
     ResetMap_SetSoloArena(0);
+    nf::arena_modifiers::reset();
+    nf::install_plugin_modifiers({});
     PcText_SetLanguage("en");
     PcText_SetHdText(false);
     nf::controls() = nf::ControlsConfig{};

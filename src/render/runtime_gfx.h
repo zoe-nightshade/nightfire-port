@@ -86,7 +86,6 @@ public:
 
 private:
     struct MeshInfo {
-        int extra = -1;  // render/mesh_extra.h, ou -1
         float bmin[3], bmax[3];
         size_t triangles;
         bool skinned;

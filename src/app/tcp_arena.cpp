@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "data/plugin_map.h"
+#include "data/plugin_modifier.h"
 #include "engine/resetmap.h"
 #include "game/menu_tables.h"
 #include "net/arena_input_delay.h"
@@ -36,6 +37,7 @@ using Deadline = std::chrono::steady_clock::time_point;
 
 void validate_setup(const Setup& setup) {
     const auto& rules = setup.rules;
+    check_plugin_modifiers(rules.modifiers);
     const unsigned slots = rules.human_slots();
     const int bots = rules.bot_count();
     const int humans = std::popcount(slots);

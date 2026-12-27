@@ -71,7 +71,7 @@ inline constexpr size_t kMaxInputBatchBytes = 1100;
 
 // The TCP prototype uses fixed-size frames. The session only uses Message.
 using Packet = std::array<uint8_t, (2 + kActMenuStart + 6) * sizeof(uint32_t)>;
-using SetupPacket = std::array<uint8_t, 576>;
+using SetupPacket = std::array<uint8_t, 576 + 4 + kMaxMatchModifiers * 56>;
 using RoutedPacket = std::array<uint8_t, Packet{}.size() + 2>;
 
 // What the connected players send each other between matches (net/arena_lobby.h).
