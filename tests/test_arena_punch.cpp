@@ -1,5 +1,8 @@
 #include "test_framework.h"
 
+#include <algorithm>
+#include <array>
+#include <bit>
 #include <future>
 #include <stdexcept>
 #include <thread>
@@ -169,4 +172,66 @@ TEST(arena_guest_without_a_public_address_reports_it_and_gives_up_as_before) {
     }
     CHECK(asked == 1);
     CHECK(message == "Could not connect to the Arena UDP host.");
+}
+
+// ENet numbers packets with 16 bits. A match sends about 60 input datagrams a second, and the
+// lobby keeps its connection between matches.
+TEST(arena_connection_outlives_the_packet_numbers_of_enet) {
+    constexpr uint32_t kDatagrams = 140000, kMessages = kDatagrams / 2;  // two wraps and one
+    constexpr uint32_t kDatagramsPerPump = 8;
+    auto host = make_enet_wire(kAnyPort);
+    auto guest = make_enet_wire(std::nullopt);
+    auto joined = std::async(std::launch::async, [&, endpoint = host->bound_endpoint()] {
+        return guest->connect(endpoint, Clock::now() + 5s, nullptr);
+    });
+    const auto host_link = accept(*host);
+    while (joined.wait_for(0ms) != std::future_status::ready) host->pump(1ms);
+    const auto guest_link = joined.get();
+
+    struct Side {
+        ArenaWire& wire;
+        WireLink& link;
+        uint32_t datagrams_sent = 0, messages_sent = 0, datagrams_read = 0, messages_read = 0, newest = 0;
+        bool in_order = true;
+    };
+    std::array<Side, 2> sides{Side{*host, *host_link}, Side{*guest, *guest_link}};
+    using Number = std::array<uint8_t, 4>;
+    const auto done = [&] {
+        return std::ranges::all_of(sides, [&](const Side& side) {
+            return side.messages_read == kMessages && side.newest == kDatagrams;
+        });
+    };
+    for (const auto end = Clock::now() + 60s; !done() && Clock::now() < end;) {
+        for (auto& side : sides) {
+            for (uint32_t i = 0; i < kDatagramsPerPump && side.datagrams_sent < kDatagrams; ++i) {
+                side.link.send_datagram(std::bit_cast<Number>(++side.datagrams_sent));
+            }
+            while (side.messages_sent * 2 < side.datagrams_sent &&
+                   side.link.send(std::bit_cast<Number>(side.messages_sent + 1)) == ArenaTransport::Send::Sent) {
+                ++side.messages_sent;
+            }
+            side.wire.flush();
+        }
+        for (auto& side : sides) {
+            side.wire.pump(0ms);
+            while (const auto packet = side.link.read_datagram()) {
+                Number number{};
+                CHECK(packet->size() == number.size());
+                std::ranges::copy(*packet, number.begin());
+                side.newest = std::max(side.newest, std::bit_cast<uint32_t>(number));
+                ++side.datagrams_read;
+            }
+            for (Number number{}; side.link.read(number);) {
+                side.in_order = side.in_order && std::bit_cast<uint32_t>(number) == ++side.messages_read;
+            }
+        }
+        if (host_link->closed() || guest_link->closed()) break;
+    }
+    for (const auto& side : sides) {
+        CHECK(!side.link.closed());
+        CHECK(side.datagrams_sent == kDatagrams && side.newest == kDatagrams);
+        // Loopback should not lose any, but nothing promises that.
+        CHECK(side.datagrams_read <= kDatagrams && side.datagrams_read > kDatagrams / 100 * 99);
+        CHECK(side.in_order && side.messages_read == kMessages);
+    }
 }

@@ -38,6 +38,8 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   Guests connect and choose characters independently, and one who leaves before the lobby is full frees the slot.
   The standalone `nf_arena_probe` target tests a two-code UDP exchange and ENet handshake without game data.
   See the [probe instructions](docs/solo-arena-plan.md#two-code-udp-connectivity-probe) for the two-network test.
+  A UDP connection has no limit on play time. It used to drop after 65,535 input packets, about 18 minutes over all
+  matches of a lobby (`arena_connection_outlives_the_packet_numbers_of_enet`).
   A bare port uses loopback. The host can set `--arena-players` to two, three, or four and relays messages between guests.
   Each app checks the shared setup and verifies initial, periodic, and final state hashes.
   The bot component includes inventory, decision timers, pickup targets, and revenge state between lives.
