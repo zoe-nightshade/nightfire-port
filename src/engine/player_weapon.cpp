@@ -9,6 +9,8 @@
 //   mira (ads_tick).
 // - Port only: in an Arena the automatic aim projects its target from the player's eyes, not the drawn camera
 //   (Check_AutoAim).
+// - Port only: in a seeded Arena match the gun turns by the match's aspect ratio, not the camera's, which may be the
+//   window's (Player_WeaponRecoil). Shots leave between the eyes and this gun.
 // - Os drones (a lista em NPCGlobals + 4) ainda não existem: a lista está vazia e as animações de
 //   espera da arma nunca são interrompidas por um inimigo em alerta.
 // Só do port (os comandos do PC de platform/input_bindings.h, que o PS2 não tem):
@@ -999,6 +1001,8 @@ void Player_PositionGun(obj_tag* obj, BLData* b) {
 // [decomp] 0x001a3de8 Player_WeaponRecoil
 // O balanço da arma: ao andar (a fase anda com a velocidade para a frente), um lento sempre, e o
 // coice que decai; a mira fora do centro gira a arma para lá.
+// Port only: a seeded Arena match uses kArenaMatchAspect. The muzzle is where Player_WeaponInitBullet starts the shot, so
+// a gun turned by one player's window shape moves that player's grapple on one computer only.
 void Player_WeaponRecoil(obj_tag* obj) {
     BLData* b = bloke(obj);
     _VECTOR sway{0.0f, 0.0f, 0.0f, 0.0f};
@@ -1016,7 +1020,9 @@ void Player_WeaponRecoil(obj_tag* obj) {
     BLData* d = bloke(obj);
     viewer_tag* v = glb_viewer[d->player];
     d->gun->rot.x = (d->aim_cur_y * -0.5235988f) / v->lod_scale;
-    d->gun->rot.y = v->aspect * -((d->aim_cur_x * 0.5235988f) / v->lod_scale) + d->recoil_y;
+    const bool shared = ResetMap_IsSoloArena() && nf::solo_arena::rules().seed.has_value();
+    const float aspect = shared ? kArenaMatchAspect : v->aspect;
+    d->gun->rot.y = aspect * -((d->aim_cur_x * 0.5235988f) / v->lod_scale) + d->recoil_y;
     d->gun->rot.z = 0.0f;
     Player_SetWeaponAnimObj(obj, &sway);
     // Só do port: a pose de mira moderna (engine/player_ads.h) por cima da do jogo.

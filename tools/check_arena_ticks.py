@@ -45,7 +45,7 @@ def main() -> int:
         parser.error("--secondary-arch requires macOS")
     loader, disc = args.loader.resolve(), args.disc.resolve()
     try:
-        for scenario in ("duel", "ctf", "skirmish", "protection", "vehicle"):
+        for scenario in ("duel", "ctf", "skirmish", "protection", "vehicle", "grapple"):
             primary = run_trace(loader, disc, scenario, 0)
             secondary = run_trace(loader, disc, scenario, 2, arch=args.secondary_arch)
             if mismatch := first_difference(primary, secondary):

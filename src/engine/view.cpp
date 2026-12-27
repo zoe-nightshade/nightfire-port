@@ -15,6 +15,7 @@
 
 #include "engine/solo_arena.h"
 
+#include <bit>
 #include <utility>
 #include <cmath>
 #include <cstring>
@@ -378,6 +379,7 @@ void Camera_CalcViewAngles(uint16_t index, float fov) {
     }
     const bool arena = ResetMap_IsSoloArena();
     const bool widescreen = DrawInfo[1] != 0 || (arena && nf::solo_arena::rules().seed.has_value());
+    static_assert(std::bit_cast<uint32_t>(kArenaMatchAspect) == 0x3fe38e39u);
     const uint32_t bits = widescreen ? 0x3fe38e39u : 0x3faaaaabu;
     std::memcpy(&v->aspect, &bits, 4);
     if (!arena && cameras == 2) v->aspect = DrawInfo[0] == 1 ? v->aspect * 0.5f : v->aspect + v->aspect;
