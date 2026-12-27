@@ -405,6 +405,7 @@ const Entry kTable[] = {
     {"Voltar à sala", "Lobby"},
     {"Desconectar", "Disconnect"},
     {"Iniciar partida", "Start match"},
+    {"Mapa", "Map"},
     {"Sair da partida?", "Leave match?"},
     {"Isso encerra a partida para todos. Na sala vocês continuam conectados.", "This ends the match for everyone. In the lobby you stay connected."},
     {"A conexão com o outro jogador foi encerrada.", "The connection to the other player ended."},

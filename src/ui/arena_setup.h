@@ -61,7 +61,7 @@ public:
     std::optional<CustomWeaponSet> take_custom_set();
 
 private:
-    enum class Action { Locked, Next, Map, Scenario, PlayerTeam, Character, Bots, BotSlot, BotCharacter, RandomizeBots,
+    enum class Action { Locked, Next, ChangeMap, ChangeScenario, Map, Scenario, PlayerTeam, Character, Bots, BotSlot, BotCharacter, RandomizeBots,
                         Rules, PlayerMods,
                         Environment, SpecialFeatures, Start, BrowseWeaponSets, PlayerHealth, BotEnabled, BotHealth, BotTeam, BotMoveSpeed, BotPersonality, BotAggression, BotAccuracy,
                         BotReaction, BotRecovery, ScoreLimit, Duration, Lives, FriendlyFire, Professional,
@@ -99,6 +99,8 @@ private:
     void back();
     solo_arena::Launch choose(const Row& row);
     solo_arena::Launch quick_game();
+    bool changing() const;
+    void set_scenario(uint32_t scenario);
     int find_weapon_set(const solo_arena::Rules& rules) const;
     void set_weapon_set(int index);
     void randomize_bots();
@@ -110,7 +112,7 @@ private:
     std::vector<Entry> maps_, scenarios_, characters_, weapon_sets_;
     bool character_picker_ = false;
     bool online_ = false;
-    bool connected_ = false;  // the players are already here, so the setup starts at the map
+    bool connected_ = false;  // the players are already here, so the setup starts at the last match's options
     std::optional<uint32_t> character_choice_;
     RespawnChoices respawn_choices_{};
     WeaponPreview weapon_preview_;

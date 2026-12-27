@@ -273,14 +273,17 @@ def run_duel(exe: Path, disc: Path, logs: Path, delay_ms: int, address: IPv4Addr
 def verify_lobby(logs: Path) -> None:
     """The duel, a match hosted by the guest and one hosted by the host, all over one connection."""
     runs = [(logs / f"{name}.log").read_text(errors="replace") for name in ("host", "guest")]
-    matches = [re.findall(r"^localhost_match round=(\d+) (level=\S+ score_limit=(\d+) seed=(\S+) slots=05 delay=\d+)$", run, re.MULTILINE)
+    matches = [re.findall(r"^localhost_match round=(\d+) level=(\S+) (score_limit=(\d+) seed=(\S+) slots=05 delay=\d+)$", run, re.MULTILINE)
                for run in runs]
     if matches[0] != matches[1] or [match[0] for match in matches[0]] != ["1", "2", "3"]:
         raise RuntimeError(f"The peers did not play the same three matches: {matches}")
-    limits = [int(match[2]) for match in matches[0]]
+    levels = [match[1] for match in matches[0]]
+    if levels[1] == levels[0] or levels[2] != levels[1]:
+        raise RuntimeError(f"The guest's change of map was not kept: {levels}")
+    limits = [int(match[3]) for match in matches[0]]
     if limits[1] != limits[0] + 1 or limits[2] != limits[1]:
         raise RuntimeError(f"The guest's change to the score limit was not kept: {limits}")
-    if len({match[3] for match in matches[0]}) != 3:
+    if len({match[4] for match in matches[0]}) != 3:
         raise RuntimeError("The matches reused a seed")
     for run in runs:
         lobbies = re.findall(r"^localhost_lobby round=(\d+)", run, re.MULTILINE)
@@ -296,7 +299,7 @@ def verify_lobby(logs: Path) -> None:
             raise RuntimeError("The players connected again after the first match")
     if "localhost_final_verified round=1" not in runs[0] or "A player ended the match." not in runs[1]:
         raise RuntimeError("The players did not leave the matches as scripted")
-    print("Three matches over one connection: the duel, one the guest hosted with a new score limit, and one the host hosted.")
+    print("Three matches over one connection: the duel, one the guest hosted with another map and score limit, and one the host hosted.")
 
 
 def verify_desync(runs: list[str], phase: str) -> None:
