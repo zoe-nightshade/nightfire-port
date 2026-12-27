@@ -3,6 +3,7 @@
 // a câmera debaixo d'água (Camera_Shear) e a marola (Env_WaterRipple).
 
 
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <utility>
@@ -28,6 +29,7 @@
 #include "engine/player_stats.h"
 #include "engine/player_weapon.h"
 #include "engine/resetmap.h"
+#include "engine/solo_arena.h"
 #include "engine/sprite.h"
 #include "engine/text.h"
 #include "engine/vecmath.h"
@@ -680,4 +682,27 @@ TEST(arena_grapple_aim_does_not_depend_on_the_camera_shake) {
     const auto still = aim_after(0.0f);
     CHECK(std::fabs(still.first) > 0.01f);
     CHECK(aim_after(5.0f) == still);
+}
+
+// Shots leave between the eyes and the gun, so the gun must not turn by the shape of one player's window. Outside a
+// seeded match the camera's shape still counts, as in the original.
+TEST(arena_gun_does_not_depend_on_the_window_shape) {
+    const auto gun_after = [](bool seeded, float aspect) {
+        GrappleWorld w;
+        nf::solo_arena::Rules rules;
+        if (seeded) rules.seed = 0x1234u;
+        nf::solo_arena::configure(rules);
+        Camera_CalcViewAngles(0, 1.0471976f);
+        if (aspect != 0.0f) glb_viewer[0]->aspect = aspect;
+        w.b->aim_cur_x = -0.0139549971f;  // The aim of a match that went out of sync.
+        Player_WeaponRecoil(w.player);
+        const _VECTOR rot = w.b->gun->rot;
+        nf::solo_arena::configure({});
+        return std::array{rot.x, rot.y, rot.z};
+    };
+    const auto match = gun_after(true, 0.0f);
+    CHECK(match[1] > 0.01f);
+    CHECK(gun_after(true, 1.65f) == match);
+    CHECK(gun_after(true, 1.3333334f) == match);
+    CHECK(gun_after(false, 1.65f) != gun_after(false, 1.3333334f));
 }

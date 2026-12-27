@@ -243,8 +243,11 @@ void ArenaSession::receive_inputs(int slot, const InputBatch& batch, Time now) {
     if (batch.round != round_ || !peer.ready || peer.rematch_received) return;
     if (int32_t(batch.ack - next_local_) > 0) throw std::runtime_error("Unexpected Arena input acknowledgement.");
     while (!peer.unacked.empty() && int32_t(peer.unacked.front().tick - batch.ack) < 0) peer.unacked.pop_front();
-    if (batch.lead != InputBatch::kNoLead && now >= leads_valid_at_) peer.remote_lead = batch.lead / kLeadScale;
-    peer.newest_clock = batch.clock;
+    // A batch that was overtaken says nothing new about the clocks.
+    if (!peer.newest_clock || int32_t(batch.clock - *peer.newest_clock) >= 0) {
+        if (batch.lead != InputBatch::kNoLead && now >= leads_valid_at_) peer.remote_lead = batch.lead / kLeadScale;
+        peer.newest_clock = batch.clock;
+    }
     if (batch.inputs.empty()) return;
     peer.ack_due = true;
     const uint32_t skip = peer.next_input - batch.first_tick;

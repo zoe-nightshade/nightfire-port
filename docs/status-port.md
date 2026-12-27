@@ -23,7 +23,7 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
 - Arena tick input: a full roster can receive gameplay input for each tick. The participant probe records
   device input and replays movement and weapon changes with a different local camera. Seeded match loading
   and `tools/check_arena_ticks.py` support cross-process checks of a duel, Capture the Flag, a full eight-participant
-  Arena match, Protection through a round reset, and a mini-tank through firing and respawn. The game loop can
+  Arena match, Protection through a round reset, a mini-tank through firing and respawn, and grapple shots. The game loop can
   wait for a complete tick from `ArenaTickBuffer` before advancing arena simulation. Seeded matches use a fixed
   60 Hz step and shared aiming projection, with optional per-human gameplay controls in the match rules.
 - Network Arena: `--arena-host <port|IPv4:port>` and `--arena-join <port|IPv4:port>` start a match over TCP.
@@ -38,6 +38,8 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   Guests connect and choose characters independently, and one who leaves before the lobby is full frees the slot.
   The standalone `nf_arena_probe` target tests a two-code UDP exchange and ENet handshake without game data.
   See the [probe instructions](docs/solo-arena-plan.md#two-code-udp-connectivity-probe) for the two-network test.
+  A UDP connection has no limit on play time. It used to drop after 65,535 input packets, about 18 minutes over all
+  matches of a lobby (`arena_connection_outlives_the_packet_numbers_of_enet`).
   A bare port uses loopback. The host can set `--arena-players` to two, three, or four and relays messages between guests.
   Each app checks the shared setup and verifies initial, periodic, and final state hashes.
   The bot component includes inventory, decision timers, pickup targets, and revenge state between lives.
@@ -856,3 +858,11 @@ Portuguese docs rule, as for AGENTS.md itself). Section names below are cited fr
   explosion shake uses the presentation's random sequence. In an Arena every object now counts as drawn and the target is
   projected from the player's eyes (`View_3DPoint2PlayerScreen`); the campaign is unchanged. Tests `arena_grapple_aim_*`.
   One player's log of three online desyncs points here; the other player's log and a new online match have yet to confirm it.
+- Arena grapple launch desync (2026-12-26): both players' logs of an online match showed the same inputs but a hook that
+  started 0.0001 apart. Shots start between the eyes and the gun, and the gun turns towards the aim by the camera's aspect
+  ratio (`Player_WeaponRecoil`). On the frame that loaded a match from the menu, the app still took it for a normal game
+  and left the window's shape in the local player's camera, so an off-center aim turned that gun differently on the other
+  computer. Any shot that starts between the eyes and the gun could differ; the grapple does so visibly because it aims
+  itself off center. The app now checks for a match again before drawing, and a seeded match turns the gun by
+  `kArenaMatchAspect`. Test `arena_gun_does_not_depend_on_the_window_shape`; `nf_loader_check --arena-tick-trace grapple`
+  compares scripted grapple shots. A new online match has yet to confirm it.

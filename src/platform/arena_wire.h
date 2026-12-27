@@ -25,7 +25,7 @@ public:
     virtual bool read(std::span<uint8_t> packet) = 0;
     virtual ArenaTransport::Send send(std::span<const uint8_t> packet) = 0;
     virtual bool closed() const = 0;
-    // Unreliable packets, separate from the ordered stream above.
+    // Unreliable packets, separate from the ordered stream above. They can be lost or reordered.
     virtual bool datagrams() const { return false; }
     virtual void send_datagram(std::span<const uint8_t>) {}
     virtual std::optional<std::vector<uint8_t>> read_datagram() { return std::nullopt; }

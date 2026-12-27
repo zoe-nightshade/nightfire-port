@@ -29,8 +29,8 @@ constexpr size_t kPeerLimit = solo_arena::kMaxHumans;
 // half open on the host until ENet times it out. Those need their own room.
 constexpr size_t kHostPeers = 2 * kPeerLimit;
 constexpr size_t kPacketLimit = kPeerLimit * solo_arena::ArenaTickBuffer::kCapacity;
-// ENet holds unreliable packets behind earlier reliable ones of the same
-// channel. Inputs have their own, so a lost checkpoint does not delay them.
+// Inputs have their own channel, so a reliable packet among them is a protocol error.
+// They are unsequenced, so a lost checkpoint does not delay them.
 constexpr enet_uint8 kReliableChannel = 0;
 constexpr enet_uint8 kDatagramChannel = 1;
 constexpr size_t kChannels = 2;
@@ -138,7 +138,10 @@ public:
 
     void send_datagram(std::span<const uint8_t> bytes) override {
         if (closed()) return;
-        EnetPacketPtr packet(enet_packet_create(bytes.data(), bytes.size(), 0));
+        // ENet turns the 65,536th unreliable packet in a row into a reliable one, which the other
+        // side rejects. That ended a connection after 18 minutes of play. Unsequenced packets have
+        // no such limit: their numbers wrap. They can arrive out of order, as WireLink allows.
+        EnetPacketPtr packet(enet_packet_create(bytes.data(), bytes.size(), ENET_PACKET_FLAG_UNSEQUENCED));
         if (!packet || enet_peer_send(&peer_, kDatagramChannel, packet.get()) != 0) {
             throw std::runtime_error("Could not queue Arena UDP data.");
         }
